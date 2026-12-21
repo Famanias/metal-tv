@@ -1,0 +1,157 @@
+use metal_core::models::{AudioMix, EncoderKind, ExportRequest, ExportTarget, ResolutionPreset};
+use metal_ffmpeg::discovery::discover_ffmpeg;
+use metal_ffmpeg::export::run_export;
+use metal_ffmpeg::job_object::JobObject;
+use metal_ffmpeg::pipeline::{build_capture_args, CaptureOutputMode, CapturePipelineConfig};
+use metal_ffmpeg::preview::{spawn_audio_preview, spawn_video_preview};
+use metal_ffmpeg::probe::probe_media;
+use metal_ffmpeg::thumbnail::generate_thumbnail;
+use std::io::Read;
+use std::path::Path;
+use std::process::{Command, Stdio};
+use tempfile::tempdir;
+
+fn synthesize_two_track_mp4(ffmpeg: &Path, job: &JobObject, out: &Path) {
+    let mut cmd = Command::new(ffmpeg);
+    cmd.args([
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-y",
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc=duration=2:size=640x360:rate=30",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=frequency=440:duration=2:sample_rate=48000",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=frequency=880:duration=2:sample_rate=48000",
+        "-map",
+        "0:v:0",
+        "-map",
+        "1:a:0",
+        "-map",
+        "2:a:0",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "ultrafast",
+        "-pix_fmt",
+        "yuv420p",
+        "-c:a",
+        "aac",
+        "-b:a",
+        "128k",
+        &out.to_string_lossy(),
+    ])
+    .stdin(Stdio::null())
+    .stdout(Stdio::null())
+    .stderr(Stdio::null());
+
+    let mut child = job.spawn_hidden(&mut cmd).unwrap();
+    let status = child.wait().unwrap();
+    assert!(status.success(), "failed to synthesize test MP4");
+}
+
+#[test]
+fn pipeline_args_include_low_latency_pipe_flags() {
+    let cfg = CapturePipelineConfig {
+        width: 1920,
+        height: 1080,
+        fps: 60,
+        video_bitrate_kbps: 14_000,
+        resolution: ResolutionPreset::P1080,
+        encoder: EncoderKind::CpuX264,
+        video_pipe: r"\\.\pipe\v".into(),
+        game_audio_pipe: r"\\.\pipe\g".into(),
+        mic_audio_pipe: Some(r"\\.\pipe\m".into()),
+        sample_rate: 48_000,
+        output_mode: CaptureOutputMode::FragmentedStdout,
+    };
+    let args = build_capture_args(&cfg);
+    let probesize_count = args.iter().filter(|a| a.as_str() == "-probesize").count();
+    assert_eq!(probesize_count, 3);
+    assert!(args.iter().any(|a| a.contains("frag_keyframe")));
+}
+
+#[test]
+fn real_ffmpeg_probe_thumbnail_export_and_preview() {
+    let paths = discover_ffmpeg().expect("ffmpeg.exe required");
+    let job = JobObject::new().unwrap();
+    let dir = tempdir().unwrap();
+
+    let src_mp4 = dir.path().join("source.mp4");
+    synthesize_two_track_mp4(&paths.ffmpeg, &job, &src_mp4);
+
+    // 1. Probe
+    let probe = probe_media(&paths, &src_mp4).unwrap();
+    assert_eq!(probe.width, 640);
+    assert_eq!(probe.height, 360);
+    assert_eq!(probe.audio_streams, 2);
+    assert!(probe.duration_secs >= 1.5);
+
+    // 2. Thumbnail
+    let thumb = dir.path().join("thumb.jpg");
+    generate_thumbnail(&paths, &job, &src_mp4, &thumb, 0.2).unwrap();
+    assert!(std::fs::metadata(&thumb).unwrap().len() > 1000);
+
+    // 3. Export with trim + target size + dual-track mix
+    let exported = dir.path().join("exported.mp4");
+    let req = ExportRequest {
+        input_path: src_mp4.clone(),
+        output_path: exported.clone(),
+        trim_start_secs: 0.2,
+        trim_end_secs: 1.5,
+        target: ExportTarget::Discord10Mb,
+        audio_mix: AudioMix {
+            game_gain: 0.8,
+            mic_gain: 1.0,
+            game_muted: false,
+            mic_muted: false,
+        },
+        has_mic_track: true,
+        encoder: EncoderKind::CpuX264,
+    };
+    let mut saw_done = false;
+    run_export(&paths, &job, &req, |p| {
+        if p.done {
+            saw_done = true;
+        }
+    })
+    .unwrap();
+    assert!(saw_done);
+    let exp_probe = probe_media(&paths, &exported).unwrap();
+    assert_eq!(exp_probe.audio_streams, 1);
+    assert!(exp_probe.size_bytes < 10 * 1024 * 1024);
+
+    // 4. Video preview frame decode
+    let mut vchild = spawn_video_preview(&paths, &job, &src_mp4, 0.0, 160, 90, 15).unwrap();
+    let mut vout = vchild.stdout.take().unwrap();
+    let mut frame = vec![0u8; 160 * 90 * 4];
+    vout.read_exact(&mut frame).unwrap();
+    let _ = vchild.kill();
+    let _ = vchild.wait();
+
+    // 5. 4-channel f32le audio preview decode
+    let mut achild = spawn_audio_preview(&paths, &job, &src_mp4, 0.0, true).unwrap();
+    let mut aout = achild.stdout.take().unwrap();
+    let mut pcm_bytes = vec![0u8; 4096 * 4 * 4];
+    aout.read_exact(&mut pcm_bytes).unwrap();
+    let _ = achild.kill();
+    let _ = achild.wait();
+
+    let mut max_game = 0.0f32;
+    let mut max_mic = 0.0f32;
+    for chunk in pcm_bytes.chunks_exact(16) {
+        let g = f32::from_le_bytes(chunk[0..4].try_into().unwrap()).abs();
+        let m = f32::from_le_bytes(chunk[8..12].try_into().unwrap()).abs();
+        max_game = max_game.max(g);
+        max_mic = max_mic.max(m);
+    }
+    assert!(max_game > 0.01, "expected non-zero game audio");
+    assert!(max_mic > 0.01, "expected non-zero mic audio");
+}
