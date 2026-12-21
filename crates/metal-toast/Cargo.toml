@@ -1,0 +1,17 @@
+[package]
+name = "metal-toast"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+metal-core.workspace = true
+tiny-skia.workspace = true
+fontdue.workspace = true
+image.workspace = true
+thiserror.workspace = true
+windows.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
