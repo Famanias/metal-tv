@@ -1,0 +1,110 @@
+use crate::brand::{APPDATA_DIR_NAME, SAVE_DIR_NAME};
+use crate::models::{EncoderKind, ResolutionPreset};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+pub enum ConfigError {
+    #[error("I/O error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("TOML parse error: {0}")]
+    TomlDe(#[from] toml::de::Error),
+    #[error("TOML serialize error: {0}")]
+    TomlSer(#[from] toml::ser::Error),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToastCorner {
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AppConfig {
+    pub clips_dir: PathBuf,
+    pub resolution: ResolutionPreset,
+    pub fps: u32,
+    pub video_bitrate_kbps: u32,
+    pub buffer_seconds: u32,
+    pub encoder_override: Option<EncoderKind>,
+    pub clip_hotkey: String,
+    pub record_hotkey: String,
+    pub mic_device: Option<String>,
+    pub mic_enabled: bool,
+    pub auto_capture_games: bool,
+    pub toast_enabled: bool,
+    pub toast_corner: ToastCorner,
+    pub storage_cap_gb: Option<u32>,
+    pub custom_game_exes: HashMap<String, String>,
+    pub launch_on_startup: bool,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            clips_dir: default_clips_dir(),
+            resolution: ResolutionPreset::P1080,
+            fps: 60,
+            video_bitrate_kbps: 14_000,
+            buffer_seconds: 60,
+            encoder_override: None,
+            clip_hotkey: "Alt+F10".to_string(),
+            record_hotkey: "Alt+F9".to_string(),
+            mic_device: None,
+            mic_enabled: true,
+            auto_capture_games: true,
+            toast_enabled: true,
+            toast_corner: ToastCorner::TopRight,
+            storage_cap_gb: Some(50),
+            custom_game_exes: HashMap::new(),
+            launch_on_startup: false,
+        }
+    }
+}
+
+pub fn default_config_path() -> PathBuf {
+    if let Some(base) = directories::BaseDirs::new() {
+        return base
+            .config_dir()
+            .join(APPDATA_DIR_NAME)
+            .join("config.toml");
+    }
+    PathBuf::from("config.toml")
+}
+
+pub fn default_clips_dir() -> PathBuf {
+    if let Some(user_dirs) = directories::UserDirs::new() {
+        if let Some(video_dir) = user_dirs.video_dir() {
+            return video_dir.join(SAVE_DIR_NAME);
+        }
+        return user_dirs.home_dir().join("Videos").join(SAVE_DIR_NAME);
+    }
+    PathBuf::from(SAVE_DIR_NAME)
+}
+
+impl AppConfig {
+    pub fn load_or_default(path: &Path) -> Result<Self, ConfigError> {
+        if !path.exists() {
+            return Ok(Self::default());
+        }
+        let raw = std::fs::read_to_string(path)?;
+        let cfg: Self = toml::from_str(&raw)?;
+        Ok(cfg)
+    }
+
+    pub fn save_atomic(&self, path: &Path) -> Result<(), ConfigError> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let content = toml::to_string_pretty(self)?;
+        let tmp = path.with_extension("toml.tmp");
+        std::fs::write(&tmp, content)?;
+        std::fs::rename(&tmp, path)?;
+        Ok(())
+    }
+}

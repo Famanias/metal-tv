@@ -1,0 +1,222 @@
+use crate::models::{AudioMix, ClipMetadata};
+use crate::sanitize::sanitize_filename_segment;
+use crate::traits::{LibraryStore, StoreError};
+use chrono::{DateTime, Utc};
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone)]
+pub struct FsLibraryStore {
+    root: PathBuf,
+}
+
+impl FsLibraryStore {
+    pub fn new(root: PathBuf) -> Self {
+        Self { root }
+    }
+
+    pub fn sidecar_path_for(video_path: &Path) -> PathBuf {
+        let mut s = video_path.as_os_str().to_os_string();
+        s.push(".meta.json");
+        PathBuf::from(s)
+    }
+
+    pub fn thumbnail_path_for(video_path: &Path) -> PathBuf {
+        let mut s = video_path.as_os_str().to_os_string();
+        s.push(".thumb.jpg");
+        PathBuf::from(s)
+    }
+
+    fn collect_mp4s(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), StoreError> {
+        if !dir.exists() {
+            return Ok(());
+        }
+        for entry in std::fs::read_dir(dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            if path.is_dir() {
+                Self::collect_mp4s(&path, out)?;
+            } else if path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("mp4"))
+            {
+                out.push(path);
+            }
+        }
+        Ok(())
+    }
+
+    fn infer_metadata(&self, video_path: &Path) -> Result<ClipMetadata, StoreError> {
+        let fs_meta = std::fs::metadata(video_path)?;
+        let modified: DateTime<Utc> = fs_meta
+            .modified()
+            .map(DateTime::<Utc>::from)
+            .unwrap_or_else(|_| Utc::now());
+        let stem = video_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("Clip")
+            .to_string();
+        let game = video_path
+            .parent()
+            .and_then(|p| {
+                if p == self.root {
+                    None
+                } else {
+                    p.file_name().and_then(|n| n.to_str())
+                }
+            })
+            .unwrap_or("Desktop")
+            .to_string();
+        let thumb = Self::thumbnail_path_for(video_path);
+        Ok(ClipMetadata {
+            id: uuid::Uuid::new_v4().to_string(),
+            title: stem,
+            game,
+            created_at: modified,
+            duration_secs: 0.0,
+            width: 1920,
+            height: 1080,
+            fps: 60,
+            size_bytes: fs_meta.len(),
+            file_path: video_path.to_path_buf(),
+            thumbnail_path: thumb.exists().then_some(thumb),
+            has_mic_track: false,
+            is_full_recording: false,
+            audio_mix: AudioMix::default(),
+        })
+    }
+
+    /// Deletes oldest clips until total storage is at or below `cap_bytes`.
+    /// Returns the number of deleted clips.
+    pub fn enforce_storage_cap(&self, cap_bytes: u64) -> Result<usize, StoreError> {
+        let mut clips = self.list_clips()?;
+        let mut total: u64 = clips.iter().map(|c| c.size_bytes).sum();
+        if total <= cap_bytes {
+            return Ok(0);
+        }
+        // Oldest first
+        clips.sort_by_key(|c| c.created_at);
+        let mut removed = 0usize;
+        for clip in clips {
+            if total <= cap_bytes {
+                break;
+            }
+            self.delete_clip(&clip)?;
+            total = total.saturating_sub(clip.size_bytes);
+            removed += 1;
+        }
+        Ok(removed)
+    }
+}
+
+impl LibraryStore for FsLibraryStore {
+    fn list_clips(&self) -> Result<Vec<ClipMetadata>, StoreError> {
+        let mut mp4s = Vec::new();
+        Self::collect_mp4s(&self.root, &mut mp4s)?;
+        let mut clips = Vec::with_capacity(mp4s.len());
+        for video_path in mp4s {
+            let sidecar = Self::sidecar_path_for(&video_path);
+            let mut clip = if sidecar.exists() {
+                match std::fs::read_to_string(&sidecar)
+                    .ok()
+                    .and_then(|s| serde_json::from_str::<ClipMetadata>(&s).ok())
+                {
+                    Some(mut meta) => {
+                        meta.file_path = video_path.clone();
+                        if let Ok(m) = std::fs::metadata(&video_path) {
+                            meta.size_bytes = m.len();
+                        }
+                        let thumb = Self::thumbnail_path_for(&video_path);
+                        if meta.thumbnail_path.is_none() && thumb.exists() {
+                            meta.thumbnail_path = Some(thumb);
+                        }
+                        meta
+                    }
+                    None => self.infer_metadata(&video_path)?,
+                }
+            } else {
+                self.infer_metadata(&video_path)?
+            };
+            if clip.title.trim().is_empty() {
+                clip.title = video_path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("Clip")
+                    .to_string();
+            }
+            clips.push(clip);
+        }
+        clips.sort_by_key(|b| std::cmp::Reverse(b.created_at));
+        Ok(clips)
+    }
+
+    fn save_sidecar(&self, clip: &ClipMetadata) -> Result<(), StoreError> {
+        let sidecar = Self::sidecar_path_for(&clip.file_path);
+        if let Some(parent) = sidecar.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let json = serde_json::to_string_pretty(clip)?;
+        let tmp = sidecar.with_extension("json.tmp");
+        std::fs::write(&tmp, json)?;
+        std::fs::rename(&tmp, &sidecar)?;
+        Ok(())
+    }
+
+    fn rename_clip(&self, clip: &ClipMetadata, new_title: &str) -> Result<ClipMetadata, StoreError> {
+        if !clip.file_path.exists() {
+            return Err(StoreError::NotFound(clip.file_path.display().to_string()));
+        }
+        let safe = sanitize_filename_segment(new_title);
+        let parent = clip.file_path.parent().unwrap_or(&self.root);
+        let new_video = parent.join(format!("{safe}.mp4"));
+
+        let mut updated = clip.clone();
+        updated.title = new_title.trim().to_string();
+        if updated.title.is_empty() {
+            updated.title = safe.clone();
+        }
+
+        if new_video != clip.file_path {
+            let old_sidecar = Self::sidecar_path_for(&clip.file_path);
+            let old_thumb = Self::thumbnail_path_for(&clip.file_path);
+
+            std::fs::rename(&clip.file_path, &new_video)?;
+            if old_sidecar.exists() {
+                let _ = std::fs::remove_file(&old_sidecar);
+            }
+            if old_thumb.exists() {
+                let new_thumb = Self::thumbnail_path_for(&new_video);
+                let _ = std::fs::rename(&old_thumb, &new_thumb);
+                updated.thumbnail_path = Some(new_thumb);
+            }
+            updated.file_path = new_video;
+        }
+        self.save_sidecar(&updated)?;
+        Ok(updated)
+    }
+
+    fn delete_clip(&self, clip: &ClipMetadata) -> Result<(), StoreError> {
+        if clip.file_path.exists() {
+            std::fs::remove_file(&clip.file_path)?;
+        }
+        let sidecar = Self::sidecar_path_for(&clip.file_path);
+        if sidecar.exists() {
+            let _ = std::fs::remove_file(sidecar);
+        }
+        let thumb = Self::thumbnail_path_for(&clip.file_path);
+        if thumb.exists() {
+            let _ = std::fs::remove_file(thumb);
+        }
+        Ok(())
+    }
+
+    fn storage_usage_bytes(&self) -> Result<u64, StoreError> {
+        let clips = self.list_clips()?;
+        Ok(clips.iter().map(|c| c.size_bytes).sum())
+    }
+
+    fn root_dir(&self) -> &Path {
+        &self.root
+    }
+}

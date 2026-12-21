@@ -1,1 +1,11 @@
 //! Core domain models, configuration, IPC protocol, and library scanner for Metal TV.
+
+pub mod bitrate;
+pub mod brand;
+pub mod config;
+pub mod games;
+pub mod ipc;
+pub mod library;
+pub mod models;
+pub mod sanitize;
+pub mod traits;
