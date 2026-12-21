@@ -122,9 +122,11 @@ pub fn show_settings(
 
         ui.add_space(14.0);
 
-        // Right content column (uniform full-width cards)
-        egui::ScrollArea::vertical().show(ui, |ui| {
+        // Right content column (uniform full-width cards stacked vertically)
+        ui.vertical(|ui| {
             let col_w = ui.available_width().max(560.0);
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                ui.vertical(|ui| {
 
             // 1. CAPTURE SOURCE card
             Frame::new()
@@ -411,6 +413,8 @@ pub fn show_settings(
             if ui.add(save_btn).clicked() {
                 action = SettingsAction::SaveAndSync;
             }
+                });
+            });
         });
     });
 
