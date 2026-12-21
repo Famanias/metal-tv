@@ -52,3 +52,37 @@ fn prep_share_platform_presets_match_spec() {
     assert_eq!(SharePlatform::X.default_target(), ExportTarget::Discord50Mb);
     assert_eq!(SharePlatform::YouTube.default_target(), ExportTarget::Original);
 }
+
+#[test]
+fn tray_aperture_icon_and_menu_mapping_work() {
+    let rgba = metal_ui::tray::build_aperture_icon_rgba();
+    let expected_len = (metal_ui::tray::TRAY_ICON_SIZE * metal_ui::tray::TRAY_ICON_SIZE * 4) as usize;
+    assert_eq!(rgba.len(), expected_len);
+    // Center pixel should be opaque amber (#F59E0B)
+    let center = ((16 * 32 + 16) * 4) as usize;
+    assert_eq!(rgba[center], 0xF5);
+    assert_eq!(rgba[center + 1], 0x9E);
+    assert_eq!(rgba[center + 2], 0x0B);
+    assert_eq!(rgba[center + 3], 0xFF);
+
+    let open_id = tray_icon::menu::MenuId::new("open");
+    let save_id = tray_icon::menu::MenuId::new("save");
+    let rec_id = tray_icon::menu::MenuId::new("rec");
+    let quit_id = tray_icon::menu::MenuId::new("quit");
+    assert_eq!(
+        metal_ui::tray::map_menu_id(&open_id, &open_id, &save_id, &rec_id, &quit_id),
+        Some(metal_ui::tray::TrayCommand::OpenWindow)
+    );
+    assert_eq!(
+        metal_ui::tray::map_menu_id(&save_id, &open_id, &save_id, &rec_id, &quit_id),
+        Some(metal_ui::tray::TrayCommand::SaveReplay)
+    );
+    assert_eq!(
+        metal_ui::tray::map_menu_id(&rec_id, &open_id, &save_id, &rec_id, &quit_id),
+        Some(metal_ui::tray::TrayCommand::ToggleRecording)
+    );
+    assert_eq!(
+        metal_ui::tray::map_menu_id(&quit_id, &open_id, &save_id, &rec_id, &quit_id),
+        Some(metal_ui::tray::TrayCommand::Quit)
+    );
+}

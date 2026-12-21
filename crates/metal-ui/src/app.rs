@@ -2,7 +2,7 @@ use crate::audio_player::DualTrackMixer;
 use crate::ipc_client::BackgroundDaemonClient;
 use crate::player::ClipPlayer;
 use crate::theme::BG_CANVAS;
-use crate::tray::TrayHandle;
+use crate::tray::{TrayCommand, TrayHandle};
 use crate::views::empty_state::{show_empty_state, EmptyStateAction};
 use crate::views::library::{
     filter_clips, show_library_grid, show_library_toolbar, LibraryAction, LibraryFilterState,
@@ -60,7 +60,7 @@ pub struct MetalApp {
     pub folder_picker_rx: Option<std::sync::mpsc::Receiver<Result<Option<PathBuf>, String>>>,
     pub folder_picker_hook: Option<FolderPickerHook>,
     pub mixer: Arc<DualTrackMixer>,
-    pub _tray: TrayHandle,
+    pub tray: TrayHandle,
 }
 
 impl MetalApp {
@@ -77,6 +77,11 @@ impl MetalApp {
         let store = FsLibraryStore::new(config.clips_dir.clone());
         let clips = store.list_clips().unwrap_or_default();
         let used_bytes = clips.iter().map(|c| c.size_bytes).sum();
+        let tray = if isolated {
+            TrayHandle::disabled()
+        } else {
+            TrayHandle::try_create(&config.clip_hotkey, &config.record_hotkey)
+        };
 
         Self {
             config,
@@ -105,7 +110,7 @@ impl MetalApp {
             folder_picker_rx: None,
             folder_picker_hook: None,
             mixer: DualTrackMixer::new(),
-            _tray: TrayHandle::try_create(),
+            tray,
         }
     }
 
@@ -262,6 +267,35 @@ impl MetalApp {
     pub fn render_ui(&mut self, ctx: &egui::Context) {
         self.poll_daemon();
 
+        for cmd in self.tray.poll_commands() {
+            match cmd {
+                TrayCommand::OpenWindow => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                }
+                TrayCommand::SaveReplay => {
+                    self.ipc.send_async(IpcRequest::SaveClip {
+                        game_override: None,
+                    });
+                }
+                TrayCommand::ToggleRecording => {
+                    if self.status.state == metal_core::models::CaptureState::Recording {
+                        self.ipc.send_async(IpcRequest::StopRecording);
+                    } else {
+                        self.ipc.send_async(IpcRequest::StartRecording {
+                            game_override: None,
+                        });
+                    }
+                }
+                TrayCommand::Quit => {
+                    self.player = None;
+                    self.tray.remove();
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+        }
+
         let (back_label, page_sub) = match &self.route {
             ActiveRoute::Library => (None, None),
             ActiveRoute::Viewer(_) => (Some("Library"), Some("Clip Viewer")),
@@ -299,7 +333,13 @@ impl MetalApp {
                         ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
                     }
                     TitlebarAction::Close => {
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        if self.tray.is_active() {
+                            // Close-to-tray: hide window while keeping daemon & F8 active
+                            self.player = None;
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                        } else {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
                     }
                     TitlebarAction::None => {}
                 }
