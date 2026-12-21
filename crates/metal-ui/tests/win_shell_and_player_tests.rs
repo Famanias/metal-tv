@@ -156,3 +156,24 @@ fn library_enrichment_and_viewer_probe_real_mp4_without_sidecar() {
     assert!(thumb.exists(), "background enrichment must generate .thumb.jpg");
     assert!(std::fs::metadata(&thumb).unwrap().len() > 500);
 }
+
+#[test]
+fn tray_command_queue_drains_all_commands_in_order() {
+    let tray = metal_ui::tray::TrayHandle::disabled();
+    tray.push_command(metal_ui::tray::TrayCommand::OpenWindow);
+    tray.push_command(metal_ui::tray::TrayCommand::SaveReplay);
+    tray.push_command(metal_ui::tray::TrayCommand::ToggleRecording);
+    tray.push_command(metal_ui::tray::TrayCommand::Quit);
+
+    let drained = tray.poll_commands();
+    assert_eq!(
+        drained,
+        vec![
+            metal_ui::tray::TrayCommand::OpenWindow,
+            metal_ui::tray::TrayCommand::SaveReplay,
+            metal_ui::tray::TrayCommand::ToggleRecording,
+            metal_ui::tray::TrayCommand::Quit,
+        ]
+    );
+    assert!(tray.poll_commands().is_empty());
+}

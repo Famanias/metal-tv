@@ -1,4 +1,6 @@
+use crate::win_shell::restore_main_window;
 use metal_core::brand::APP_NAME;
+use std::sync::{Arc, Mutex};
 use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
@@ -79,6 +81,7 @@ pub struct TrayHandle {
     save_id: MenuId,
     record_id: MenuId,
     quit_id: MenuId,
+    pending: Arc<Mutex<Vec<TrayCommand>>>,
 }
 
 impl TrayHandle {
@@ -90,6 +93,7 @@ impl TrayHandle {
             save_id: MenuId::new("save"),
             record_id: MenuId::new("record"),
             quit_id: MenuId::new("quit"),
+            pending: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
@@ -134,6 +138,61 @@ impl TrayHandle {
             save_id,
             record_id,
             quit_id,
+            pending: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    /// Registers push-based tray & menu event handlers that immediately wake `egui::Context`
+    /// and restore the Win32 window even while `eframe::App::update()` is asleep in the tray.
+    pub fn attach_event_handlers(&self, ctx: egui::Context) {
+        if self.icon.is_none() {
+            return;
+        }
+
+        let pending_click = Arc::clone(&self.pending);
+        let ctx_click = ctx.clone();
+        TrayIconEvent::set_event_handler(Some(move |ev: TrayIconEvent| {
+            let is_open = matches!(
+                ev,
+                TrayIconEvent::Click {
+                    button: MouseButton::Left,
+                    button_state: MouseButtonState::Up,
+                    ..
+                } | TrayIconEvent::DoubleClick {
+                    button: MouseButton::Left,
+                    ..
+                }
+            );
+            if is_open {
+                let _ = restore_main_window(APP_NAME);
+                if let Ok(mut q) = pending_click.lock() {
+                    q.push(TrayCommand::OpenWindow);
+                }
+                ctx_click.request_repaint();
+            }
+        }));
+
+        let pending_menu = Arc::clone(&self.pending);
+        let open_id = self.open_id.clone();
+        let save_id = self.save_id.clone();
+        let record_id = self.record_id.clone();
+        let quit_id = self.quit_id.clone();
+        MenuEvent::set_event_handler(Some(move |ev: MenuEvent| {
+            if let Some(cmd) = map_menu_id(&ev.id, &open_id, &save_id, &record_id, &quit_id) {
+                if cmd == TrayCommand::OpenWindow {
+                    let _ = restore_main_window(APP_NAME);
+                }
+                if let Ok(mut q) = pending_menu.lock() {
+                    q.push(cmd);
+                }
+                ctx.request_repaint();
+            }
+        }));
+    }
+
+    pub fn push_command(&self, cmd: TrayCommand) {
+        if let Ok(mut q) = self.pending.lock() {
+            q.push(cmd);
         }
     }
 
@@ -146,42 +205,11 @@ impl TrayHandle {
         self.icon = None;
     }
 
-    /// Polls any pending tray click or context-menu events without blocking.
+    /// Drains any pending tray click or context-menu commands without blocking.
     pub fn poll_commands(&self) -> Vec<TrayCommand> {
-        if self.icon.is_none() {
-            return Vec::new();
-        }
-        let mut cmds = Vec::new();
-
-        while let Ok(ev) = TrayIconEvent::receiver().try_recv() {
-            match ev {
-                TrayIconEvent::Click {
-                    button: MouseButton::Left,
-                    button_state: MouseButtonState::Up,
-                    ..
-                }
-                | TrayIconEvent::DoubleClick {
-                    button: MouseButton::Left,
-                    ..
-                } => {
-                    cmds.push(TrayCommand::OpenWindow);
-                }
-                _ => {}
-            }
-        }
-
-        while let Ok(ev) = MenuEvent::receiver().try_recv() {
-            if let Some(cmd) = map_menu_id(
-                &ev.id,
-                &self.open_id,
-                &self.save_id,
-                &self.record_id,
-                &self.quit_id,
-            ) {
-                cmds.push(cmd);
-            }
-        }
-
-        cmds
+        self.pending
+            .lock()
+            .map(|mut q| std::mem::take(&mut *q))
+            .unwrap_or_default()
     }
 }

@@ -41,6 +41,7 @@ fn main() -> eframe::Result<()> {
             egui_extras::install_image_loaders(&cc.egui_ctx);
             metal_ui::theme::apply_theme(&cc.egui_ctx);
             let mut app = MetalApp::new(clips_dir);
+            app.tray.attach_event_handlers(cc.egui_ctx.clone());
 
             if let Some(screen) = qa_screen.as_deref() {
                 match screen {

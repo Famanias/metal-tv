@@ -20,7 +20,9 @@ use windows::Win32::UI::Shell::{
     SHOpenFolderAndSelectItems, ShellExecuteW, DROPFILES, FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR,
     FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
 };
-use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+use windows::Win32::UI::WindowsAndMessaging::{
+    FindWindowW, SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL,
+};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -37,6 +39,27 @@ pub fn validate_https_url(url: &str) -> Result<&str, String> {
         return Err("Refused URL containing whitespace or control characters".to_string());
     }
     Ok(trimmed)
+}
+
+/// Restores, shows, and focuses the main Metal TV window by title via Win32
+/// (`FindWindowW` + `ShowWindow(SW_SHOW | SW_RESTORE)` + `SetForegroundWindow`),
+/// working even while `eframe`'s event loop is asleep in the system tray.
+pub fn restore_main_window(window_title: &str) -> bool {
+    let wide: Vec<u16> = window_title
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    unsafe {
+        if let Ok(hwnd) = FindWindowW(PCWSTR::null(), PCWSTR(wide.as_ptr())) {
+            if !hwnd.0.is_null() {
+                let _ = ShowWindow(hwnd, SW_SHOW);
+                let _ = ShowWindow(hwnd, SW_RESTORE);
+                let _ = SetForegroundWindow(hwnd);
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// Applies Windows 11 DWM rounded corners and `#262A33` border color to an opaque frameless window.
