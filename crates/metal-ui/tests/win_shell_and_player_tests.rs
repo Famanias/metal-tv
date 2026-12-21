@@ -86,3 +86,73 @@ fn tray_aperture_icon_and_menu_mapping_work() {
         Some(metal_ui::tray::TrayCommand::Quit)
     );
 }
+
+#[test]
+fn library_enrichment_and_viewer_probe_real_mp4_without_sidecar() {
+    let paths = metal_ffmpeg::discovery::discover_ffmpeg().expect("ffmpeg.exe required");
+    let job = metal_ffmpeg::job_object::JobObject::new().unwrap();
+    let dir = tempdir().unwrap();
+    let game_dir = dir.path().join("VALORANT");
+    std::fs::create_dir_all(&game_dir).unwrap();
+    let mp4 = game_dir.join("test_4s.mp4");
+
+    // Synthesize a real 4-second MP4 with no sidecar and no thumbnail
+    let mut cmd = std::process::Command::new(&paths.ffmpeg);
+    cmd.args([
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-y",
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc=duration=4:size=320x180:rate=30",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=frequency=440:duration=4:sample_rate=48000",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "ultrafast",
+        "-pix_fmt",
+        "yuv420p",
+        "-c:a",
+        "aac",
+        &mp4.to_string_lossy(),
+    ])
+    .stdin(std::process::Stdio::null())
+    .stdout(std::process::Stdio::null())
+    .stderr(std::process::Stdio::null());
+    let mut child = job.spawn_hidden(&mut cmd).unwrap();
+    assert!(child.wait().unwrap().success());
+
+    let mut app = metal_ui::app::MetalApp::new(Some(dir.path().to_path_buf()));
+    assert_eq!(app.clips.len(), 1);
+    let clip_id = app.clips[0].id.clone();
+
+    // Open viewer immediately — must probe real 4s duration (not 0.2s/0.5s!)
+    app.open_clip_viewer(&clip_id);
+    let vs = app.viewer.as_ref().expect("viewer state");
+    assert!(
+        vs.trim_end_secs >= 3.5,
+        "viewer trim_end_secs should be ~4.0s, got {}",
+        vs.trim_end_secs
+    );
+    let player = app.player.as_ref().expect("clip player");
+    assert!(
+        player.duration_secs >= 3.5,
+        "player duration_secs should be ~4.0s, got {}",
+        player.duration_secs
+    );
+    app.player = None;
+
+    // Wait briefly for background thumbnail enrichment to finish
+    let thumb = metal_core::library::FsLibraryStore::thumbnail_path_for(&mp4);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !thumb.exists() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert!(thumb.exists(), "background enrichment must generate .thumb.jpg");
+    assert!(std::fs::metadata(&thumb).unwrap().len() > 500);
+}

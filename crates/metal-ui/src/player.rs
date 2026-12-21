@@ -5,6 +5,7 @@ use metal_ffmpeg::job_object::JobObject;
 use metal_ffmpeg::preview::{
     decode_single_frame_rgba, extract_filmstrip_rgba, spawn_audio_preview, spawn_video_preview,
 };
+use metal_ffmpeg::probe::probe_media;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -55,11 +56,20 @@ impl ClipPlayer {
         mixer: Arc<DualTrackMixer>,
     ) -> Self {
         let paths = discover_ffmpeg().ok();
+        let resolved_duration = if duration_secs > 0.1 {
+            duration_secs
+        } else if let Some(ref p) = paths {
+            probe_media(p, &clip_path)
+                .map(|m| m.duration_secs)
+                .unwrap_or(0.0)
+        } else {
+            0.0
+        };
         let audio_stream = Self::try_open_cpal_output(Arc::clone(&mixer));
 
         let mut player = Self {
             clip_path: clip_path.clone(),
-            duration_secs: duration_secs.max(0.2),
+            duration_secs: resolved_duration.max(0.2),
             fps: fps.clamp(15, 60),
             has_mic_track,
             paths: paths.clone(),

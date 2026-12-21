@@ -24,6 +24,8 @@ use metal_core::traits::LibraryStore;
 use metal_ffmpeg::discovery::discover_ffmpeg;
 use metal_ffmpeg::export::run_export;
 use metal_ffmpeg::job_object::JobObject;
+use metal_ffmpeg::probe::probe_media;
+use metal_ffmpeg::thumbnail::generate_thumbnail;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -56,6 +58,7 @@ pub struct MetalApp {
     pub show_prep_share: bool,
     pub thumbs: HashMap<PathBuf, egui::TextureHandle>,
     pub player: Option<ClipPlayer>,
+    pub enrich_rx: Option<std::sync::mpsc::Receiver<ClipMetadata>>,
     pub export_rx: Option<std::sync::mpsc::Receiver<(bool, String)>>,
     pub folder_picker_rx: Option<std::sync::mpsc::Receiver<Result<Option<PathBuf>, String>>>,
     pub folder_picker_hook: Option<FolderPickerHook>,
@@ -83,7 +86,7 @@ impl MetalApp {
             TrayHandle::try_create(&config.clip_hotkey, &config.record_hotkey)
         };
 
-        Self {
+        let mut app = Self {
             config,
             config_path,
             store,
@@ -106,22 +109,101 @@ impl MetalApp {
             show_prep_share: false,
             thumbs: HashMap::new(),
             player: None,
+            enrich_rx: None,
             export_rx: None,
             folder_picker_rx: None,
             folder_picker_hook: None,
             mixer: DualTrackMixer::new(),
             tray,
+        };
+        app.start_library_enrichment();
+        app
+    }
+
+    /// Probes real duration/dimensions and generates thumbnails in background for any clip
+    /// missing a `.meta.json` duration or `.thumb.jpg`, saving sidecars so next launch is instant.
+    pub fn start_library_enrichment(&mut self) {
+        let pending: Vec<ClipMetadata> = self
+            .clips
+            .iter()
+            .filter(|c| {
+                c.duration_secs <= 0.0
+                    || c.thumbnail_path.as_ref().is_none_or(|p| !p.exists())
+            })
+            .cloned()
+            .collect();
+        if pending.is_empty() {
+            return;
         }
+        let Ok(paths) = discover_ffmpeg() else {
+            return;
+        };
+        let root = self.config.clips_dir.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.enrich_rx = Some(rx);
+
+        std::thread::spawn(move || {
+            let store = FsLibraryStore::new(root);
+            let Ok(job) = JobObject::new() else { return };
+            for mut clip in pending {
+                let mut changed = false;
+                if clip.duration_secs <= 0.0 {
+                    if let Ok(probe) = probe_media(&paths, &clip.file_path) {
+                        if probe.duration_secs > 0.0 {
+                            clip.duration_secs = probe.duration_secs;
+                            clip.width = probe.width;
+                            clip.height = probe.height;
+                            clip.fps = probe.fps;
+                            clip.has_mic_track = probe.audio_streams >= 2;
+                            clip.size_bytes = probe.size_bytes;
+                            changed = true;
+                        }
+                    }
+                }
+                let thumb_path = FsLibraryStore::thumbnail_path_for(&clip.file_path);
+                if !thumb_path.exists() && clip.duration_secs > 0.0 {
+                    let seek = (clip.duration_secs * 0.1).clamp(0.5, 3.0).min(clip.duration_secs * 0.5);
+                    if generate_thumbnail(&paths, &job, &clip.file_path, &thumb_path, seek).is_ok() {
+                        clip.thumbnail_path = Some(thumb_path);
+                        changed = true;
+                    }
+                } else if thumb_path.exists() && clip.thumbnail_path.is_none() {
+                    clip.thumbnail_path = Some(thumb_path);
+                    changed = true;
+                }
+                if changed {
+                    let _ = store.save_sidecar(&clip);
+                    let _ = tx.send(clip);
+                }
+            }
+        });
     }
 
     pub fn refresh_library(&mut self) {
         self.store = FsLibraryStore::new(self.config.clips_dir.clone());
         self.clips = self.store.list_clips().unwrap_or_default();
         self.used_bytes = self.clips.iter().map(|c| c.size_bytes).sum();
+        self.start_library_enrichment();
     }
 
     pub fn open_clip_viewer(&mut self, clip_id: &str) {
-        if let Some(clip) = self.clips.iter().find(|c| c.id == clip_id).cloned() {
+        if let Some(idx) = self.clips.iter().position(|c| c.id == clip_id) {
+            // If duration hasn't been probed yet, probe immediately so Viewer never loops at 0.2s/0.5s
+            if self.clips[idx].duration_secs <= 0.0 {
+                if let Ok(paths) = discover_ffmpeg() {
+                    if let Ok(probe) = probe_media(&paths, &self.clips[idx].file_path) {
+                        if probe.duration_secs > 0.0 {
+                            self.clips[idx].duration_secs = probe.duration_secs;
+                            self.clips[idx].width = probe.width;
+                            self.clips[idx].height = probe.height;
+                            self.clips[idx].fps = probe.fps;
+                            self.clips[idx].has_mic_track = probe.audio_streams >= 2;
+                            let _ = self.store.save_sidecar(&self.clips[idx]);
+                        }
+                    }
+                }
+            }
+            let clip = self.clips[idx].clone();
             self.viewer = Some(ViewerState::for_clip(&clip));
             self.player = Some(ClipPlayer::open(
                 clip.file_path,
@@ -249,6 +331,24 @@ impl MetalApp {
             if let Ok(res) = rx.try_recv() {
                 self.folder_picker_rx = None;
                 self.apply_folder_picker_result(res);
+            }
+        }
+
+        if let Some(rx) = &self.enrich_rx {
+            while let Ok(updated) = rx.try_recv() {
+                if let Some(existing) = self
+                    .clips
+                    .iter_mut()
+                    .find(|c| c.file_path == updated.file_path)
+                {
+                    *existing = updated.clone();
+                    // If this clip is currently open in Viewer with an old 0s duration, update trim_end
+                    if let Some(vs) = self.viewer.as_mut() {
+                        if vs.clip_id == existing.id && vs.trim_end_secs < 1.0 && existing.duration_secs > 1.0 {
+                            vs.trim_end_secs = existing.duration_secs;
+                        }
+                    }
+                }
             }
         }
 
