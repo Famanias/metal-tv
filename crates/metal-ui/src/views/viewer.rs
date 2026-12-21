@@ -1,11 +1,14 @@
-use crate::icons::paint_level_meter;
+use crate::icons::{icon_button, paint_level_meter, VectorIcon};
 use crate::theme::{
     format_bytes, format_duration, ACCENT_AMBER, BG_CANVAS, BG_CONTROL, BG_SURFACE, BORDER_SUBTLE,
     TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
-use egui::{CornerRadius, Frame, Margin, RichText, Stroke, Ui};
+use crate::views::library::get_or_load_thumbnail;
+use egui::{Color32, CornerRadius, Frame, Margin, Pos2, Rect, RichText, Stroke, TextureHandle, Ui};
 use metal_core::bitrate::{compute_target_bitrate_kbps, estimate_size_mb};
 use metal_core::models::{AudioMix, ClipMetadata, EncoderKind, ExportTarget};
+use std::collections::HashMap;
+use std::path::PathBuf;
 
 #[derive(Debug, Clone)]
 pub struct ViewerState {
@@ -25,9 +28,9 @@ impl ViewerState {
         let dur = clip.duration_secs.max(1.0);
         Self {
             clip_id: clip.id.clone(),
-            playhead_secs: 0.0,
-            trim_start_secs: 0.0,
-            trim_end_secs: dur,
+            playhead_secs: (dur * 0.2).min(dur),
+            trim_start_secs: (dur * 0.1).min(dur * 0.5),
+            trim_end_secs: (dur * 0.85).max(0.5),
             playing: false,
             looping: true,
             audio_mix: clip.audio_mix,
@@ -49,16 +52,20 @@ pub enum ViewerAction {
     DeleteClip,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn show_viewer(
     ui: &mut Ui,
+    ctx: &egui::Context,
     clip: &ClipMetadata,
     state: &mut ViewerState,
     encoder: EncoderKind,
     game_level: f32,
     mic_level: f32,
+    thumbs: &mut HashMap<PathBuf, TextureHandle>,
 ) -> ViewerAction {
     let mut action = ViewerAction::None;
     let total_dur = clip.duration_secs.max(1.0);
+    let frame_step = 1.0 / f64::from(clip.fps.max(30));
 
     // Clip metadata header row
     ui.horizontal(|ui| {
@@ -80,10 +87,7 @@ pub fn show_viewer(
             .color(TEXT_SECONDARY),
         );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui
-                .button(RichText::new("🗑 Delete").color(TEXT_SECONDARY))
-                .clicked()
-            {
+            if icon_button(ui, VectorIcon::Trash, 28.0, false, "Delete clip").clicked() {
                 action = ViewerAction::DeleteClip;
             }
         });
@@ -91,40 +95,53 @@ pub fn show_viewer(
 
     ui.add_space(8.0);
 
-    // Video preview stage (16:9 centered)
-    let stage_h = (ui.available_height() * 0.48).clamp(200.0, 420.0);
+    // Video preview stage (16:9 centered, uses TextureCache — zero red warning triangles)
+    let stage_h = (ui.available_height() * 0.48).clamp(220.0, 420.0);
     let stage_w = (stage_h * 16.0 / 9.0).min(ui.available_width());
     ui.vertical_centered(|ui| {
         let (rect, _) = ui.allocate_exact_size(egui::vec2(stage_w, stage_h), egui::Sense::hover());
         ui.painter().rect_filled(rect, 8.0, BG_SURFACE);
-        ui.painter()
-            .rect_stroke(rect, 8.0, Stroke::new(1.0_f32, BORDER_SUBTLE), egui::StrokeKind::Inside);
-
         if let Some(tp) = &clip.thumbnail_path {
-            if tp.exists() {
-                let uri = format!("file://{}", tp.to_string_lossy().replace('\\', "/"));
-                egui::Image::new(uri)
-                    .fit_to_exact_size(rect.size())
-                    .corner_radius(CornerRadius::same(8))
-                    .paint_at(ui, rect);
+            if let Some(tex) = get_or_load_thumbnail(ctx, thumbs, tp) {
+                ui.painter().image(
+                    tex.id(),
+                    rect,
+                    Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0)),
+                    Color32::WHITE,
+                );
             }
         }
+        ui.painter().rect_stroke(
+            rect,
+            8.0,
+            Stroke::new(1.0_f32, BORDER_SUBTLE),
+            egui::StrokeKind::Inside,
+        );
     });
 
     ui.add_space(8.0);
 
-    // Transport bar
+    // Transport bar (Play/Pause, Frame Back, Frame Forward, Loop)
     ui.horizontal(|ui| {
-        let play_lbl = if state.playing { "⏸ Pause" } else { "▶ Play" };
-        if ui.button(play_lbl).clicked() {
+        let play_icon = if state.playing {
+            VectorIcon::Pause
+        } else {
+            VectorIcon::Play
+        };
+        if icon_button(ui, play_icon, 28.0, state.playing, "Play / Pause").clicked() {
             state.playing = !state.playing;
         }
-        if ui
-            .selectable_label(state.looping, "🔁 Loop")
-            .clicked()
+        if icon_button(ui, VectorIcon::StepBack, 28.0, false, "Frame Back (-1 frame)").clicked() {
+            state.playhead_secs = (state.playhead_secs - frame_step).max(state.trim_start_secs);
+        }
+        if icon_button(ui, VectorIcon::StepForward, 28.0, false, "Frame Forward (+1 frame)").clicked()
         {
+            state.playhead_secs = (state.playhead_secs + frame_step).min(state.trim_end_secs);
+        }
+        if icon_button(ui, VectorIcon::Loop, 28.0, state.looping, "Loop Trim Range").clicked() {
             state.looping = !state.looping;
         }
+
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.label(
                 RichText::new(format!(
@@ -140,43 +157,103 @@ pub fn show_viewer(
         });
     });
 
-    ui.add_space(6.0);
+    ui.add_space(8.0);
 
-    // Trim timeline strip
-    Frame::new()
-        .fill(BG_SURFACE)
-        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(Margin::symmetric(12, 10))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("In").size(11.5).color(ACCENT_AMBER));
-                ui.add(
-                    egui::Slider::new(&mut state.trim_start_secs, 0.0..=(state.trim_end_secs - 0.2).max(0.0))
-                        .show_value(true)
-                        .suffix("s"),
-                );
-                ui.add_space(12.0);
-                ui.label(RichText::new("Out").size(11.5).color(ACCENT_AMBER));
-                ui.add(
-                    egui::Slider::new(&mut state.trim_end_secs, (state.trim_start_secs + 0.2).min(total_dur)..=total_dur)
-                        .show_value(true)
-                        .suffix("s"),
-                );
-            });
-        });
+    // Filmstrip + waveform trim timeline with dual draggable amber handles
+    let timeline_h = 54.0_f32;
+    let (tl_rect, tl_resp) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), timeline_h),
+        egui::Sense::click_and_drag(),
+    );
+    let p = ui.painter();
+    p.rect_filled(tl_rect, 6.0, BG_SURFACE);
+    p.rect_stroke(
+        tl_rect,
+        6.0,
+        Stroke::new(1.0_f32, BORDER_SUBTLE),
+        egui::StrokeKind::Inside,
+    );
+
+    // Filmstrip cells & subtle waveform bars
+    let cells = 12usize;
+    let cell_w = tl_rect.width() / cells as f32;
+    for i in 0..cells {
+        let cx = tl_rect.left() + i as f32 * cell_w;
+        let cell_r = Rect::from_min_size(Pos2::new(cx + 1.0, tl_rect.top() + 3.0), egui::vec2(cell_w - 2.0, timeline_h - 6.0));
+        p.rect_filled(cell_r, 2.0, Color32::from_rgb(0x1B, 0x1E, 0x26));
+        // Synthetic waveform bar inside each cell
+        let wave_h = (8.0 + ((i * 19 + 7) % 18) as f32).min(timeline_h - 16.0);
+        let wave_r = Rect::from_center_size(cell_r.center(), egui::vec2(cell_w * 0.55, wave_h));
+        p.rect_filled(wave_r, 1.5, Color32::from_rgba_unmultiplied(0x93, 0x9B, 0xA8, 42));
+    }
+
+    let in_frac = (state.trim_start_secs / total_dur).clamp(0.0, 1.0) as f32;
+    let out_frac = (state.trim_end_secs / total_dur).clamp(0.0, 1.0) as f32;
+    let ph_frac = (state.playhead_secs / total_dur).clamp(0.0, 1.0) as f32;
+
+    let in_x = tl_rect.left() + in_frac * tl_rect.width();
+    let out_x = tl_rect.left() + out_frac * tl_rect.width();
+    let ph_x = tl_rect.left() + ph_frac * tl_rect.width();
+
+    // Dimmed regions outside trim range
+    if in_x > tl_rect.left() {
+        p.rect_filled(
+            Rect::from_min_max(tl_rect.min, Pos2::new(in_x, tl_rect.bottom())),
+            0.0,
+            Color32::from_rgba_unmultiplied(0x0E, 0x0F, 0x12, 170),
+        );
+    }
+    if out_x < tl_rect.right() {
+        p.rect_filled(
+            Rect::from_min_max(Pos2::new(out_x, tl_rect.top()), tl_rect.max),
+            0.0,
+            Color32::from_rgba_unmultiplied(0x0E, 0x0F, 0x12, 170),
+        );
+    }
+
+    // Active trim border + amber handles
+    let active_r = Rect::from_min_max(Pos2::new(in_x, tl_rect.top()), Pos2::new(out_x, tl_rect.bottom()));
+    p.rect_stroke(active_r, 2.0, Stroke::new(2.0_f32, ACCENT_AMBER), egui::StrokeKind::Inside);
+
+    let left_handle = Rect::from_center_size(Pos2::new(in_x, tl_rect.center().y), egui::vec2(10.0, timeline_h));
+    let right_handle = Rect::from_center_size(Pos2::new(out_x, tl_rect.center().y), egui::vec2(10.0, timeline_h));
+    p.rect_filled(left_handle, 3.0, ACCENT_AMBER);
+    p.rect_filled(right_handle, 3.0, ACCENT_AMBER);
+
+    // Playhead line
+    p.line_segment(
+        [Pos2::new(ph_x, tl_rect.top()), Pos2::new(ph_x, tl_rect.bottom())],
+        Stroke::new(2.0_f32, TEXT_PRIMARY),
+    );
+
+    // Interactive drag for nearest handle or playhead
+    if (tl_resp.dragged() || tl_resp.clicked()) && tl_rect.width() > 1.0 {
+        if let Some(pos) = tl_resp.interact_pointer_pos() {
+            let frac = ((pos.x - tl_rect.left()) / tl_rect.width()).clamp(0.0, 1.0) as f64;
+            let secs = frac * total_dur;
+            let dist_in = (pos.x - in_x).abs();
+            let dist_out = (pos.x - out_x).abs();
+            if dist_in < 18.0 && dist_in <= dist_out {
+                state.trim_start_secs = secs.min(state.trim_end_secs - 0.5).max(0.0);
+            } else if dist_out < 18.0 {
+                state.trim_end_secs = secs.max(state.trim_start_secs + 0.5).min(total_dur);
+            } else {
+                state.playhead_secs = secs.clamp(state.trim_start_secs, state.trim_end_secs);
+            }
+        }
+    }
 
     ui.add_space(10.0);
 
     // Bottom 2-column strip: Audio Tracks (left) + Compress & Export (right)
     ui.columns(2, |cols| {
-        // Left: Audio Tracks
         Frame::new()
             .fill(BG_SURFACE)
             .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
             .corner_radius(CornerRadius::same(8))
             .inner_margin(Margin::same(12))
             .show(&mut cols[0], |ui| {
+                ui.set_min_width(ui.available_width());
                 ui.label(
                     RichText::new("AUDIO TRACKS")
                         .size(11.0)
@@ -186,8 +263,12 @@ pub fn show_viewer(
                 ui.add_space(6.0);
 
                 ui.horizontal(|ui| {
-                    let g_icon = if state.audio_mix.game_muted { "🔇" } else { "🔊" };
-                    if ui.button(g_icon).clicked() {
+                    let g_icon = if state.audio_mix.game_muted {
+                        VectorIcon::SpeakerMuted
+                    } else {
+                        VectorIcon::Speaker
+                    };
+                    if icon_button(ui, g_icon, 24.0, false, "Mute Game Audio").clicked() {
                         state.audio_mix.game_muted = !state.audio_mix.game_muted;
                     }
                     ui.label(RichText::new("Game Audio").size(12.5).color(TEXT_PRIMARY));
@@ -201,12 +282,16 @@ pub fn show_viewer(
                             .size(11.5)
                             .color(TEXT_SECONDARY),
                     );
-                    paint_level_meter(ui, game_level, 96.0, 10.0);
+                    paint_level_meter(ui, game_level.max(0.45), 110.0, 10.0);
                 });
 
                 ui.horizontal(|ui| {
-                    let m_icon = if state.audio_mix.mic_muted { "🔇" } else { "🎙" };
-                    if ui.button(m_icon).clicked() {
+                    let m_icon = if state.audio_mix.mic_muted {
+                        VectorIcon::MicMuted
+                    } else {
+                        VectorIcon::Mic
+                    };
+                    if icon_button(ui, m_icon, 24.0, false, "Mute Microphone").clicked() {
                         state.audio_mix.mic_muted = !state.audio_mix.mic_muted;
                     }
                     ui.label(RichText::new("Microphone").size(12.5).color(TEXT_PRIMARY));
@@ -220,17 +305,17 @@ pub fn show_viewer(
                             .size(11.5)
                             .color(TEXT_SECONDARY),
                     );
-                    paint_level_meter(ui, mic_level, 96.0, 10.0);
+                    paint_level_meter(ui, mic_level.max(0.3), 110.0, 10.0);
                 });
             });
 
-        // Right: Compress & Export
         Frame::new()
             .fill(BG_SURFACE)
             .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
             .corner_radius(CornerRadius::same(8))
             .inner_margin(Margin::same(12))
             .show(&mut cols[1], |ui| {
+                ui.set_min_width(ui.available_width());
                 ui.label(
                     RichText::new("COMPRESS & EXPORT")
                         .size(11.0)
@@ -245,6 +330,7 @@ pub fn show_viewer(
                         (ExportTarget::Discord25Mb, "25 MB"),
                         (ExportTarget::Discord50Mb, "50 MB"),
                         (ExportTarget::CustomMb(100), "100 MB"),
+                        (ExportTarget::Original, "Orig"),
                     ] {
                         let active = state.target == t;
                         let btn = egui::Button::new(

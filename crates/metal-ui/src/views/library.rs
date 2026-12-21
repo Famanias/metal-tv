@@ -1,10 +1,12 @@
+use crate::icons::{icon_button, paint_icon, VectorIcon};
 use crate::theme::{
     format_bytes, format_duration, ACCENT_AMBER, BG_CANVAS, BG_CONTROL, BG_SURFACE, BORDER_SUBTLE,
     TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
-use egui::{CornerRadius, Frame, Margin, RichText, Stroke, Ui};
+use egui::{CornerRadius, Frame, Margin, RichText, Stroke, TextureHandle, Ui};
 use metal_core::models::ClipMetadata;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClipTypeFilter {
@@ -38,6 +40,27 @@ pub enum LibraryAction {
     None,
     OpenClip(String),
     OpenStorageModal,
+}
+
+/// Loads and caches local thumbnail JPEG/PNG files directly via `image::open` into `egui::TextureHandle`
+/// so thumbnails always render crisply without `file://` URI failures.
+pub fn get_or_load_thumbnail<'a>(
+    ctx: &egui::Context,
+    cache: &'a mut HashMap<PathBuf, TextureHandle>,
+    path: &Path,
+) -> Option<&'a TextureHandle> {
+    if !cache.contains_key(path) {
+        let img = image::open(path).ok()?.to_rgba8();
+        let size = [img.width() as usize, img.height() as usize];
+        let color_img = egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw());
+        let handle = ctx.load_texture(
+            path.to_string_lossy().into_owned(),
+            color_img,
+            egui::TextureOptions::LINEAR,
+        );
+        cache.insert(path.to_path_buf(), handle);
+    }
+    cache.get(path)
 }
 
 pub fn filter_clips<'a>(
@@ -77,8 +100,10 @@ pub fn show_library_toolbar(
     let mut action = LibraryAction::None;
 
     ui.horizontal(|ui| {
+        ui.set_height(32.0);
+
         ui.add_sized(
-            [220.0, 28.0],
+            [210.0, 28.0],
             egui::TextEdit::singleline(&mut filter.search_query)
                 .hint_text("Search clips or games..."),
         );
@@ -105,10 +130,11 @@ pub fn show_library_toolbar(
             }
         }
 
-        // Game dropdown
+        ui.add_space(6.0);
         let games: BTreeSet<&str> = clips.iter().map(|c| c.game.as_str()).collect();
         let current_game = filter.selected_game.as_deref().unwrap_or("All Games");
         egui::ComboBox::from_id_salt("game_filter_combo")
+            .width(120.0)
             .selected_text(current_game)
             .show_ui(ui, |ui| {
                 if ui
@@ -125,7 +151,7 @@ pub fn show_library_toolbar(
                 }
             });
 
-        // Right side: grid/list toggle + storage pill
+        // Right-aligned storage pill (fixed width) + grid/list toggle buttons
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let cap_bytes = cap_gb.map(|g| u64::from(g) * 1024 * 1024 * 1024);
             let storage_resp = Frame::new()
@@ -134,29 +160,40 @@ pub fn show_library_toolbar(
                 .corner_radius(CornerRadius::same(6))
                 .inner_margin(Margin::symmetric(10, 4))
                 .show(ui, |ui| {
+                    ui.set_width(180.0);
                     ui.vertical(|ui| {
                         ui.horizontal(|ui| {
+                            let (fr, _) = ui.allocate_exact_size(
+                                egui::vec2(12.0, 12.0),
+                                egui::Sense::hover(),
+                            );
+                            paint_icon(ui.painter(), fr, VectorIcon::Folder, TEXT_SECONDARY);
                             ui.label(
-                                RichText::new(format!("📁 {clips_dir_label}"))
-                                    .size(11.5)
+                                RichText::new(clips_dir_label)
+                                    .size(11.0)
                                     .color(TEXT_SECONDARY),
                             );
-                            ui.label(
-                                RichText::new(format_bytes(used_bytes))
-                                    .strong()
-                                    .size(11.5)
-                                    .color(TEXT_PRIMARY),
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    ui.label(
+                                        RichText::new(format_bytes(used_bytes))
+                                            .strong()
+                                            .size(11.0)
+                                            .color(TEXT_PRIMARY),
+                                    );
+                                },
                             );
                         });
                         if let Some(cap) = cap_bytes {
                             let frac = (used_bytes as f32 / cap.max(1) as f32).clamp(0.0, 1.0);
                             let (bar_rect, _) = ui.allocate_exact_size(
-                                egui::vec2(140.0, 3.0),
+                                egui::vec2(180.0, 3.0),
                                 egui::Sense::hover(),
                             );
                             ui.painter().rect_filled(bar_rect, 1.5, BG_CANVAS);
                             let mut fill = bar_rect;
-                            fill.set_width(bar_rect.width() * frac);
+                            fill.set_width((bar_rect.width() * frac).max(4.0));
                             ui.painter().rect_filled(fill, 1.5, ACCENT_AMBER);
                         }
                     });
@@ -167,18 +204,11 @@ pub fn show_library_toolbar(
                 action = LibraryAction::OpenStorageModal;
             }
 
-            if ui
-                .selectable_label(!filter.grid_mode, "☰")
-                .on_hover_text("List view")
-                .clicked()
-            {
+            ui.add_space(6.0);
+            if icon_button(ui, VectorIcon::List, 28.0, !filter.grid_mode, "List view").clicked() {
                 filter.grid_mode = false;
             }
-            if ui
-                .selectable_label(filter.grid_mode, "⊞")
-                .on_hover_text("Grid view")
-                .clicked()
-            {
+            if icon_button(ui, VectorIcon::Grid, 28.0, filter.grid_mode, "Grid view").clicked() {
                 filter.grid_mode = true;
             }
         });
@@ -189,21 +219,30 @@ pub fn show_library_toolbar(
 
 pub fn show_library_grid(
     ui: &mut Ui,
+    ctx: &egui::Context,
     clips: &[&ClipMetadata],
     filter: &mut LibraryFilterState,
+    thumbs: &mut HashMap<PathBuf, TextureHandle>,
 ) -> LibraryAction {
     let mut action = LibraryAction::None;
 
     egui::ScrollArea::vertical().show(ui, |ui| {
         if filter.grid_mode {
             let avail_w = ui.available_width().max(320.0);
-            let cols = ((avail_w / 300.0).floor() as usize).clamp(1, 4);
-            let card_w = (avail_w - (cols as f32 - 1.0) * 14.0) / cols as f32;
+            let cols = if avail_w >= 900.0 {
+                3usize
+            } else if avail_w >= 580.0 {
+                2usize
+            } else {
+                1usize
+            };
+            let spacing = 14.0_f32;
+            let card_w = ((avail_w - (cols as f32 - 1.0) * spacing) / cols as f32).floor();
             let thumb_h = (card_w * 9.0 / 16.0).round();
 
             egui::Grid::new("clip_library_grid")
                 .num_columns(cols)
-                .spacing([14.0, 14.0])
+                .spacing([spacing, spacing])
                 .show(ui, |ui| {
                     for (idx, clip) in clips.iter().enumerate() {
                         let is_selected =
@@ -224,110 +263,118 @@ pub fn show_library_grid(
                             .inner_margin(Margin::same(0))
                             .show(ui, |ui| {
                                 ui.set_width(card_w);
-                                // Thumbnail area
-                                let (thumb_rect, thumb_resp) = ui.allocate_exact_size(
-                                    egui::vec2(card_w, thumb_h),
-                                    egui::Sense::click(),
-                                );
-                                ui.painter().rect_filled(
-                                    thumb_rect,
-                                    CornerRadius {
-                                        nw: 8,
-                                        ne: 8,
-                                        sw: 0,
-                                        se: 0,
-                                    },
-                                    BG_CONTROL,
-                                );
+                                ui.vertical(|ui| {
+                                    ui.spacing_mut().item_spacing.y = 0.0;
+                                    // 16:9 Thumbnail
+                                    let (thumb_rect, thumb_resp) = ui.allocate_exact_size(
+                                        egui::vec2(card_w, thumb_h),
+                                        egui::Sense::click(),
+                                    );
+                                    ui.painter().rect_filled(
+                                        thumb_rect,
+                                        CornerRadius {
+                                            nw: 8,
+                                            ne: 8,
+                                            sw: 0,
+                                            se: 0,
+                                        },
+                                        BG_CONTROL,
+                                    );
 
-                                if let Some(tp) = &clip.thumbnail_path {
-                                    if tp.exists() {
-                                        let uri = format!(
-                                            "file://{}",
-                                            tp.to_string_lossy().replace('\\', "/")
-                                        );
-                                        egui::Image::new(uri)
-                                            .fit_to_exact_size(thumb_rect.size())
-                                            .corner_radius(CornerRadius {
-                                                nw: 8,
-                                                ne: 8,
-                                                sw: 0,
-                                                se: 0,
-                                            })
-                                            .paint_at(ui, thumb_rect);
+                                    if let Some(tp) = &clip.thumbnail_path {
+                                        if let Some(tex) = get_or_load_thumbnail(ctx, thumbs, tp) {
+                                            ui.painter().image(
+                                                tex.id(),
+                                                thumb_rect,
+                                                egui::Rect::from_min_max(
+                                                    egui::pos2(0.0, 0.0),
+                                                    egui::pos2(1.0, 1.0),
+                                                ),
+                                                egui::Color32::WHITE,
+                                            );
+                                        }
                                     }
-                                }
 
-                                // Top-left badge (CLIP / SESSION)
-                                let badge_label =
-                                    if clip.is_full_recording { "SESSION" } else { "CLIP" };
-                                let badge_bg = if clip.is_full_recording {
-                                    ACCENT_AMBER
-                                } else {
-                                    egui::Color32::from_rgba_unmultiplied(0x12, 0x14, 0x19, 220)
-                                };
-                                let badge_fg = if clip.is_full_recording {
-                                    BG_CANVAS
-                                } else {
-                                    TEXT_PRIMARY
-                                };
-                                let badge_rect = egui::Rect::from_min_size(
-                                    thumb_rect.min + egui::vec2(8.0, 8.0),
-                                    egui::vec2(if clip.is_full_recording { 62.0 } else { 42.0 }, 20.0),
-                                );
-                                ui.painter().rect_filled(badge_rect, 4.0, badge_bg);
-                                ui.painter().text(
-                                    badge_rect.center(),
-                                    egui::Align2::CENTER_CENTER,
-                                    badge_label,
-                                    egui::FontId::proportional(10.5),
-                                    badge_fg,
-                                );
-
-                                // Bottom-right duration badge
-                                let dur_str = format_duration(clip.duration_secs);
-                                let dur_rect = egui::Rect::from_min_size(
-                                    thumb_rect.max - egui::vec2(52.0, 26.0),
-                                    egui::vec2(44.0, 18.0),
-                                );
-                                ui.painter().rect_filled(
-                                    dur_rect,
-                                    4.0,
-                                    egui::Color32::from_rgba_unmultiplied(0x0E, 0x0F, 0x12, 220),
-                                );
-                                ui.painter().text(
-                                    dur_rect.center(),
-                                    egui::Align2::CENTER_CENTER,
-                                    dur_str,
-                                    egui::FontId::monospace(11.0),
-                                    TEXT_PRIMARY,
-                                );
-
-                                // Card footer
-                                Frame::new().inner_margin(Margin::symmetric(10, 8)).show(ui, |ui| {
-                                    ui.label(
-                                        RichText::new(&clip.game)
-                                            .strong()
-                                            .size(13.5)
-                                            .color(TEXT_PRIMARY),
+                                    // Top-left badge (CLIP / SESSION)
+                                    let badge_label = if clip.is_full_recording {
+                                        "SESSION"
+                                    } else {
+                                        "CLIP"
+                                    };
+                                    let badge_bg = if clip.is_full_recording {
+                                        ACCENT_AMBER
+                                    } else {
+                                        egui::Color32::from_rgba_unmultiplied(0x12, 0x14, 0x19, 220)
+                                    };
+                                    let badge_fg = if clip.is_full_recording {
+                                        BG_CANVAS
+                                    } else {
+                                        TEXT_PRIMARY
+                                    };
+                                    let badge_rect = egui::Rect::from_min_size(
+                                        thumb_rect.min + egui::vec2(8.0, 8.0),
+                                        egui::vec2(
+                                            if clip.is_full_recording { 62.0 } else { 42.0 },
+                                            20.0,
+                                        ),
                                     );
-                                    ui.label(
-                                        RichText::new(format!(
-                                            "{} • {}",
-                                            format_bytes(clip.size_bytes),
-                                            clip.created_at.format("%b %d %H:%M")
-                                        ))
-                                        .size(11.5)
-                                        .color(TEXT_SECONDARY),
+                                    ui.painter().rect_filled(badge_rect, 4.0, badge_bg);
+                                    ui.painter().text(
+                                        badge_rect.center(),
+                                        egui::Align2::CENTER_CENTER,
+                                        badge_label,
+                                        egui::FontId::proportional(10.5),
+                                        badge_fg,
                                     );
-                                });
 
-                                thumb_resp
+                                    // Bottom-right duration badge
+                                    let dur_str = format_duration(clip.duration_secs);
+                                    let dur_rect = egui::Rect::from_min_size(
+                                        thumb_rect.max - egui::vec2(52.0, 26.0),
+                                        egui::vec2(44.0, 18.0),
+                                    );
+                                    ui.painter().rect_filled(
+                                        dur_rect,
+                                        4.0,
+                                        egui::Color32::from_rgba_unmultiplied(0x0E, 0x0F, 0x12, 220),
+                                    );
+                                    ui.painter().text(
+                                        dur_rect.center(),
+                                        egui::Align2::CENTER_CENTER,
+                                        dur_str,
+                                        egui::FontId::monospace(11.0),
+                                        TEXT_PRIMARY,
+                                    );
+
+                                    // Card footer below thumbnail
+                                    Frame::new().inner_margin(Margin::symmetric(12, 9)).show(
+                                        ui,
+                                        |ui| {
+                                            ui.set_width(card_w - 24.0);
+                                            ui.label(
+                                                RichText::new(&clip.game)
+                                                    .strong()
+                                                    .size(13.5)
+                                                    .color(TEXT_PRIMARY),
+                                            );
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "{} • {}",
+                                                    format_bytes(clip.size_bytes),
+                                                    clip.created_at.format("%b %d %H:%M")
+                                                ))
+                                                .size(11.5)
+                                                .color(TEXT_SECONDARY),
+                                            );
+                                        },
+                                    );
+
+                                    thumb_resp
+                                })
+                                .inner
                             });
 
-                        if card.inner.double_clicked() {
-                            action = LibraryAction::OpenClip(clip.id.clone());
-                        } else if card.inner.clicked() {
+                        if card.inner.clicked() {
                             filter.selected_clip_id = Some(clip.id.clone());
                             action = LibraryAction::OpenClip(clip.id.clone());
                         }

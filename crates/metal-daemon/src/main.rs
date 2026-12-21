@@ -11,8 +11,8 @@ use metal_core::sanitize::{build_clip_filename, sanitize_filename_segment};
 use metal_core::traits::LibraryStore;
 use metal_daemon::ipc_server::run_ipc_server;
 use metal_daemon::recorder::CaptureSession;
-use metal_daemon::wasapi::PacedSilenceAudio;
-use metal_daemon::wgc::DesktopCapture;
+use metal_daemon::wasapi::WasapiAudioCapture;
+use metal_daemon::wgc::WgcCapture;
 use metal_daemon::win_events::{DaemonEvent, WinEventLoopHandle};
 use metal_ffmpeg::discovery::{discover_ffmpeg, FfmpegPaths};
 use metal_ffmpeg::job_object::{JobObject, CREATE_NO_WINDOW};
@@ -121,11 +121,11 @@ impl DaemonState {
             self.status.last_error = Some("ffmpeg.exe not found".into());
             return;
         };
-        let video = Box::new(DesktopCapture::new(self.config.fps));
-        let game_audio = Box::new(PacedSilenceAudio::new(48_000, 2));
+        let video = Box::new(WgcCapture::new(self.config.fps));
+        let game_audio = Box::new(WasapiAudioCapture::new_loopback(48_000));
         let mic_audio: Option<Box<dyn metal_core::traits::AudioBackend>> = if self.config.mic_enabled
         {
-            Some(Box::new(PacedSilenceAudio::new(48_000, 2)))
+            Some(Box::new(WasapiAudioCapture::new_microphone(48_000)))
         } else {
             None
         };
@@ -301,11 +301,11 @@ fn main() {
                     .join(sanitize_filename_segment(&game))
                     .join(build_clip_filename(&game, chrono::Local::now()));
                 if let Some(paths) = st.ffmpeg.clone() {
-                    let video = Box::new(DesktopCapture::new(st.config.fps));
-                    let game_audio = Box::new(PacedSilenceAudio::new(48_000, 2));
+                    let video = Box::new(WgcCapture::new(st.config.fps));
+                    let game_audio = Box::new(WasapiAudioCapture::new_loopback(48_000));
                     let mic_audio: Option<Box<dyn metal_core::traits::AudioBackend>> =
                         if st.config.mic_enabled {
-                            Some(Box::new(PacedSilenceAudio::new(48_000, 2)))
+                            Some(Box::new(WasapiAudioCapture::new_microphone(48_000)))
                         } else {
                             None
                         };

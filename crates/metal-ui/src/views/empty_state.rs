@@ -1,3 +1,4 @@
+use crate::icons::{paint_icon, VectorIcon};
 use crate::theme::{
     ACCENT_AMBER, BG_CANVAS, BG_CONTROL, BG_SURFACE, BORDER_SUBTLE, TEXT_PRIMARY, TEXT_SECONDARY,
 };
@@ -28,14 +29,15 @@ pub fn show_empty_state(
             .show(ui, |ui| {
                 ui.set_max_width(420.0);
                 ui.vertical_centered(|ui| {
-                    // Icon tile
                     Frame::new()
                         .fill(BG_CONTROL)
                         .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
                         .corner_radius(CornerRadius::same(10))
                         .inner_margin(Margin::same(14))
                         .show(ui, |ui| {
-                            ui.label(RichText::new("🎬").size(26.0));
+                            let (r, _) =
+                                ui.allocate_exact_size(egui::vec2(28.0, 28.0), egui::Sense::hover());
+                            paint_icon(ui.painter(), r, VectorIcon::Filmstrip, TEXT_SECONDARY);
                         });
 
                     ui.add_space(14.0);
@@ -55,7 +57,6 @@ pub fn show_empty_state(
                     );
                     ui.add_space(16.0);
 
-                    // Hotkey hint pill
                     Frame::new()
                         .fill(BG_CANVAS)
                         .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))

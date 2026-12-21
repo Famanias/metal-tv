@@ -7,7 +7,7 @@ use crate::views::library::{
     filter_clips, show_library_grid, show_library_toolbar, LibraryAction, LibraryFilterState,
 };
 use crate::views::prep_share::{show_prep_share_modal, PrepShareAction, SharePlatform};
-use crate::views::settings::{show_settings, SettingsAction};
+use crate::views::settings::{show_settings, SettingsAction, SettingsUiState};
 use crate::views::storage_modal::{show_storage_modal, StorageModalAction};
 use crate::views::titlebar::{show_titlebar, TitlebarAction};
 use crate::views::viewer::{show_viewer, ViewerAction, ViewerState};
@@ -21,6 +21,7 @@ use metal_core::traits::LibraryStore;
 use metal_ffmpeg::discovery::discover_ffmpeg;
 use metal_ffmpeg::export::run_export;
 use metal_ffmpeg::job_object::JobObject;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -44,10 +45,12 @@ pub struct MetalApp {
     pub route: ActiveRoute,
     pub filter: LibraryFilterState,
     pub viewer: Option<ViewerState>,
+    pub settings_ui: SettingsUiState,
     pub share_platform: SharePlatform,
     pub share_status: Option<String>,
     pub show_storage_modal: bool,
     pub show_prep_share: bool,
+    pub thumbs: HashMap<PathBuf, egui::TextureHandle>,
     pub mixer: Arc<DualTrackMixer>,
     pub _tray: TrayHandle,
     pub last_poll: Instant,
@@ -76,10 +79,12 @@ impl MetalApp {
             route: ActiveRoute::Library,
             filter: LibraryFilterState::default(),
             viewer: None,
+            settings_ui: SettingsUiState::default(),
             share_platform: SharePlatform::Discord,
             share_status: None,
             show_storage_modal: false,
             show_prep_share: false,
+            thumbs: HashMap::new(),
             mixer: DualTrackMixer::new(),
             _tray: TrayHandle::try_create(),
             last_poll: Instant::now() - Duration::from_secs(10),
@@ -255,7 +260,7 @@ impl eframe::App for MetalApp {
                     } else {
                         let visible = filter_clips(&self.clips, &self.filter);
                         if let LibraryAction::OpenClip(id) =
-                            show_library_grid(ui, &visible, &mut self.filter)
+                            show_library_grid(ui, ctx, &visible, &mut self.filter, &mut self.thumbs)
                         {
                             self.open_clip_viewer(&id);
                         }
@@ -269,11 +274,13 @@ impl eframe::App for MetalApp {
                         self.mixer.set_mix(vs.audio_mix);
                         match show_viewer(
                             ui,
+                            ctx,
                             &clip,
                             vs,
                             self.status.encoder,
                             self.mixer.game_peak(),
                             self.mixer.mic_peak(),
+                            &mut self.thumbs,
                         ) {
                             ViewerAction::SaveTrim => self.export_current_clip(false),
                             ViewerAction::OpenPrepShare => {
@@ -292,12 +299,21 @@ impl eframe::App for MetalApp {
                     }
                 }
                 ActiveRoute::Settings => {
-                    if let SettingsAction::SaveAndSync = show_settings(ui, &mut self.config) {
-                        let _ = self.config.save_atomic(&self.config_path);
-                        let _ = self.ipc.send(&IpcRequest::UpdateConfig {
-                            config: Box::new(self.config.clone()),
-                        });
-                        self.refresh_library();
+                    match show_settings(ui, &mut self.config, &mut self.settings_ui) {
+                        SettingsAction::SaveAndSync => {
+                            let _ = self.config.save_atomic(&self.config_path);
+                            let _ = self.ipc.send(&IpcRequest::UpdateConfig {
+                                config: Box::new(self.config.clone()),
+                            });
+                            self.refresh_library();
+                        }
+                        SettingsAction::OpenStorageModal => {
+                            self.show_storage_modal = true;
+                        }
+                        SettingsAction::BrowseFolder => {
+                            let _ = reveal_in_explorer(&self.config.clips_dir);
+                        }
+                        SettingsAction::None => {}
                     }
                 }
             });
@@ -318,9 +334,13 @@ impl eframe::App for MetalApp {
                     match act {
                         PrepShareAction::Close => self.show_prep_share = false,
                         PrepShareAction::CompressAndCopy => self.export_current_clip(true),
-                        PrepShareAction::RevealInExplorer => reveal_in_explorer(&clip.file_path),
+                        PrepShareAction::RevealInExplorer => {
+                            let _ = reveal_in_explorer(&clip.file_path);
+                        }
                         PrepShareAction::OpenWebUploader => {
-                            open_url(self.share_platform.uploader_url())
+                            if let Err(e) = open_url(self.share_platform.uploader_url()) {
+                                self.share_status = Some(e);
+                            }
                         }
                         PrepShareAction::None => {}
                     }
@@ -350,7 +370,7 @@ impl eframe::App for MetalApp {
                     }
                 }
                 StorageModalAction::OpenFolder => {
-                    reveal_in_explorer(&self.config.clips_dir);
+                    let _ = reveal_in_explorer(&self.config.clips_dir);
                 }
                 StorageModalAction::None => {}
             }

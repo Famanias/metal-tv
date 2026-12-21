@@ -147,3 +147,11 @@ fn real_three_pipe_capture_produces_playable_two_track_mp4() {
     assert_eq!(probe.height, 180);
     assert_eq!(probe.audio_streams, 2);
 }
+
+#[test]
+fn wgc_and_wasapi_device_enumeration_succeeds() {
+    let (_render_count, _capture_count) =
+        metal_daemon::wasapi::enumerate_wasapi_endpoint_counts();
+    let cap = metal_daemon::wgc::WgcCapture::new(30);
+    assert!(cap.width() >= 64 && cap.height() >= 64);
+}

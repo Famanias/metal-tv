@@ -1,4 +1,4 @@
-use crate::icons::{paint_brand_mark, paint_status_dot};
+use crate::icons::{icon_button, paint_brand_mark, paint_icon, paint_status_dot, VectorIcon};
 use crate::theme::{
     ACCENT_AMBER, BG_CONTROL, BG_TITLEBAR, BORDER_SUBTLE, STATUS_DANGER, STATUS_LIVE, TEXT_MUTED,
     TEXT_PRIMARY, TEXT_SECONDARY,
@@ -37,12 +37,25 @@ pub fn show_titlebar(
             ui.set_height(28.0);
 
             if let Some(label) = back_label {
-                if ui
-                    .button(RichText::new(format!("← {label}")).color(TEXT_PRIMARY))
-                    .clicked()
-                {
+                let back_resp = Frame::new()
+                    .fill(BG_CONTROL)
+                    .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                    .corner_radius(CornerRadius::same(6))
+                    .inner_margin(Margin::symmetric(8, 4))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            let (icon_r, _) =
+                                ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
+                            paint_icon(ui.painter(), icon_r, VectorIcon::BackArrow, TEXT_PRIMARY);
+                            ui.label(RichText::new(label).size(12.5).color(TEXT_PRIMARY));
+                        });
+                    })
+                    .response
+                    .interact(egui::Sense::click());
+                if back_resp.clicked() {
                     action = TitlebarAction::BackToLibrary;
                 }
+
                 ui.separator();
                 if let Some(sub) = page_subtitle {
                     ui.label(
@@ -62,16 +75,12 @@ pub fn show_titlebar(
                 );
                 ui.add_space(10.0);
 
-                // Live status pill
                 let (dot_color, pill_text) = if !daemon_online {
                     (TEXT_MUTED, "Daemon Offline • Local Library".to_string())
                 } else {
                     match status.state {
                         CaptureState::Buffering => {
-                            let game = status
-                                .active_game
-                                .as_deref()
-                                .unwrap_or("Desktop");
+                            let game = status.active_game.as_deref().unwrap_or("Desktop");
                             (
                                 STATUS_LIVE,
                                 format!("Replay Active • {game} ({}s RAM)", status.buffer_seconds),
@@ -79,12 +88,19 @@ pub fn show_titlebar(
                         }
                         CaptureState::Recording => (
                             STATUS_DANGER,
-                            format!("Recording • {:02}:{:02}", status.recording_elapsed_secs / 60, status.recording_elapsed_secs % 60),
+                            format!(
+                                "Recording • {:02}:{:02}",
+                                status.recording_elapsed_secs / 60,
+                                status.recording_elapsed_secs % 60
+                            ),
                         ),
                         CaptureState::Error => (STATUS_DANGER, "Capture Error".to_string()),
                         CaptureState::Idle => (
                             ACCENT_AMBER,
-                            format!("Waiting for game • Replay Ready ({}s RAM)", status.buffer_seconds),
+                            format!(
+                                "Waiting for game • Replay Ready ({}s RAM)",
+                                status.buffer_seconds
+                            ),
                         ),
                     }
                 };
@@ -102,39 +118,24 @@ pub fn show_titlebar(
                     });
             }
 
-            // Right-aligned window controls
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui
-                    .button(RichText::new("✕").size(13.0).color(TEXT_SECONDARY))
-                    .clicked()
-                {
+                if icon_button(ui, VectorIcon::Close, 26.0, false, "Close").clicked() {
                     action = TitlebarAction::Close;
                 }
-                if ui
-                    .button(RichText::new("□").size(13.0).color(TEXT_SECONDARY))
-                    .clicked()
-                {
+                if icon_button(ui, VectorIcon::Maximize, 26.0, false, "Maximize").clicked() {
                     action = TitlebarAction::ToggleMaximize;
                 }
-                if ui
-                    .button(RichText::new("—").size(13.0).color(TEXT_SECONDARY))
-                    .clicked()
-                {
+                if icon_button(ui, VectorIcon::Minimize, 26.0, false, "Minimize").clicked() {
                     action = TitlebarAction::Minimize;
                 }
                 ui.add_space(6.0);
-                if ui
-                    .button(RichText::new("⚙").size(14.0).color(TEXT_PRIMARY))
-                    .on_hover_text("Settings")
-                    .clicked()
-                {
+                if icon_button(ui, VectorIcon::SettingsGear, 26.0, false, "Settings").clicked() {
                     action = TitlebarAction::OpenSettings;
                 }
             });
         });
     });
 
-    // Drag window from titlebar background
     if resp.response.interact(egui::Sense::drag()).dragged() {
         ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
     }

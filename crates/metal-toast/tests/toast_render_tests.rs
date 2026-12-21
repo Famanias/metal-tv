@@ -8,7 +8,7 @@ fn toast_renders_expected_dimensions_and_amber_accent() {
     let content = ToastContent {
         title: "Clip Saved".into(),
         subtitle: "1:00 • VALORANT".into(),
-        hotkey: "Alt+F10".into(),
+        hotkey: "F8".into(),
     };
     let pixmap = render_toast(&content);
     assert_eq!(pixmap.width(), TOAST_WIDTH);

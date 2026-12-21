@@ -18,8 +18,8 @@ impl Default for ToastContent {
     fn default() -> Self {
         Self {
             title: "Clip Saved".to_string(),
-            subtitle: "0:60 • VALORANT".to_string(),
-            hotkey: "Alt+F10".to_string(),
+            subtitle: "1:00 • VALORANT".to_string(),
+            hotkey: "F8".to_string(),
         }
     }
 }
@@ -172,10 +172,12 @@ pub fn render_toast(content: &ToastContent) -> Pixmap {
         );
     }
 
-    // Aperture ring icon inside tile
+    // 6-blade aperture icon inside tile
     let cx = 38.0f32;
     let cy = 36.0f32;
-    if let Some(ring) = PathBuilder::from_circle(cx, cy, 10.0) {
+    let r_outer = 11.5f32;
+    let r_inner = 4.8f32;
+    if let Some(ring) = PathBuilder::from_circle(cx, cy, r_outer) {
         let mut paint = Paint::default();
         paint.set_color(Color::from_rgba8(0x93, 0x9B, 0xA8, 0xFF));
         paint.anti_alias = true;
@@ -183,12 +185,34 @@ pub fn render_toast(content: &ToastContent) -> Pixmap {
             &ring,
             &paint,
             &Stroke {
-                width: 2.2,
+                width: 2.0,
                 ..Stroke::default()
             },
             Transform::identity(),
             None,
         );
+    }
+    for i in 0..6 {
+        let a = (i as f32) * std::f32::consts::TAU / 6.0;
+        let mut pb = PathBuilder::new();
+        pb.move_to(cx + a.cos() * r_inner, cy + a.sin() * r_inner);
+        pb.line_to(cx + (a + 0.42).cos() * r_outer, cy + (a + 0.42).sin() * r_outer);
+        if let Some(blade) = pb.finish() {
+            let mut paint = Paint::default();
+            paint.set_color(Color::from_rgba8(0x93, 0x9B, 0xA8, 0xFF));
+            paint.anti_alias = true;
+            pixmap.stroke_path(
+                &blade,
+                &paint,
+                &Stroke {
+                    width: 1.8,
+                    line_cap: LineCap::Round,
+                    ..Stroke::default()
+                },
+                Transform::identity(),
+                None,
+            );
+        }
     }
 
     // Amber check dot on bottom-right of icon

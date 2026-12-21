@@ -1,14 +1,34 @@
 use std::path::Path;
+use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HANDLE, HWND};
 use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
 };
+use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
 };
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 use windows::Win32::System::Ole::CF_HDROP;
-use windows::Win32::UI::Shell::DROPFILES;
+use windows::Win32::UI::Shell::{
+    ILCreateFromPathW, SHOpenFolderAndSelectItems, ShellExecuteW, DROPFILES,
+};
+use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+/// Validates that a URL strictly uses the `https://` scheme and contains no control characters.
+pub fn validate_https_url(url: &str) -> Result<&str, String> {
+    let trimmed = url.trim();
+    if !trimmed.starts_with("https://") {
+        return Err(format!("Refused non-HTTPS URL: {trimmed}"));
+    }
+    if trimmed.len() <= "https://".len() {
+        return Err("Refused empty HTTPS URL".to_string());
+    }
+    if trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err("Refused URL containing whitespace or control characters".to_string());
+    }
+    Ok(trimmed)
+}
 
 /// Applies Windows 11 DWM rounded corners and `#262A33` border color to an opaque frameless window.
 pub fn apply_win11_dwm_frame(hwnd: HWND) {
@@ -36,11 +56,10 @@ pub fn apply_win11_dwm_frame(hwnd: HWND) {
 pub fn copy_file_to_clipboard_hdrop(path: &Path) -> Result<(), String> {
     let abs = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let path_str = abs.to_string_lossy();
-    // Strip verbatim prefix `\\?\` if present so apps accept the drop path cleanly
     let clean = path_str.strip_prefix(r"\\?\").unwrap_or(&path_str);
     let mut wide: Vec<u16> = clean.encode_utf16().collect();
-    wide.push(0); // null terminator for path
-    wide.push(0); // double-null terminator for DROPFILES list
+    wide.push(0);
+    wide.push(0);
 
     let header_size = std::mem::size_of::<DROPFILES>();
     let total_bytes = header_size + wide.len() * 2;
@@ -49,11 +68,10 @@ pub fn copy_file_to_clipboard_hdrop(path: &Path) -> Result<(), String> {
         OpenClipboard(None).map_err(|e| format!("OpenClipboard failed: {e}"))?;
         let _ = EmptyClipboard();
 
-        let hglobal = GlobalAlloc(GMEM_MOVEABLE, total_bytes)
-            .map_err(|e| {
-                let _ = CloseClipboard();
-                format!("GlobalAlloc failed: {e}")
-            })?;
+        let hglobal = GlobalAlloc(GMEM_MOVEABLE, total_bytes).map_err(|e| {
+            let _ = CloseClipboard();
+            format!("GlobalAlloc failed: {e}")
+        })?;
 
         let ptr = GlobalLock(hglobal);
         if ptr.is_null() {
@@ -79,15 +97,42 @@ pub fn copy_file_to_clipboard_hdrop(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Opens Windows Explorer with `path` selected.
-pub fn reveal_in_explorer(path: &Path) {
-    let arg = format!("/select,{}", path.to_string_lossy());
-    let _ = std::process::Command::new("explorer.exe").arg(arg).spawn();
+/// Opens Windows Explorer with `path` selected using Win32 `SHOpenFolderAndSelectItems`
+/// (safe on commas, spaces, and Unicode paths).
+pub fn reveal_in_explorer(path: &Path) -> Result<(), String> {
+    let abs = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let path_str = abs.to_string_lossy();
+    let clean = path_str.strip_prefix(r"\\?\").unwrap_or(&path_str);
+    let wide: Vec<u16> = clean.encode_utf16().chain(std::iter::once(0)).collect();
+
+    unsafe {
+        let pidl = ILCreateFromPathW(PCWSTR(wide.as_ptr()));
+        if pidl.is_null() {
+            return Err(format!("ILCreateFromPathW failed for {clean}"));
+        }
+        let hr = SHOpenFolderAndSelectItems(pidl, None, 0);
+        CoTaskMemFree(Some(pidl.cast()));
+        hr.map_err(|e| format!("SHOpenFolderAndSelectItems failed: {e}"))
+    }
 }
 
-/// Opens a URL in the default system browser.
-pub fn open_url(url: &str) {
-    let _ = std::process::Command::new("cmd.exe")
-        .args(["/C", "start", "", url])
-        .spawn();
+/// Opens a validated `https://` URL in the default browser via Win32 `ShellExecuteW`.
+/// Rejects non-HTTPS URLs and never spawns `cmd.exe`.
+pub fn open_url(url: &str) -> Result<(), String> {
+    let valid = validate_https_url(url)?;
+    let wide: Vec<u16> = valid.encode_utf16().chain(std::iter::once(0)).collect();
+    let res = unsafe {
+        ShellExecuteW(
+            None,
+            w!("open"),
+            PCWSTR(wide.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if (res.0 as isize) <= 32 {
+        return Err(format!("ShellExecuteW failed with code {}", res.0 as isize));
+    }
+    Ok(())
 }

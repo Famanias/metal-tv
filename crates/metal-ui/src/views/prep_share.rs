@@ -1,3 +1,4 @@
+use crate::icons::{icon_button, paint_icon, VectorIcon};
 use crate::theme::{
     ACCENT_AMBER, BG_CANVAS, BG_CONTROL, BG_SURFACE, BORDER_SUBTLE, TEXT_MUTED, TEXT_PRIMARY,
     TEXT_SECONDARY,
@@ -29,9 +30,9 @@ impl SharePlatform {
     pub fn sublabel(self) -> &'static str {
         match self {
             Self::Discord => "25 MB",
-            Self::TikTok => "1080p",
-            Self::X => "140s",
-            Self::Facebook => "1080p",
+            Self::TikTok => "100 MB",
+            Self::X => "50 MB",
+            Self::Facebook => "100 MB",
             Self::YouTube => "Original",
         }
     }
@@ -46,11 +47,13 @@ impl SharePlatform {
         }
     }
 
+    /// Platform default target-size presets per spec §2.10:
+    /// Discord -> 25 MB, TikTok/Facebook -> 100 MB, X -> 50 MB, YouTube -> Original.
     pub fn default_target(self) -> ExportTarget {
         match self {
             Self::Discord => ExportTarget::Discord25Mb,
-            Self::TikTok | Self::Facebook => ExportTarget::Discord50Mb,
-            Self::X => ExportTarget::CustomMb(100),
+            Self::TikTok | Self::Facebook => ExportTarget::CustomMb(100),
+            Self::X => ExportTarget::Discord50Mb,
             Self::YouTube => ExportTarget::Original,
         }
     }
@@ -81,7 +84,7 @@ pub fn show_prep_share_modal(
         .resizable(false)
         .title_bar(false)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-        .fixed_size([540.0, 420.0])
+        .fixed_size([560.0, 430.0])
         .frame(
             Frame::window(&ctx.style())
                 .fill(BG_SURFACE)
@@ -108,7 +111,7 @@ pub fn show_prep_share_modal(
                     );
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                    if ui.button("✕").clicked() {
+                    if icon_button(ui, VectorIcon::Close, 26.0, false, "Close").clicked() {
                         action = PrepShareAction::Close;
                     }
                 });
@@ -168,7 +171,7 @@ pub fn show_prep_share_modal(
             });
 
             ui.add_space(14.0);
-            // Spec invariant: heading MUST read "OUTPUT SUMMARY" (never "OUTPUT SUMMARY CARD")
+            // Spec invariant: heading MUST read "OUTPUT SUMMARY"
             ui.label(
                 RichText::new("OUTPUT SUMMARY")
                     .size(11.0)
@@ -187,6 +190,7 @@ pub fn show_prep_share_modal(
                         ui.label(RichText::new("Target Limit").size(12.0).color(TEXT_SECONDARY));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             for (t, lbl) in [
+                                (ExportTarget::Original, "Orig"),
                                 (ExportTarget::CustomMb(100), "100 MB"),
                                 (ExportTarget::Discord50Mb, "50 MB"),
                                 (ExportTarget::Discord25Mb, "25 MB"),
@@ -256,36 +260,82 @@ pub fn show_prep_share_modal(
             );
             ui.add_space(6.0);
 
-            let primary = egui::Button::new(
-                RichText::new("📋 Compress & Copy Video")
-                    .strong()
-                    .size(13.5)
-                    .color(BG_CANVAS),
-            )
-            .fill(ACCENT_AMBER)
-            .min_size(egui::vec2(ui.available_width(), 36.0));
-            if ui.add(primary).clicked() {
+            // Primary action button with crisp vector clipboard icon
+            let primary_resp = Frame::new()
+                .fill(ACCENT_AMBER)
+                .corner_radius(CornerRadius::same(6))
+                .inner_margin(Margin::symmetric(12, 9))
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        let (r, _) =
+                            ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
+                        paint_icon(ui.painter(), r, VectorIcon::Clipboard, BG_CANVAS);
+                        ui.label(
+                            RichText::new("Compress & Copy Video")
+                                .strong()
+                                .size(13.5)
+                                .color(BG_CANVAS),
+                        );
+                    });
+                })
+                .response
+                .interact(egui::Sense::click());
+            if primary_resp.clicked() {
                 action = PrepShareAction::CompressAndCopy;
             }
 
             ui.add_space(8.0);
             ui.columns(2, |cols| {
-                if cols[0]
-                    .add_sized(
-                        [cols[0].available_width(), 32.0],
-                        egui::Button::new("📁 Reveal in Explorer"),
-                    )
-                    .clicked()
-                {
+                let rev = Frame::new()
+                    .fill(BG_CONTROL)
+                    .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                    .corner_radius(CornerRadius::same(6))
+                    .inner_margin(Margin::symmetric(10, 7))
+                    .show(&mut cols[0], |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            let (r, _) = ui.allocate_exact_size(
+                                egui::vec2(14.0, 14.0),
+                                egui::Sense::hover(),
+                            );
+                            paint_icon(ui.painter(), r, VectorIcon::Folder, TEXT_PRIMARY);
+                            ui.label(
+                                RichText::new("Reveal in Explorer")
+                                    .size(12.5)
+                                    .color(TEXT_PRIMARY),
+                            );
+                        });
+                    })
+                    .response
+                    .interact(egui::Sense::click());
+                if rev.clicked() {
                     action = PrepShareAction::RevealInExplorer;
                 }
-                if cols[1]
-                    .add_sized(
-                        [cols[1].available_width(), 32.0],
-                        egui::Button::new("↗ Open Web Uploader"),
-                    )
-                    .clicked()
-                {
+
+                let web = Frame::new()
+                    .fill(BG_CONTROL)
+                    .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                    .corner_radius(CornerRadius::same(6))
+                    .inner_margin(Margin::symmetric(10, 7))
+                    .show(&mut cols[1], |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            let (r, _) = ui.allocate_exact_size(
+                                egui::vec2(14.0, 14.0),
+                                egui::Sense::hover(),
+                            );
+                            paint_icon(ui.painter(), r, VectorIcon::ExternalLink, TEXT_PRIMARY);
+                            ui.label(
+                                RichText::new("Open Web Uploader")
+                                    .size(12.5)
+                                    .color(TEXT_PRIMARY),
+                            );
+                        });
+                    })
+                    .response
+                    .interact(egui::Sense::click());
+                if web.clicked() {
                     action = PrepShareAction::OpenWebUploader;
                 }
             });
