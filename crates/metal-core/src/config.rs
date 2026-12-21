@@ -1,5 +1,5 @@
 use crate::brand::{APPDATA_DIR_NAME, SAVE_DIR_NAME};
-use crate::models::{EncoderKind, ResolutionPreset};
+use crate::models::{CaptureSource, EncoderKind, ResolutionPreset};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -42,6 +42,8 @@ pub struct AppConfig {
     pub storage_cap_gb: Option<u32>,
     pub custom_game_exes: HashMap<String, String>,
     pub launch_on_startup: bool,
+    #[serde(default)]
+    pub capture_source: CaptureSource,
 }
 
 impl Default for AppConfig {
@@ -63,6 +65,7 @@ impl Default for AppConfig {
             storage_cap_gb: Some(50),
             custom_game_exes: HashMap::new(),
             launch_on_startup: false,
+            capture_source: CaptureSource::Auto,
         }
     }
 }

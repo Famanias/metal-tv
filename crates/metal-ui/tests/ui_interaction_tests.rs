@@ -1,8 +1,15 @@
 use egui::{Event, Modifiers, PointerButton, Pos2, RawInput, Rect};
+use metal_core::models::{
+    CaptureState, CaptureStatus, CaptureTargets, DisplayTarget, WindowTarget,
+};
 use metal_ui::app::{ActiveRoute, MetalApp};
 use metal_ui::qa_seed::seed_qa_clips;
 use metal_ui::theme::apply_theme;
 use metal_ui::views::library::ClipTypeFilter;
+use metal_ui::views::settings::{selected_source_label, SettingsSection};
+use metal_ui::views::titlebar::format_status_pill;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use tempfile::tempdir;
 
 fn run_frame(ctx: &egui::Context, app: &mut MetalApp, events: Vec<Event>) {
@@ -186,6 +193,132 @@ fn titlebar_click_with_drag_jitter_and_library_footer_and_settings_rail_work() {
     click_at(&ctx, &mut app, Pos2::new(90.0, 120.0));
     assert_eq!(
         app.settings_ui.active_section,
-        metal_ui::views::settings::SettingsSection::AudioTracks
+        SettingsSection::AudioTracks
     );
+}
+
+#[test]
+fn settings_left_rail_tabs_switch_sections_and_browse_triggers_picker_hook() {
+    let dir = tempdir().unwrap();
+    let picked = dir.path().join("picked-clips");
+    std::fs::create_dir_all(&picked).unwrap();
+
+    let mut app = MetalApp::new(Some(dir.path().to_path_buf()));
+    app.config_path = dir.path().join("config.toml");
+    let hook_called = Arc::new(Mutex::new(false));
+    let hook_called_clone = Arc::clone(&hook_called);
+    let picked_clone = picked.clone();
+    app.folder_picker_hook = Some(Box::new(move |_initial| {
+        *hook_called_clone.lock().unwrap() = true;
+        Ok(Some(picked_clone.clone()))
+    }));
+    app.route = ActiveRoute::Settings;
+
+    let ctx = egui::Context::default();
+    apply_theme(&ctx);
+    run_frame(&ctx, &mut app, vec![]);
+    assert_eq!(app.settings_ui.active_section, SettingsSection::CaptureVideo);
+
+    // Click Audio Tracks
+    click_at(&ctx, &mut app, Pos2::new(90.0, 120.0));
+    assert_eq!(app.settings_ui.active_section, SettingsSection::AudioTracks);
+
+    // Click Hotkeys (next rail row below Audio Tracks)
+    for y in [156.0_f32, 162.0, 168.0, 174.0] {
+        if app.settings_ui.active_section == SettingsSection::Hotkeys {
+            break;
+        }
+        click_at(&ctx, &mut app, Pos2::new(90.0, y));
+    }
+    assert_eq!(app.settings_ui.active_section, SettingsSection::Hotkeys);
+
+    // Click Storage (next rail row below Hotkeys)
+    for y in [194.0_f32, 202.0, 210.0, 218.0] {
+        if app.settings_ui.active_section == SettingsSection::Storage {
+            break;
+        }
+        click_at(&ctx, &mut app, Pos2::new(90.0, y));
+    }
+    assert_eq!(app.settings_ui.active_section, SettingsSection::Storage);
+
+    // Click Browse button on Storage card (row near y=126, right of 360px text edit)
+    for x in (620..=760).step_by(20) {
+        if *hook_called.lock().unwrap() {
+            break;
+        }
+        for y in [114.0_f32, 124.0, 134.0, 144.0] {
+            if *hook_called.lock().unwrap() {
+                break;
+            }
+            click_at(&ctx, &mut app, Pos2::new(x as f32, y));
+        }
+    }
+    assert!(
+        *hook_called.lock().unwrap(),
+        "Clicking Browse on Storage tab must trigger folder picker hook"
+    );
+    assert_eq!(app.config.clips_dir, PathBuf::from(&picked));
+}
+
+#[test]
+fn source_picker_renders_real_window_and_display_entries_and_status_pill() {
+    let dir = tempdir().unwrap();
+    let mut app = MetalApp::new(Some(dir.path().to_path_buf()));
+    app.route = ActiveRoute::Settings;
+    app.settings_ui.targets = CaptureTargets {
+        windows: vec![WindowTarget {
+            hwnd: 42,
+            title: "VALORANT".to_string(),
+            exe: "VALORANT-Win64-Shipping.exe".to_string(),
+            display_label: "VALORANT — VALORANT-Win64-Shipping.exe".to_string(),
+            is_known_game: true,
+        }],
+        displays: vec![DisplayTarget {
+            hmonitor: 7,
+            index: 1,
+            device_name: r"\\.\DISPLAY1".to_string(),
+            friendly_name: "DELL U2723QE".to_string(),
+            width: 2560,
+            height: 1440,
+            is_primary: true,
+            display_label: "Display 1 — DELL U2723QE (2560×1440) • Primary".to_string(),
+        }],
+    };
+    app.config.capture_source = metal_core::models::CaptureSource::Window {
+        hwnd: 42,
+        title: "VALORANT".to_string(),
+        exe: "VALORANT-Win64-Shipping.exe".to_string(),
+    };
+
+    assert_eq!(
+        selected_source_label(&app.config.capture_source, &app.settings_ui.targets),
+        "VALORANT — VALORANT-Win64-Shipping.exe"
+    );
+
+    let ctx = egui::Context::default();
+    apply_theme(&ctx);
+    run_frame(&ctx, &mut app, vec![]);
+
+    // Status pill checks: Offline, Conflict, Replay Active
+    let offline_status = CaptureStatus::default();
+    let (_, offline_txt) = format_status_pill(&offline_status, false, "F8");
+    assert!(offline_txt.contains("Daemon Offline"));
+
+    let conflict_status = CaptureStatus {
+        clip_hotkey_ok: false,
+        clip_hotkey_error: Some("Hot key is already registered.".to_string()),
+        ..CaptureStatus::default()
+    };
+    let (_, conflict_txt) = format_status_pill(&conflict_status, true, "F8");
+    assert_eq!(conflict_txt, "Hotkey F8 conflict");
+
+    let active_status = CaptureStatus {
+        state: CaptureState::Buffering,
+        clip_hotkey_ok: true,
+        active_source_label: Some("VALORANT".to_string()),
+        buffer_seconds: 60,
+        ..CaptureStatus::default()
+    };
+    let (_, active_txt) = format_status_pill(&active_status, true, "F8");
+    assert!(active_txt.contains("Replay Active • F8"));
 }

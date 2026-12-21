@@ -85,14 +85,27 @@ impl CaptureSession {
             } else {
                 Stdio::null()
             })
-            .stderr(Stdio::null());
+            .stderr(Stdio::piped());
 
         let mut child = job.spawn_hidden(&mut cmd)?;
         let stdout = child.stdout.take();
+        let stderr = child.stderr.take();
 
         let stop = Arc::new(AtomicBool::new(false));
         let ring = Arc::new(Mutex::new(FragmentRingBuffer::new(buffer_seconds)));
         let mut handles = Vec::new();
+
+        if let Some(stderr) = stderr {
+            handles.push(std::thread::spawn(move || {
+                use std::io::{BufRead, BufReader};
+                let reader = BufReader::new(stderr);
+                for line in reader.lines().map_while(Result::ok) {
+                    if !line.trim().is_empty() {
+                        tracing::warn!(target: "metal_ffmpeg", "{line}");
+                    }
+                }
+            }));
+        }
 
         // Video capture -> drop-oldest queue (cap 4) -> video pipe thread
         let v_queue: Arc<DropOldestQueue<Vec<u8>>> = DropOldestQueue::new(4);

@@ -11,7 +11,9 @@ use crate::views::settings::{show_settings, SettingsAction, SettingsUiState};
 use crate::views::storage_modal::{show_storage_modal, StorageModalAction};
 use crate::views::titlebar::{show_titlebar, TitlebarAction};
 use crate::views::viewer::{show_viewer, ViewerAction, ViewerState};
-use crate::win_shell::{copy_file_to_clipboard_hdrop, open_url, reveal_in_explorer};
+use crate::win_shell::{
+    copy_file_to_clipboard_hdrop, open_url, pick_folder_dialog, reveal_in_explorer,
+};
 use metal_core::config::{default_config_path, AppConfig};
 use metal_core::ipc::IpcRequest;
 use metal_core::library::FsLibraryStore;
@@ -32,6 +34,8 @@ pub enum ActiveRoute {
     Settings,
 }
 
+pub type FolderPickerHook = Box<dyn Fn(Option<&std::path::Path>) -> Result<Option<PathBuf>, String>>;
+
 pub struct MetalApp {
     pub config: AppConfig,
     pub config_path: PathBuf,
@@ -51,13 +55,18 @@ pub struct MetalApp {
     pub show_prep_share: bool,
     pub thumbs: HashMap<PathBuf, egui::TextureHandle>,
     pub export_rx: Option<std::sync::mpsc::Receiver<(bool, String)>>,
+    pub folder_picker_rx: Option<std::sync::mpsc::Receiver<Result<Option<PathBuf>, String>>>,
+    pub folder_picker_hook: Option<FolderPickerHook>,
     pub mixer: Arc<DualTrackMixer>,
     pub _tray: TrayHandle,
 }
 
 impl MetalApp {
     pub fn new(clips_dir_override: Option<PathBuf>) -> Self {
-        let config_path = default_config_path();
+        let config_path = clips_dir_override
+            .as_ref()
+            .map(|dir| dir.join("config.toml"))
+            .unwrap_or_else(default_config_path);
         let mut config = AppConfig::load_or_default(&config_path).unwrap_or_default();
         if let Some(dir) = clips_dir_override {
             config.clips_dir = dir;
@@ -85,6 +94,8 @@ impl MetalApp {
             show_prep_share: false,
             thumbs: HashMap::new(),
             export_rx: None,
+            folder_picker_rx: None,
+            folder_picker_hook: None,
             mixer: DualTrackMixer::new(),
             _tray: TrayHandle::try_create(),
         }
@@ -156,10 +167,70 @@ impl MetalApp {
         });
     }
 
+    fn start_folder_picker(&mut self) {
+        if let Some(hook) = self.folder_picker_hook.as_ref() {
+            let res = hook(Some(self.config.clips_dir.as_path()));
+            self.apply_folder_picker_result(res);
+            return;
+        }
+        if self.folder_picker_rx.is_some() {
+            return;
+        }
+        let initial = self.config.clips_dir.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.folder_picker_rx = Some(rx);
+        self.settings_ui.feedback_message = Some("Opening folder picker...".to_string());
+        std::thread::spawn(move || {
+            let res = pick_folder_dialog(Some(initial.as_path()));
+            let _ = tx.send(res);
+        });
+    }
+
+    fn apply_folder_picker_result(&mut self, res: Result<Option<PathBuf>, String>) {
+        match res {
+            Ok(Some(path)) => {
+                self.config.clips_dir = path.clone();
+                let save_res = self.config.save_atomic(&self.config_path);
+                self.ipc.send_async(IpcRequest::UpdateConfig {
+                    config: Box::new(self.config.clone()),
+                });
+                self.refresh_library();
+                self.settings_ui.feedback_message = Some(match save_res {
+                    Ok(()) => format!("Storage folder updated: {}", path.display()),
+                    Err(e) => format!("Updated folder (save warning: {e})"),
+                });
+            }
+            Ok(None) => {
+                self.settings_ui.feedback_message = None;
+            }
+            Err(e) => {
+                self.settings_ui.feedback_message = Some(format!("Folder picker error: {e}"));
+            }
+        }
+    }
+
     fn poll_daemon(&mut self) {
         let (online, status) = self.ipc.snapshot();
         self.daemon_online = online;
         self.status = status;
+
+        let (targets, targets_version) = self.ipc.targets_snapshot();
+        if targets_version != self.settings_ui.targets_version {
+            self.settings_ui.targets = targets;
+            self.settings_ui.targets_version = targets_version;
+            self.settings_ui.refreshing_targets = false;
+        } else if !self.daemon_online && self.settings_ui.refreshing_targets {
+            self.settings_ui.refreshing_targets = false;
+            self.settings_ui.feedback_message =
+                Some("Daemon offline — start Metal TV daemon to list windows & monitors".into());
+        }
+
+        if let Some(rx) = &self.folder_picker_rx {
+            if let Ok(res) = rx.try_recv() {
+                self.folder_picker_rx = None;
+                self.apply_folder_picker_result(res);
+            }
+        }
 
         if let Some(rx) = &self.export_rx {
             if let Ok((is_share, msg)) = rx.try_recv() {
@@ -190,6 +261,7 @@ impl MetalApp {
                     ctx,
                     &self.status,
                     self.daemon_online,
+                    &self.config.clip_hotkey,
                     back_label,
                     page_sub,
                 ) {
@@ -295,19 +367,33 @@ impl MetalApp {
                     }
                 }
                 ActiveRoute::Settings => {
-                    match show_settings(ui, &mut self.config, &mut self.settings_ui) {
+                    match show_settings(
+                        ui,
+                        &mut self.config,
+                        &mut self.settings_ui,
+                        &self.status,
+                        self.daemon_online,
+                    ) {
                         SettingsAction::SaveAndSync => {
-                            let _ = self.config.save_atomic(&self.config_path);
+                            let save_res = self.config.save_atomic(&self.config_path);
                             self.ipc.send_async(IpcRequest::UpdateConfig {
                                 config: Box::new(self.config.clone()),
                             });
                             self.refresh_library();
+                            self.settings_ui.feedback_message = Some(match save_res {
+                                Ok(()) => "Settings saved and synced.".to_string(),
+                                Err(e) => format!("Failed to save settings: {e}"),
+                            });
                         }
                         SettingsAction::OpenStorageModal => {
                             self.show_storage_modal = true;
                         }
                         SettingsAction::BrowseFolder => {
-                            let _ = reveal_in_explorer(&self.config.clips_dir);
+                            self.start_folder_picker();
+                        }
+                        SettingsAction::RefreshTargets => {
+                            self.settings_ui.feedback_message = None;
+                            self.ipc.refresh_targets();
                         }
                         SettingsAction::None => {}
                     }

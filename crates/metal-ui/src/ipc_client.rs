@@ -1,6 +1,6 @@
 use metal_core::brand::IPC_PIPE_NAME;
 use metal_core::ipc::{decode_ndjson, encode_ndjson, IpcRequest, IpcResponse};
-use metal_core::models::CaptureStatus;
+use metal_core::models::{CaptureStatus, CaptureTargets};
 use std::fs::OpenOptions;
 use std::io::{BufRead, BufReader, Write};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -42,9 +42,22 @@ impl DaemonIpcClient {
     }
 }
 
+/// Quickly checks whether `metal-daemon.exe` is already accepting IPC requests.
+pub fn daemon_is_reachable() -> bool {
+    let client = DaemonIpcClient::default();
+    matches!(client.send(&IpcRequest::Ping), Ok(IpcResponse::Pong { .. }))
+}
+
+struct SharedDaemonState {
+    online: bool,
+    status: CaptureStatus,
+    targets: CaptureTargets,
+    targets_version: u64,
+}
+
 /// Non-blocking background daemon poller so the `eframe` UI thread NEVER blocks on named-pipe I/O.
 pub struct BackgroundDaemonClient {
-    snapshot: Arc<Mutex<(bool, CaptureStatus)>>,
+    state: Arc<Mutex<SharedDaemonState>>,
     tx: Sender<IpcRequest>,
 }
 
@@ -56,36 +69,55 @@ impl Default for BackgroundDaemonClient {
 
 impl BackgroundDaemonClient {
     pub fn spawn(pipe_name: String) -> Self {
-        let snapshot = Arc::new(Mutex::new((false, CaptureStatus::default())));
-        let snap_bg = Arc::clone(&snapshot);
+        let state = Arc::new(Mutex::new(SharedDaemonState {
+            online: false,
+            status: CaptureStatus::default(),
+            targets: CaptureTargets::default(),
+            targets_version: 0,
+        }));
+        let state_bg = Arc::clone(&state);
         let (tx, rx): (Sender<IpcRequest>, Receiver<IpcRequest>) = mpsc::channel();
 
         std::thread::spawn(move || {
             let client = DaemonIpcClient::new(pipe_name);
+            let mut need_initial_targets = true;
+
             loop {
-                // Drain any queued fire-and-forget commands (e.g. UpdateConfig)
+                // Drain any queued commands (including UpdateConfig and ListTargets)
                 while let Ok(req) = rx.try_recv() {
-                    let _ = client.send(&req);
+                    if let Ok(resp) = client.send(&req) {
+                        Self::apply_response(&state_bg, resp);
+                    }
                 }
 
                 // Poll status in background
                 match client.send(&IpcRequest::GetStatus) {
                     Ok(IpcResponse::Status { status }) => {
-                        if let Ok(mut guard) = snap_bg.lock() {
-                            *guard = (true, status);
+                        if let Ok(mut guard) = state_bg.lock() {
+                            guard.online = true;
+                            guard.status = status;
+                        }
+                        if need_initial_targets {
+                            if let Ok(resp) = client.send(&IpcRequest::ListTargets) {
+                                Self::apply_response(&state_bg, resp);
+                                need_initial_targets = false;
+                            }
                         }
                     }
                     _ => {
-                        if let Ok(mut guard) = snap_bg.lock() {
-                            guard.0 = false;
+                        if let Ok(mut guard) = state_bg.lock() {
+                            guard.online = false;
                         }
+                        need_initial_targets = true;
                     }
                 }
 
                 // Wait up to 2s, waking immediately if a command arrives
                 match rx.recv_timeout(Duration::from_secs(2)) {
                     Ok(req) => {
-                        let _ = client.send(&req);
+                        if let Ok(resp) = client.send(&req) {
+                            Self::apply_response(&state_bg, resp);
+                        }
                     }
                     Err(mpsc::RecvTimeoutError::Timeout) => {}
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -93,14 +125,44 @@ impl BackgroundDaemonClient {
             }
         });
 
-        Self { snapshot, tx }
+        Self { state, tx }
+    }
+
+    fn apply_response(state_bg: &Arc<Mutex<SharedDaemonState>>, resp: IpcResponse) {
+        match resp {
+            IpcResponse::Status { status } => {
+                if let Ok(mut guard) = state_bg.lock() {
+                    guard.online = true;
+                    guard.status = status;
+                }
+            }
+            IpcResponse::Targets { targets } => {
+                if let Ok(mut guard) = state_bg.lock() {
+                    guard.online = true;
+                    guard.targets = targets;
+                    guard.targets_version = guard.targets_version.wrapping_add(1);
+                }
+            }
+            _ => {}
+        }
     }
 
     pub fn snapshot(&self) -> (bool, CaptureStatus) {
-        self.snapshot
+        self.state
             .lock()
-            .map(|g| g.clone())
+            .map(|g| (g.online, g.status.clone()))
             .unwrap_or_else(|_| (false, CaptureStatus::default()))
+    }
+
+    pub fn targets_snapshot(&self) -> (CaptureTargets, u64) {
+        self.state
+            .lock()
+            .map(|g| (g.targets.clone(), g.targets_version))
+            .unwrap_or_else(|_| (CaptureTargets::default(), 0))
+    }
+
+    pub fn refresh_targets(&self) {
+        let _ = self.tx.send(IpcRequest::ListTargets);
     }
 
     pub fn send_async(&self, req: IpcRequest) {

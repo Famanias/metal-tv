@@ -112,16 +112,74 @@ pub enum CaptureState {
     Error,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CaptureSource {
+    #[default]
+    Auto,
+    Window {
+        hwnd: isize,
+        title: String,
+        exe: String,
+    },
+    Display {
+        device_name: String,
+        friendly_name: String,
+        width: u32,
+        height: u32,
+        is_primary: bool,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WindowTarget {
+    pub hwnd: isize,
+    pub title: String,
+    pub exe: String,
+    pub display_label: String,
+    pub is_known_game: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DisplayTarget {
+    pub hmonitor: isize,
+    pub index: u32,
+    pub device_name: String,
+    pub friendly_name: String,
+    pub width: u32,
+    pub height: u32,
+    pub is_primary: bool,
+    pub display_label: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct CaptureTargets {
+    pub windows: Vec<WindowTarget>,
+    pub displays: Vec<DisplayTarget>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CaptureStatus {
     pub state: CaptureState,
     pub active_game: Option<String>,
     pub active_exe: Option<String>,
+    #[serde(default)]
+    pub active_source_label: Option<String>,
     pub encoder: EncoderKind,
     pub buffer_seconds: u32,
+    #[serde(default)]
+    pub buffer_fragments: usize,
     pub fps: u32,
     pub resolution: ResolutionPreset,
     pub recording_elapsed_secs: u64,
+    #[serde(default)]
+    pub clip_hotkey_ok: bool,
+    #[serde(default)]
+    pub clip_hotkey_error: Option<String>,
+    #[serde(default)]
+    pub record_hotkey_ok: bool,
+    #[serde(default)]
+    pub record_hotkey_error: Option<String>,
     pub last_error: Option<String>,
 }
 
@@ -131,11 +189,17 @@ impl Default for CaptureStatus {
             state: CaptureState::Idle,
             active_game: None,
             active_exe: None,
+            active_source_label: None,
             encoder: EncoderKind::CpuX264,
             buffer_seconds: 60,
+            buffer_fragments: 0,
             fps: 60,
             resolution: ResolutionPreset::P1080,
             recording_elapsed_secs: 0,
+            clip_hotkey_ok: false,
+            clip_hotkey_error: None,
+            record_hotkey_ok: false,
+            record_hotkey_error: None,
             last_error: None,
         }
     }

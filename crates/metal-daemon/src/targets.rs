@@ -1,0 +1,351 @@
+use metal_core::games::GameDetector;
+use metal_core::models::{CaptureSource, CaptureTargets, DisplayTarget, WindowTarget};
+use std::path::Path;
+use windows::core::PCWSTR;
+use windows::Win32::Foundation::{BOOL, CloseHandle, HWND, LPARAM, RECT};
+use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+use windows::Win32::Graphics::Gdi::{
+    EnumDisplayDevicesW, EnumDisplayMonitors, GetMonitorInfoW, DISPLAY_DEVICEW, HDC, HMONITOR,
+    MONITORINFOEXW,
+};
+use windows::Win32::System::Threading::{
+    OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    EnumWindows, GetClassNameW, GetWindowLongW, GetWindowRect, GetWindowTextLengthW,
+    GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, GWL_EXSTYLE,
+    MONITORINFOF_PRIMARY, WS_EX_TOOLWINDOW,
+};
+
+const EXCLUDED_CLASSES: &[&str] = &[
+    "Shell_TrayWnd",
+    "Shell_SecondaryTrayWnd",
+    "Progman",
+    "WorkerW",
+    "DV2ControlHost",
+    "MsgrIMEWindowClass",
+    "SysShadow",
+    "Button",
+];
+
+fn utf16_slice_to_string(buf: &[u16]) -> String {
+    let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    String::from_utf16_lossy(&buf[..end]).trim().to_string()
+}
+
+pub fn query_window_exe_path(hwnd: HWND) -> Option<String> {
+    if hwnd.0.is_null() {
+        return None;
+    }
+    let mut pid = 0u32;
+    unsafe {
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == 0 {
+            return None;
+        }
+        let Ok(proc_handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+            return None;
+        };
+        let mut buf = [0u16; 512];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(
+            proc_handle,
+            PROCESS_NAME_WIN32,
+            windows::core::PWSTR(buf.as_mut_ptr()),
+            &mut len,
+        )
+        .is_ok();
+        let _ = CloseHandle(proc_handle);
+        if ok && len > 0 {
+            return Some(String::from_utf16_lossy(&buf[..len as usize]));
+        }
+    }
+    None
+}
+
+fn exe_basename(path_or_name: &str) -> String {
+    Path::new(path_or_name)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(path_or_name)
+        .to_string()
+}
+
+fn is_cloaked(hwnd: HWND) -> bool {
+    let mut cloaked: u32 = 0;
+    let hr = unsafe {
+        DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAKED,
+            (&mut cloaked as *mut u32).cast(),
+            std::mem::size_of::<u32>() as u32,
+        )
+    };
+    hr.is_ok() && cloaked != 0
+}
+
+fn format_window_label(title: &str, exe: &str) -> String {
+    let max_title = 48;
+    let clean_title: String = if title.chars().count() > max_title {
+        let mut t: String = title.chars().take(max_title - 1).collect();
+        t.push('…');
+        t
+    } else {
+        title.to_string()
+    };
+    if exe.is_empty() {
+        clean_title
+    } else {
+        format!("{clean_title} — {exe}")
+    }
+}
+
+struct EnumWindowsCtx<'a> {
+    own_pid: u32,
+    detector: &'a GameDetector,
+    out: Vec<WindowTarget>,
+}
+
+unsafe extern "system" fn enum_windows_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    let ctx = &mut *(lparam.0 as *mut EnumWindowsCtx<'_>);
+
+    if !IsWindowVisible(hwnd).as_bool() {
+        return BOOL(1);
+    }
+
+    let mut pid = 0u32;
+    GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    if pid == 0 || pid == ctx.own_pid {
+        return BOOL(1);
+    }
+
+    let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+    if (ex_style & WS_EX_TOOLWINDOW.0) != 0 {
+        return BOOL(1);
+    }
+
+    if is_cloaked(hwnd) {
+        return BOOL(1);
+    }
+
+    let title_len = GetWindowTextLengthW(hwnd);
+    if title_len <= 0 {
+        return BOOL(1);
+    }
+    let mut title_buf = vec![0u16; (title_len + 1) as usize];
+    let copied = GetWindowTextW(hwnd, &mut title_buf);
+    if copied <= 0 {
+        return BOOL(1);
+    }
+    let title = String::from_utf16_lossy(&title_buf[..copied as usize])
+        .trim()
+        .to_string();
+    if title.is_empty() || title.eq_ignore_ascii_case("Program Manager") {
+        return BOOL(1);
+    }
+
+    let mut class_buf = [0u16; 128];
+    let class_len = GetClassNameW(hwnd, &mut class_buf);
+    let class_name = if class_len > 0 {
+        String::from_utf16_lossy(&class_buf[..class_len as usize])
+    } else {
+        String::new()
+    };
+    if EXCLUDED_CLASSES.iter().any(|&c| c == class_name) {
+        return BOOL(1);
+    }
+
+    let exe_path = query_window_exe_path(hwnd).unwrap_or_default();
+    let exe = exe_basename(&exe_path);
+    let is_known_game = ctx.detector.lookup_exe(&exe).is_some();
+
+    let mut rect = RECT::default();
+    let has_size = GetWindowRect(hwnd, &mut rect).is_ok()
+        && (rect.right - rect.left) >= 64
+        && (rect.bottom - rect.top) >= 64;
+    if !has_size && !is_known_game && !IsIconic(hwnd).as_bool() {
+        return BOOL(1);
+    }
+
+    let display_label = format_window_label(&title, &exe);
+    ctx.out.push(WindowTarget {
+        hwnd: hwnd.0 as isize,
+        title,
+        exe,
+        display_label,
+        is_known_game,
+    });
+    BOOL(1)
+}
+
+pub fn enumerate_windows(detector: &GameDetector) -> Vec<WindowTarget> {
+    let mut ctx = EnumWindowsCtx {
+        own_pid: std::process::id(),
+        detector,
+        out: Vec::new(),
+    };
+    unsafe {
+        let _ = EnumWindows(
+            Some(enum_windows_proc),
+            LPARAM((&mut ctx as *mut EnumWindowsCtx<'_>) as isize),
+        );
+    }
+    ctx.out.sort_by(|a, b| {
+        b.is_known_game
+            .cmp(&a.is_known_game)
+            .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+    });
+    ctx.out
+}
+
+unsafe extern "system" fn enum_monitors_proc(
+    hmonitor: HMONITOR,
+    _hdc: HDC,
+    _rect: *mut RECT,
+    lparam: LPARAM,
+) -> BOOL {
+    let out = &mut *(lparam.0 as *mut Vec<DisplayTarget>);
+
+    let mut mi = MONITORINFOEXW::default();
+    mi.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+    if !GetMonitorInfoW(hmonitor, &mut mi.monitorInfo as *mut _).as_bool() {
+        return BOOL(1);
+    }
+
+    let device_name = utf16_slice_to_string(&mi.szDevice);
+    let rc = mi.monitorInfo.rcMonitor;
+    let width = (rc.right - rc.left).max(0) as u32;
+    let height = (rc.bottom - rc.top).max(0) as u32;
+    let is_primary = (mi.monitorInfo.dwFlags & MONITORINFOF_PRIMARY) != 0;
+
+    let mut friendly_name = String::new();
+    let device_wide: Vec<u16> = device_name
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut dd = DISPLAY_DEVICEW {
+        cb: std::mem::size_of::<DISPLAY_DEVICEW>() as u32,
+        ..Default::default()
+    };
+    if EnumDisplayDevicesW(PCWSTR(device_wide.as_ptr()), 0, &mut dd, 0).as_bool() {
+        friendly_name = utf16_slice_to_string(&dd.DeviceString);
+    }
+    if friendly_name.is_empty() {
+        friendly_name = device_name.clone();
+    }
+
+    out.push(DisplayTarget {
+        hmonitor: hmonitor.0 as isize,
+        index: 0,
+        device_name,
+        friendly_name,
+        width,
+        height,
+        is_primary,
+        display_label: String::new(),
+    });
+    BOOL(1)
+}
+
+pub fn enumerate_displays() -> Vec<DisplayTarget> {
+    let mut out: Vec<DisplayTarget> = Vec::new();
+    unsafe {
+        let _ = EnumDisplayMonitors(
+            None,
+            None,
+            Some(enum_monitors_proc),
+            LPARAM((&mut out as *mut Vec<DisplayTarget>) as isize),
+        );
+    }
+    out.sort_by(|a, b| {
+        b.is_primary
+            .cmp(&a.is_primary)
+            .then_with(|| a.device_name.cmp(&b.device_name))
+    });
+    for (idx, d) in out.iter_mut().enumerate() {
+        d.index = (idx + 1) as u32;
+        let primary_tag = if d.is_primary { " • Primary" } else { "" };
+        d.display_label = format!(
+            "Display {} — {} ({}×{}){}",
+            d.index, d.friendly_name, d.width, d.height, primary_tag
+        );
+    }
+    out
+}
+
+pub fn enumerate_targets(detector: &GameDetector) -> CaptureTargets {
+    CaptureTargets {
+        windows: enumerate_windows(detector),
+        displays: enumerate_displays(),
+    }
+}
+
+/// Resolves a configured `CaptureSource` into a live `wgc::CaptureTarget` + display label + detected game name.
+pub fn resolve_capture_source(
+    source: &CaptureSource,
+    detector: &GameDetector,
+    active_game: Option<&str>,
+) -> (crate::wgc::CaptureTarget, String, String) {
+    match source {
+        CaptureSource::Window { hwnd, title, exe } => {
+            let game = detector
+                .lookup_exe(exe)
+                .map(str::to_string)
+                .unwrap_or_else(|| title.clone());
+            (
+                crate::wgc::CaptureTarget::Window(*hwnd),
+                format_window_label(title, exe),
+                game,
+            )
+        }
+        CaptureSource::Display {
+            device_name,
+            friendly_name,
+            width,
+            height,
+            is_primary,
+        } => {
+            let displays = enumerate_displays();
+            let hmon = displays
+                .iter()
+                .find(|d| d.device_name == *device_name)
+                .map(|d| d.hmonitor);
+            let target = hmon
+                .map(crate::wgc::CaptureTarget::Display)
+                .unwrap_or(crate::wgc::CaptureTarget::PrimaryDisplay);
+            let primary_tag = if *is_primary { " • Primary" } else { "" };
+            let label = format!("{friendly_name} ({width}×{height}){primary_tag}");
+            let game = active_game.unwrap_or("Desktop").to_string();
+            (target, label, game)
+        }
+        CaptureSource::Auto => {
+            let windows = enumerate_windows(detector);
+            if let Some(game_win) = windows.iter().find(|w| w.is_known_game) {
+                let game = detector
+                    .lookup_exe(&game_win.exe)
+                    .map(str::to_string)
+                    .unwrap_or_else(|| game_win.title.clone());
+                return (
+                    crate::wgc::CaptureTarget::Window(game_win.hwnd),
+                    format!("Auto • {}", game_win.display_label),
+                    game,
+                );
+            }
+            let displays = enumerate_displays();
+            if let Some(primary) = displays.iter().find(|d| d.is_primary).or_else(|| displays.first())
+            {
+                return (
+                    crate::wgc::CaptureTarget::Display(primary.hmonitor),
+                    format!("Auto • {}", primary.display_label),
+                    active_game.unwrap_or("Desktop").to_string(),
+                );
+            }
+            (
+                crate::wgc::CaptureTarget::PrimaryDisplay,
+                "Auto • Primary Display".to_string(),
+                active_game.unwrap_or("Desktop").to_string(),
+            )
+        }
+    }
+}

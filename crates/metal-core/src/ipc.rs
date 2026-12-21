@@ -1,5 +1,5 @@
 use crate::config::AppConfig;
-use crate::models::{CaptureStatus, ClipMetadata};
+use crate::models::{CaptureStatus, CaptureTargets, ClipMetadata};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -14,6 +14,7 @@ pub enum IpcError {
 pub enum IpcRequest {
     Ping,
     GetStatus,
+    ListTargets,
     SaveClip {
         game_override: Option<String>,
     },
@@ -32,6 +33,7 @@ pub enum IpcRequest {
 pub enum IpcResponse {
     Pong { version: String },
     Status { status: CaptureStatus },
+    Targets { targets: CaptureTargets },
     ClipSaved { clip: Box<ClipMetadata> },
     RecordingStarted { path: String },
     RecordingStopped { clip: Box<ClipMetadata> },

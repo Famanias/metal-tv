@@ -24,6 +24,12 @@ pub enum DaemonEvent {
     ForegroundChanged { exe: String },
     HotkeySaveClip,
     HotkeyToggleRecord,
+    HotkeyRegistration {
+        clip_ok: bool,
+        clip_error: Option<String>,
+        record_ok: bool,
+        record_error: Option<String>,
+    },
     Tick,
 }
 
@@ -138,12 +144,62 @@ impl WinEventLoopHandle {
                 WINEVENT_OUTOFCONTEXT,
             );
 
-            if let Some((mods, vk)) = parse_hotkey(&clip_hotkey) {
-                let _ = RegisterHotKey(None, HOTKEY_ID_SAVE_CLIP, mods, vk);
+            let mut clip_ok = false;
+            let mut clip_error = None;
+            match parse_hotkey(&clip_hotkey) {
+                Some((mods, vk)) => match RegisterHotKey(None, HOTKEY_ID_SAVE_CLIP, mods, vk) {
+                    Ok(()) => {
+                        clip_ok = true;
+                        tracing::info!("Registered clip hotkey '{clip_hotkey}'");
+                    }
+                    Err(e) => {
+                        let msg = if e.code().0 as u32 & 0xFFFF == 1409 {
+                            format!("Hotkey {clip_hotkey} is already in use by another app")
+                        } else {
+                            format!("Failed to register hotkey {clip_hotkey}: {e}")
+                        };
+                        tracing::error!("{msg}");
+                        clip_error = Some(msg);
+                    }
+                },
+                None => {
+                    let msg = format!("Invalid clip hotkey '{clip_hotkey}'");
+                    tracing::error!("{msg}");
+                    clip_error = Some(msg);
+                }
             }
-            if let Some((mods, vk)) = parse_hotkey(&record_hotkey) {
-                let _ = RegisterHotKey(None, HOTKEY_ID_TOGGLE_RECORD, mods, vk);
+
+            let mut record_ok = false;
+            let mut record_error = None;
+            match parse_hotkey(&record_hotkey) {
+                Some((mods, vk)) => match RegisterHotKey(None, HOTKEY_ID_TOGGLE_RECORD, mods, vk) {
+                    Ok(()) => {
+                        record_ok = true;
+                        tracing::info!("Registered record hotkey '{record_hotkey}'");
+                    }
+                    Err(e) => {
+                        let msg = if e.code().0 as u32 & 0xFFFF == 1409 {
+                            format!("Hotkey {record_hotkey} is already in use by another app")
+                        } else {
+                            format!("Failed to register hotkey {record_hotkey}: {e}")
+                        };
+                        tracing::error!("{msg}");
+                        record_error = Some(msg);
+                    }
+                },
+                None => {
+                    let msg = format!("Invalid record hotkey '{record_hotkey}'");
+                    tracing::error!("{msg}");
+                    record_error = Some(msg);
+                }
             }
+
+            let _ = tx.send(DaemonEvent::HotkeyRegistration {
+                clip_ok,
+                clip_error,
+                record_ok,
+                record_error,
+            });
 
             let timer = SetTimer(None, TIMER_ID_POLL, 1000, None);
 

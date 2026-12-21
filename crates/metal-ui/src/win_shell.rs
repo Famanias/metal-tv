@@ -1,19 +1,28 @@
-use std::path::Path;
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{HANDLE, HWND};
+use windows::Win32::Foundation::{ERROR_CANCELLED, HANDLE, HWND, RPC_E_CHANGED_MODE};
 use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
 };
-use windows::Win32::System::Com::CoTaskMemFree;
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER,
+    COINIT_APARTMENTTHREADED,
+};
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
 };
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 use windows::Win32::System::Ole::CF_HDROP;
 use windows::Win32::UI::Shell::{
-    ILCreateFromPathW, SHOpenFolderAndSelectItems, ShellExecuteW, DROPFILES,
+    FileOpenDialog, IFileOpenDialog, ILCreateFromPathW, IShellItem, SHCreateItemFromParsingName,
+    SHOpenFolderAndSelectItems, ShellExecuteW, DROPFILES, FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR,
+    FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
 };
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// Validates that a URL strictly uses the `https://` scheme and contains no control characters.
 pub fn validate_https_url(url: &str) -> Result<&str, String> {
@@ -134,5 +143,107 @@ pub fn open_url(url: &str) -> Result<(), String> {
     if (res.0 as isize) <= 32 {
         return Err(format!("ShellExecuteW failed with code {}", res.0 as isize));
     }
+    Ok(())
+}
+
+/// Opens a native Windows folder picker (`IFileOpenDialog` with `FOS_PICKFOLDERS`).
+/// Returns `Ok(None)` if the user cancels the dialog.
+pub fn pick_folder_dialog(initial_dir: Option<&Path>) -> Result<Option<PathBuf>, String> {
+    unsafe {
+        let coinit = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let should_uninit = if coinit.is_ok() {
+            true
+        } else if coinit == RPC_E_CHANGED_MODE {
+            false
+        } else {
+            return Err(format!("CoInitializeEx failed: {coinit:?}"));
+        };
+
+        struct ComGuard(bool);
+        impl Drop for ComGuard {
+            fn drop(&mut self) {
+                if self.0 {
+                    unsafe { CoUninitialize() };
+                }
+            }
+        }
+        let _guard = ComGuard(should_uninit);
+
+        let dialog: IFileOpenDialog =
+            CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)
+                .map_err(|e| format!("Failed to create FileOpenDialog: {e}"))?;
+
+        let opts = dialog
+            .GetOptions()
+            .map_err(|e| format!("GetOptions failed: {e}"))?;
+        dialog
+            .SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR)
+            .map_err(|e| format!("SetOptions failed: {e}"))?;
+
+        let title: Vec<u16> = "Select Metal TV Clip Storage Folder"
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let _ = dialog.SetTitle(PCWSTR(title.as_ptr()));
+
+        if let Some(dir) = initial_dir.filter(|p| p.exists()) {
+            let clean = dir.to_string_lossy();
+            let wide: Vec<u16> = clean
+                .strip_prefix(r"\\?\")
+                .unwrap_or(&clean)
+                .encode_utf16()
+                .chain(std::iter::once(0))
+                .collect();
+            if let Ok(folder) =
+                SHCreateItemFromParsingName::<PCWSTR, _, IShellItem>(PCWSTR(wide.as_ptr()), None)
+            {
+                let _ = dialog.SetFolder(&folder);
+            }
+        }
+
+        if let Err(err) = dialog.Show(None) {
+            if err.code() == ERROR_CANCELLED.to_hresult() {
+                return Ok(None);
+            }
+            return Err(format!("Folder picker failed: {err}"));
+        }
+
+        let item = dialog
+            .GetResult()
+            .map_err(|e| format!("GetResult failed: {e}"))?;
+        let raw_name = item
+            .GetDisplayName(SIGDN_FILESYSPATH)
+            .map_err(|e| format!("GetDisplayName failed: {e}"))?;
+        let path_string = raw_name
+            .to_string()
+            .map_err(|e| format!("Invalid UTF-16 path: {e}"))?;
+        CoTaskMemFree(Some(raw_name.as_ptr().cast()));
+
+        Ok(Some(PathBuf::from(path_string)))
+    }
+}
+
+/// Launches the sibling `metal-daemon.exe` next to the current executable with no console window.
+pub fn spawn_sibling_daemon() -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| format!("current_exe failed: {e}"))?;
+    let dir = exe
+        .parent()
+        .ok_or_else(|| "current_exe has no parent directory".to_string())?;
+    let daemon_path = dir.join("metal-daemon.exe");
+    if !daemon_path.exists() {
+        return Err(format!(
+            "Sibling daemon binary not found at {}",
+            daemon_path.display()
+        ));
+    }
+
+    Command::new(&daemon_path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .map_err(|e| format!("Failed to spawn metal-daemon.exe: {e}"))?;
+
     Ok(())
 }

@@ -56,6 +56,7 @@ pub struct WgcCapture {
     frame_interval: Duration,
     last_frame: Instant,
     last_valid_frame: Vec<u8>,
+    has_valid_frame: bool,
     wgc: Option<WgcPipeline>,
     com_initialized: bool,
 }
@@ -74,7 +75,16 @@ impl WgcCapture {
         let com_initialized = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).is_ok() };
         let fps = fps.clamp(15, 120);
 
-        let wgc = Self::try_init_wgc(target).ok();
+        let wgc = match Self::try_init_wgc(target) {
+            Ok(p) => {
+                tracing::info!("WGC capture initialized for {target:?}");
+                Some(p)
+            }
+            Err(e) => {
+                tracing::warn!("WGC init failed for {target:?}: {e}; falling back to GDI BitBlt");
+                None
+            }
+        };
         let (width, height) = if let Some(ref p) = wgc {
             if let Ok(sz) = p._item.Size() {
                 ((sz.Width.max(64) as u32) & !1, (sz.Height.max(64) as u32) & !1)
@@ -93,6 +103,7 @@ impl WgcCapture {
             frame_interval: Duration::from_secs_f64(1.0 / f64::from(fps)),
             last_frame: Instant::now(),
             last_valid_frame: vec![0u8; (width * height * 4) as usize],
+            has_valid_frame: false,
             wgc,
             com_initialized,
         }
@@ -189,6 +200,9 @@ impl WgcCapture {
         };
 
         let Ok(frame) = wgc.frame_pool.TryGetNextFrame() else {
+            if !self.has_valid_frame {
+                return false;
+            }
             // CFR pacing: reuse last valid frame if compositor hasn't produced a new one yet
             out.clear();
             out.extend_from_slice(&self.last_valid_frame);
@@ -196,6 +210,9 @@ impl WgcCapture {
         };
 
         let Ok(surface) = frame.Surface() else {
+            if !self.has_valid_frame {
+                return false;
+            }
             out.clear();
             out.extend_from_slice(&self.last_valid_frame);
             return true;
@@ -266,6 +283,7 @@ impl WgcCapture {
                             .copy_from_slice(src_row);
                     }
                     wgc.context.Unmap(staging_tex, 0);
+                    self.has_valid_frame = true;
                 }
             }
         }

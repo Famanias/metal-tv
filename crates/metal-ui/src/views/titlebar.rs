@@ -17,11 +17,85 @@ pub enum TitlebarAction {
     Close,
 }
 
+pub fn format_status_pill(
+    status: &CaptureStatus,
+    daemon_online: bool,
+    clip_hotkey: &str,
+) -> (egui::Color32, String) {
+    if !daemon_online {
+        return (TEXT_MUTED, "Daemon Offline • Local Library".to_string());
+    }
+
+    if !status.clip_hotkey_ok {
+        return (
+            STATUS_DANGER,
+            format!("Hotkey {clip_hotkey} conflict"),
+        );
+    }
+
+    if let Some(err) = status.clip_hotkey_error.as_deref() {
+        if !err.is_empty() {
+            return (
+                STATUS_DANGER,
+                format!("Hotkey {clip_hotkey} conflict"),
+            );
+        }
+    }
+
+    if let Some(err) = status.last_error.as_deref() {
+        let lower = err.to_ascii_lowercase();
+        if lower.contains("hotkey") || lower.contains("conflict") || lower.contains("registerhotkey")
+        {
+            return (
+                STATUS_DANGER,
+                format!("Hotkey {clip_hotkey} conflict"),
+            );
+        }
+    }
+
+    match status.state {
+        CaptureState::Buffering => {
+            let source = status
+                .active_source_label
+                .as_deref()
+                .or(status.active_game.as_deref())
+                .unwrap_or("Desktop");
+            (
+                STATUS_LIVE,
+                format!(
+                    "Replay Active • {clip_hotkey} • {source} ({}s RAM)",
+                    status.buffer_seconds
+                ),
+            )
+        }
+        CaptureState::Recording => (
+            STATUS_DANGER,
+            format!(
+                "Recording • {:02}:{:02}",
+                status.recording_elapsed_secs / 60,
+                status.recording_elapsed_secs % 60
+            ),
+        ),
+        CaptureState::Error => {
+            let msg = status.last_error.as_deref().unwrap_or("Capture Error");
+            (STATUS_DANGER, msg.to_string())
+        }
+        CaptureState::Idle => (
+            ACCENT_AMBER,
+            format!(
+                "Replay Ready • {clip_hotkey} ({}s RAM)",
+                status.buffer_seconds
+            ),
+        ),
+    }
+}
+
 pub fn show_titlebar(
     ui: &mut Ui,
     ctx: &egui::Context,
     status: &CaptureStatus,
     daemon_online: bool,
+    clip_hotkey: &str,
     back_label: Option<&str>,
     page_subtitle: Option<&str>,
 ) -> TitlebarAction {
@@ -75,35 +149,7 @@ pub fn show_titlebar(
                 );
                 ui.add_space(10.0);
 
-                let (dot_color, pill_text) = if !daemon_online {
-                    (TEXT_MUTED, "Daemon Offline • Local Library".to_string())
-                } else {
-                    match status.state {
-                        CaptureState::Buffering => {
-                            let game = status.active_game.as_deref().unwrap_or("Desktop");
-                            (
-                                STATUS_LIVE,
-                                format!("Replay Active • {game} ({}s RAM)", status.buffer_seconds),
-                            )
-                        }
-                        CaptureState::Recording => (
-                            STATUS_DANGER,
-                            format!(
-                                "Recording • {:02}:{:02}",
-                                status.recording_elapsed_secs / 60,
-                                status.recording_elapsed_secs % 60
-                            ),
-                        ),
-                        CaptureState::Error => (STATUS_DANGER, "Capture Error".to_string()),
-                        CaptureState::Idle => (
-                            ACCENT_AMBER,
-                            format!(
-                                "Waiting for game • Replay Ready ({}s RAM)",
-                                status.buffer_seconds
-                            ),
-                        ),
-                    }
-                };
+                let (dot_color, pill_text) = format_status_pill(status, daemon_online, clip_hotkey);
 
                 Frame::new()
                     .fill(BG_CONTROL)

@@ -2,7 +2,9 @@
 
 use metal_core::brand::APP_NAME;
 use metal_ui::app::{ActiveRoute, MetalApp};
+use metal_ui::ipc_client::daemon_is_reachable;
 use metal_ui::qa_seed::seed_qa_clips;
+use metal_ui::win_shell::spawn_sibling_daemon;
 use std::path::PathBuf;
 
 fn main() -> eframe::Result<()> {
@@ -15,6 +17,11 @@ fn main() -> eframe::Result<()> {
             "--qa-screen" => qa_screen = args.next(),
             _ => {}
         }
+    }
+
+    // Auto-start sibling metal-daemon.exe on normal launch so F8 hotkey & replay buffer work immediately.
+    if qa_screen.is_none() && !daemon_is_reachable() {
+        let _ = spawn_sibling_daemon();
     }
 
     let options = eframe::NativeOptions {
