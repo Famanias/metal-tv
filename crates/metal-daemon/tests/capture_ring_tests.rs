@@ -1,0 +1,149 @@
+use metal_core::models::{EncoderKind, ResolutionPreset};
+use metal_core::traits::{AudioBackend, CaptureBackend};
+use metal_daemon::pipe_feeder::DropOldestQueue;
+use metal_daemon::recorder::CaptureSession;
+use metal_daemon::ring_buffer::FragmentRingBuffer;
+use metal_ffmpeg::discovery::discover_ffmpeg;
+use metal_ffmpeg::pipeline::CaptureOutputMode;
+use metal_ffmpeg::probe::probe_media;
+use std::time::{Duration, Instant};
+use tempfile::tempdir;
+
+struct FakeVideo {
+    width: u32,
+    height: u32,
+    fps: u32,
+    frame_idx: u32,
+}
+
+impl CaptureBackend for FakeVideo {
+    fn width(&self) -> u32 {
+        self.width
+    }
+    fn height(&self) -> u32 {
+        self.height
+    }
+    fn fps(&self) -> u32 {
+        self.fps
+    }
+    fn next_bgra_frame(&mut self, out: &mut Vec<u8>) -> bool {
+        std::thread::sleep(Duration::from_millis(1000 / u64::from(self.fps)));
+        let len = (self.width * self.height * 4) as usize;
+        out.resize(len, 0);
+        let v = (self.frame_idx % 255) as u8;
+        for px in out.chunks_exact_mut(4) {
+            px[0] = v;
+            px[1] = 40;
+            px[2] = 200;
+            px[3] = 255;
+        }
+        self.frame_idx = self.frame_idx.wrapping_add(1);
+        true
+    }
+}
+
+struct SineAudio {
+    freq: f32,
+    sample_rate: u32,
+    phase: f32,
+}
+
+impl AudioBackend for SineAudio {
+    fn sample_rate(&self) -> u32 {
+        self.sample_rate
+    }
+    fn channels(&self) -> u16 {
+        2
+    }
+    fn read_samples_f32(&mut self, out: &mut Vec<f32>) -> usize {
+        std::thread::sleep(Duration::from_millis(20));
+        let frames = (self.sample_rate / 50) as usize;
+        out.clear();
+        out.reserve(frames * 2);
+        let step = 2.0 * std::f32::consts::PI * self.freq / self.sample_rate as f32;
+        for _ in 0..frames {
+            let s = (self.phase).sin() * 0.2;
+            out.push(s);
+            out.push(s);
+            self.phase = (self.phase + step) % (2.0 * std::f32::consts::PI);
+        }
+        out.len()
+    }
+}
+
+#[test]
+fn ring_buffer_evicts_oldest_and_flushes_atomically() {
+    let mut ring = FragmentRingBuffer::new(4); // 2 fragments max
+    ring.set_init_segment(b"INIT".to_vec());
+    ring.push_fragment(b"FRAG1".to_vec());
+    ring.push_fragment(b"FRAG2".to_vec());
+    ring.push_fragment(b"FRAG3".to_vec());
+    assert_eq!(ring.fragment_count(), 2);
+
+    let dir = tempdir().unwrap();
+    let dest = dir.path().join("clip.mp4");
+    let written = ring.flush_to_file(&dest).unwrap();
+    assert_eq!(written, 14);
+    assert_eq!(std::fs::read(&dest).unwrap(), b"INITFRAG2FRAG3");
+}
+
+#[test]
+fn drop_oldest_queue_caps_size() {
+    let q = DropOldestQueue::new(2);
+    q.push(1);
+    q.push(2);
+    q.push(3);
+    assert_eq!(q.pop(), Some(2));
+    assert_eq!(q.pop(), Some(3));
+}
+
+#[test]
+fn real_three_pipe_capture_produces_playable_two_track_mp4() {
+    let paths = discover_ffmpeg().expect("ffmpeg.exe required");
+    let session = CaptureSession::start(
+        &paths,
+        Box::new(FakeVideo {
+            width: 320,
+            height: 180,
+            fps: 30,
+            frame_idx: 0,
+        }),
+        Box::new(SineAudio {
+            freq: 440.0,
+            sample_rate: 48_000,
+            phase: 0.0,
+        }),
+        Some(Box::new(SineAudio {
+            freq: 880.0,
+            sample_rate: 48_000,
+            phase: 0.0,
+        })),
+        EncoderKind::CpuX264,
+        ResolutionPreset::Native,
+        1500,
+        10,
+        CaptureOutputMode::FragmentedStdout,
+    )
+    .unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while session.fragment_count() == 0 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(
+        session.fragment_count() >= 1,
+        "expected at least 1 fMP4 fragment within 10s"
+    );
+
+    let dir = tempdir().unwrap();
+    let out_mp4 = dir.path().join("ring_clip.mp4");
+    let bytes = session.flush_clip(&out_mp4).unwrap();
+    assert!(bytes > 1024);
+
+    session.stop();
+
+    let probe = probe_media(&paths, &out_mp4).unwrap();
+    assert_eq!(probe.width, 320);
+    assert_eq!(probe.height, 180);
+    assert_eq!(probe.audio_streams, 2);
+}
