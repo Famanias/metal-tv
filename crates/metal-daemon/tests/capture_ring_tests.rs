@@ -88,6 +88,21 @@ fn ring_buffer_evicts_oldest_and_flushes_atomically() {
 }
 
 #[test]
+fn ring_buffer_evicts_by_elapsed_duration_not_just_fragment_count() {
+    // 60s buffer has max_fragments = 30, but if an encoder emits 15s GOPs,
+    // pushing 6 fragments (90s span) must evict the oldest so span stays <= 60s.
+    let mut ring = FragmentRingBuffer::new(60);
+    ring.set_init_segment(b"INIT".to_vec());
+    let base = Instant::now();
+    for i in 0..6u64 {
+        let ts = base + Duration::from_secs(i * 15);
+        ring.push_fragment_at(ts, format!("F{i}").into_bytes());
+    }
+    // At t=75s, t=0s (age 75s > 60s) must be evicted; t=15..75s (5 fragments, span 60s) remain.
+    assert_eq!(ring.fragment_count(), 5);
+}
+
+#[test]
 fn drop_oldest_queue_caps_size() {
     let q = DropOldestQueue::new(2);
     q.push(1);
@@ -146,6 +161,55 @@ fn real_three_pipe_capture_produces_playable_two_track_mp4() {
     assert_eq!(probe.width, 320);
     assert_eq!(probe.height, 180);
     assert_eq!(probe.audio_streams, 2);
+}
+
+#[test]
+fn evicted_ring_buffer_remux_rebases_timestamps_to_zero() {
+    let paths = discover_ffmpeg().expect("ffmpeg.exe required");
+    // 2s buffer, run for ~4.5s so early fragments are evicted and remaining PTS starts > 0
+    let session = CaptureSession::start(
+        &paths,
+        Box::new(FakeVideo {
+            width: 320,
+            height: 180,
+            fps: 30,
+            frame_idx: 0,
+        }),
+        Box::new(SineAudio {
+            freq: 440.0,
+            sample_rate: 48_000,
+            phase: 0.0,
+        }),
+        None,
+        EncoderKind::CpuX264,
+        ResolutionPreset::Native,
+        1000,
+        2,
+        CaptureOutputMode::FragmentedStdout,
+    )
+    .unwrap();
+
+    std::thread::sleep(Duration::from_millis(4500));
+    let dir = tempdir().unwrap();
+    let out_mp4 = dir.path().join("rebased_clip.mp4");
+    let bytes = session.flush_clip(&out_mp4).unwrap();
+    assert!(bytes > 1024);
+    session.stop();
+
+    let probe = probe_media(&paths, &out_mp4).unwrap();
+    assert!(
+        probe.duration_secs > 0.5 && probe.duration_secs <= 4.0,
+        "rebased clip duration should be ~2s (not cumulative uptime), got {}",
+        probe.duration_secs
+    );
+
+    // Frame extraction at t=0.5s must succeed with real pixels
+    let job = metal_ffmpeg::job_object::JobObject::new().unwrap();
+    let frame = metal_ffmpeg::preview::decode_single_frame_rgba(&paths, &job, &out_mp4, 0.5, 160, 90);
+    assert!(
+        frame.is_some(),
+        "frame extraction at t=0.5s must succeed on rebased MP4"
+    );
 }
 
 #[test]

@@ -58,7 +58,7 @@ struct SharedDaemonState {
 /// Non-blocking background daemon poller so the `eframe` UI thread NEVER blocks on named-pipe I/O.
 pub struct BackgroundDaemonClient {
     state: Arc<Mutex<SharedDaemonState>>,
-    tx: Sender<IpcRequest>,
+    tx: Option<Sender<IpcRequest>>,
 }
 
 impl Default for BackgroundDaemonClient {
@@ -68,6 +68,20 @@ impl Default for BackgroundDaemonClient {
 }
 
 impl BackgroundDaemonClient {
+    /// No-op client used in tests and `--clips-dir` / `--qa-screen` sessions so they
+    /// NEVER connect to or mutate a live running `metal-daemon.exe`.
+    pub fn disabled() -> Self {
+        Self {
+            state: Arc::new(Mutex::new(SharedDaemonState {
+                online: false,
+                status: CaptureStatus::default(),
+                targets: CaptureTargets::default(),
+                targets_version: 0,
+            })),
+            tx: None,
+        }
+    }
+
     pub fn spawn(pipe_name: String) -> Self {
         let state = Arc::new(Mutex::new(SharedDaemonState {
             online: false,
@@ -125,7 +139,10 @@ impl BackgroundDaemonClient {
             }
         });
 
-        Self { state, tx }
+        Self {
+            state,
+            tx: Some(tx),
+        }
     }
 
     fn apply_response(state_bg: &Arc<Mutex<SharedDaemonState>>, resp: IpcResponse) {
@@ -162,10 +179,14 @@ impl BackgroundDaemonClient {
     }
 
     pub fn refresh_targets(&self) {
-        let _ = self.tx.send(IpcRequest::ListTargets);
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(IpcRequest::ListTargets);
+        }
     }
 
     pub fn send_async(&self, req: IpcRequest) {
-        let _ = self.tx.send(req);
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(req);
+        }
     }
 }

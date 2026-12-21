@@ -27,6 +27,7 @@ pub enum RecorderError {
 pub struct CaptureSession {
     stop: Arc<AtomicBool>,
     ring: Arc<Mutex<FragmentRingBuffer>>,
+    ffmpeg_path: std::path::PathBuf,
     _job: JobObject,
     child: Mutex<Option<Child>>,
     handles: Vec<JoinHandle<()>>,
@@ -214,6 +215,7 @@ impl CaptureSession {
         Ok(Self {
             stop,
             ring,
+            ffmpeg_path: paths.ffmpeg.clone(),
             _job: job,
             child: Mutex::new(Some(child)),
             handles,
@@ -224,8 +226,51 @@ impl CaptureSession {
         self.ring.lock().unwrap().fragment_count()
     }
 
+    /// Flushes the ring buffer and runs a fast lossless FFmpeg remux (`-map 0 -c copy
+    /// -avoid_negative_ts make_zero -movflags +faststart`) so evicted fragments always
+    /// start at PTS 0.0s with a full seek index.
     pub fn flush_clip(&self, dest: &Path) -> Result<u64, RingError> {
-        self.ring.lock().unwrap().flush_to_file(dest)
+        let raw_tmp = dest.with_extension("tmp.fmp4");
+        self.ring.lock().unwrap().flush_to_file(&raw_tmp)?;
+
+        let remux_tmp = dest.with_extension("remux.mp4");
+        let remux_ok = JobObject::new().ok().and_then(|job| {
+            let mut cmd = Command::new(&self.ffmpeg_path);
+            cmd.args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-i",
+                &raw_tmp.to_string_lossy(),
+                "-map",
+                "0",
+                "-c",
+                "copy",
+                "-avoid_negative_ts",
+                "make_zero",
+                "-movflags",
+                "+faststart",
+                &remux_tmp.to_string_lossy(),
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+            let mut child = job.spawn_hidden(&mut cmd).ok()?;
+            let status = child.wait().ok()?;
+            status.success().then_some(())
+        });
+
+        let _ = std::fs::remove_file(&raw_tmp);
+
+        if remux_ok.is_some() && remux_tmp.exists() {
+            std::fs::rename(&remux_tmp, dest)?;
+            Ok(std::fs::metadata(dest)?.len())
+        } else {
+            let _ = std::fs::remove_file(&remux_tmp);
+            // Fallback to direct fMP4 flush if remux failed
+            self.ring.lock().unwrap().flush_to_file(dest)
+        }
     }
 
     pub fn stop(mut self) {

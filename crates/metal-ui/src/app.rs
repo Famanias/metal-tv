@@ -65,6 +65,7 @@ pub struct MetalApp {
 
 impl MetalApp {
     pub fn new(clips_dir_override: Option<PathBuf>) -> Self {
+        let isolated = clips_dir_override.is_some();
         let config_path = clips_dir_override
             .as_ref()
             .map(|dir| dir.join("config.toml"))
@@ -81,7 +82,11 @@ impl MetalApp {
             config,
             config_path,
             store,
-            ipc: BackgroundDaemonClient::default(),
+            ipc: if isolated {
+                BackgroundDaemonClient::disabled()
+            } else {
+                BackgroundDaemonClient::default()
+            },
             daemon_online: false,
             status: CaptureStatus::default(),
             clips,
@@ -284,6 +289,7 @@ impl MetalApp {
                         self.player = None;
                         self.route = ActiveRoute::Settings;
                         self.show_prep_share = false;
+                        self.ipc.send_async(IpcRequest::ListTargets);
                     }
                     TitlebarAction::Minimize => {
                         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));

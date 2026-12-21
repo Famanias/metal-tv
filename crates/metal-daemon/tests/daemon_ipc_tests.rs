@@ -9,11 +9,23 @@ use std::sync::Arc;
 use std::time::Duration;
 
 fn send_ipc(pipe: &str, req: &IpcRequest) -> IpcResponse {
-    let mut file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(pipe)
-        .expect("connect to named pipe");
+    let mut last_err = None;
+    let mut file_opt = None;
+    for _ in 0..20 {
+        match OpenOptions::new().read(true).write(true).open(pipe) {
+            Ok(f) => {
+                file_opt = Some(f);
+                break;
+            }
+            Err(e) => {
+                last_err = Some(e);
+                std::thread::sleep(Duration::from_millis(25));
+            }
+        }
+    }
+    let mut file = file_opt.unwrap_or_else(|| {
+        panic!("connect to named pipe {pipe} failed: {:?}", last_err)
+    });
     let line = encode_ndjson(req).unwrap();
     file.write_all(line.as_bytes()).unwrap();
     file.flush().unwrap();
