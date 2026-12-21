@@ -32,7 +32,7 @@ pub fn show_titlebar(
         .inner_margin(Margin::symmetric(14, 10))
         .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE));
 
-    let resp = frame.show(ui, |ui| {
+    frame.show(ui, |ui| {
         ui.horizontal(|ui| {
             ui.set_height(28.0);
 
@@ -132,13 +132,19 @@ pub fn show_titlebar(
                 if icon_button(ui, VectorIcon::SettingsGear, 26.0, false, "Settings").clicked() {
                     action = TitlebarAction::OpenSettings;
                 }
+
+                // Only the empty spacer between left items and right controls drags the window
+                let drag_w = ui.available_width().max(0.0);
+                if drag_w > 4.0 {
+                    let (_, drag_resp) =
+                        ui.allocate_exact_size(egui::vec2(drag_w, 28.0), egui::Sense::drag());
+                    if drag_resp.drag_started() {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                    }
+                }
             });
         });
     });
-
-    if resp.response.interact(egui::Sense::drag()).dragged() {
-        ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
-    }
 
     action
 }

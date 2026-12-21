@@ -32,6 +32,7 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(move |cc| {
             egui_extras::install_image_loaders(&cc.egui_ctx);
+            metal_ui::theme::apply_theme(&cc.egui_ctx);
             let mut app = MetalApp::new(clips_dir);
 
             if let Some(screen) = qa_screen.as_deref() {

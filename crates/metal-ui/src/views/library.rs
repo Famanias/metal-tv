@@ -346,10 +346,10 @@ pub fn show_library_grid(
                                         TEXT_PRIMARY,
                                     );
 
-                                    // Card footer below thumbnail
-                                    Frame::new().inner_margin(Margin::symmetric(12, 9)).show(
-                                        ui,
-                                        |ui| {
+                                    // Card footer below thumbnail (also clickable!)
+                                    let footer_resp = Frame::new()
+                                        .inner_margin(Margin::symmetric(12, 9))
+                                        .show(ui, |ui| {
                                             ui.set_width(card_w - 24.0);
                                             ui.label(
                                                 RichText::new(&clip.game)
@@ -366,15 +366,16 @@ pub fn show_library_grid(
                                                 .size(11.5)
                                                 .color(TEXT_SECONDARY),
                                             );
-                                        },
-                                    );
+                                        })
+                                        .response
+                                        .interact(egui::Sense::click());
 
-                                    thumb_resp
+                                    thumb_resp.clicked() || footer_resp.clicked()
                                 })
                                 .inner
                             });
 
-                        if card.inner.clicked() {
+                        if card.inner {
                             filter.selected_clip_id = Some(clip.id.clone());
                             action = LibraryAction::OpenClip(clip.id.clone());
                         }

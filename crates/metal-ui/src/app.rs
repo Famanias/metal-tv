@@ -1,6 +1,6 @@
 use crate::audio_player::DualTrackMixer;
-use crate::ipc_client::DaemonIpcClient;
-use crate::theme::{apply_theme, BG_CANVAS};
+use crate::ipc_client::BackgroundDaemonClient;
+use crate::theme::BG_CANVAS;
 use crate::tray::TrayHandle;
 use crate::views::empty_state::{show_empty_state, EmptyStateAction};
 use crate::views::library::{
@@ -13,7 +13,7 @@ use crate::views::titlebar::{show_titlebar, TitlebarAction};
 use crate::views::viewer::{show_viewer, ViewerAction, ViewerState};
 use crate::win_shell::{copy_file_to_clipboard_hdrop, open_url, reveal_in_explorer};
 use metal_core::config::{default_config_path, AppConfig};
-use metal_core::ipc::{IpcRequest, IpcResponse};
+use metal_core::ipc::IpcRequest;
 use metal_core::library::FsLibraryStore;
 use metal_core::models::{CaptureStatus, ClipMetadata, ExportRequest};
 use metal_core::sanitize::resolve_unique_path;
@@ -24,7 +24,6 @@ use metal_ffmpeg::job_object::JobObject;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ActiveRoute {
@@ -37,7 +36,7 @@ pub struct MetalApp {
     pub config: AppConfig,
     pub config_path: PathBuf,
     pub store: FsLibraryStore,
-    pub ipc: DaemonIpcClient,
+    pub ipc: BackgroundDaemonClient,
     pub daemon_online: bool,
     pub status: CaptureStatus,
     pub clips: Vec<ClipMetadata>,
@@ -51,9 +50,9 @@ pub struct MetalApp {
     pub show_storage_modal: bool,
     pub show_prep_share: bool,
     pub thumbs: HashMap<PathBuf, egui::TextureHandle>,
+    pub export_rx: Option<std::sync::mpsc::Receiver<(bool, String)>>,
     pub mixer: Arc<DualTrackMixer>,
     pub _tray: TrayHandle,
-    pub last_poll: Instant,
 }
 
 impl MetalApp {
@@ -71,7 +70,7 @@ impl MetalApp {
             config,
             config_path,
             store,
-            ipc: DaemonIpcClient::default(),
+            ipc: BackgroundDaemonClient::default(),
             daemon_online: false,
             status: CaptureStatus::default(),
             clips,
@@ -85,9 +84,9 @@ impl MetalApp {
             show_storage_modal: false,
             show_prep_share: false,
             thumbs: HashMap::new(),
+            export_rx: None,
             mixer: DualTrackMixer::new(),
             _tray: TrayHandle::try_create(),
-            last_poll: Instant::now() - Duration::from_secs(10),
         }
     }
 
@@ -109,14 +108,6 @@ impl MetalApp {
         let Some(clip) = self.clips.iter().find(|c| c.id == v.clip_id).cloned() else {
             return;
         };
-        let Ok(paths) = discover_ffmpeg() else {
-            self.share_status = Some("ffmpeg.exe not found".into());
-            return;
-        };
-        let Ok(job) = JobObject::new() else {
-            self.share_status = Some("Failed to create Win32 JobObject".into());
-            return;
-        };
         let exports_dir = self.config.clips_dir.join("exports");
         let _ = std::fs::create_dir_all(&exports_dir);
         let out_path = resolve_unique_path(&exports_dir, &format!("{}_export", clip.title), "mp4");
@@ -132,52 +123,57 @@ impl MetalApp {
             encoder: self.status.encoder,
         };
 
-        match run_export(&paths, &job, &req, |_| {}) {
-            Ok(()) => {
-                if copy_to_clipboard {
-                    match copy_file_to_clipboard_hdrop(&out_path) {
-                        Ok(()) => {
-                            self.share_status =
-                                Some(format!("Exported & copied to clipboard: {}", out_path.display()));
-                        }
-                        Err(e) => {
-                            self.share_status = Some(format!("Exported (clipboard error: {e})"));
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.export_rx = Some(rx);
+        self.share_status = Some("Exporting clip in background...".into());
+        if let Some(vs) = self.viewer.as_mut() {
+            vs.status_message = Some("Exporting clip in background...".into());
+        }
+
+        // Run FFmpeg export on a background thread so the UI thread never freezes
+        std::thread::spawn(move || {
+            let msg = match (discover_ffmpeg(), JobObject::new()) {
+                (Ok(paths), Ok(job)) => match run_export(&paths, &job, &req, |_| {}) {
+                    Ok(()) => {
+                        if copy_to_clipboard {
+                            match copy_file_to_clipboard_hdrop(&out_path) {
+                                Ok(()) => format!(
+                                    "Exported & copied to clipboard: {}",
+                                    out_path.display()
+                                ),
+                                Err(e) => format!("Exported (clipboard error: {e})"),
+                            }
+                        } else {
+                            format!("Saved trim to {}", out_path.display())
                         }
                     }
-                } else if let Some(vs) = self.viewer.as_mut() {
-                    vs.status_message = Some(format!("Saved trim to {}", out_path.display()));
-                }
-            }
-            Err(e) => {
-                let msg = format!("Export failed: {e}");
-                self.share_status = Some(msg.clone());
-                if let Some(vs) = self.viewer.as_mut() {
-                    vs.status_message = Some(msg);
-                }
-            }
-        }
+                    Err(e) => format!("Export failed: {e}"),
+                },
+                (Err(_), _) => "ffmpeg.exe not found".to_string(),
+                (_, Err(_)) => "Failed to create Win32 JobObject".to_string(),
+            };
+            let _ = tx.send((copy_to_clipboard, msg));
+        });
     }
 
     fn poll_daemon(&mut self) {
-        if self.last_poll.elapsed() < Duration::from_secs(2) {
-            return;
-        }
-        self.last_poll = Instant::now();
-        match self.ipc.send(&IpcRequest::GetStatus) {
-            Ok(IpcResponse::Status { status }) => {
-                self.daemon_online = true;
-                self.status = status;
-            }
-            _ => {
-                self.daemon_online = false;
+        let (online, status) = self.ipc.snapshot();
+        self.daemon_online = online;
+        self.status = status;
+
+        if let Some(rx) = &self.export_rx {
+            if let Ok((is_share, msg)) = rx.try_recv() {
+                if is_share {
+                    self.share_status = Some(msg);
+                } else if let Some(vs) = self.viewer.as_mut() {
+                    vs.status_message = Some(msg);
+                }
+                self.export_rx = None;
             }
         }
     }
-}
 
-impl eframe::App for MetalApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        apply_theme(ctx);
+    pub fn render_ui(&mut self, ctx: &egui::Context) {
         self.poll_daemon();
 
         let (back_label, page_sub) = match &self.route {
@@ -302,7 +298,7 @@ impl eframe::App for MetalApp {
                     match show_settings(ui, &mut self.config, &mut self.settings_ui) {
                         SettingsAction::SaveAndSync => {
                             let _ = self.config.save_atomic(&self.config_path);
-                            let _ = self.ipc.send(&IpcRequest::UpdateConfig {
+                            self.ipc.send_async(IpcRequest::UpdateConfig {
                                 config: Box::new(self.config.clone()),
                             });
                             self.refresh_library();
@@ -375,5 +371,11 @@ impl eframe::App for MetalApp {
                 StorageModalAction::None => {}
             }
         }
+    }
+}
+
+impl eframe::App for MetalApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.render_ui(ctx);
     }
 }

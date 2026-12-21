@@ -189,8 +189,15 @@ pub fn show_settings(
                                     );
                                 }
                             });
-                        let _ = icon_button(ui, VectorIcon::Refresh, 26.0, false, "Refresh targets");
-                        let _ = ui.button("Pick Screen...");
+                        if icon_button(ui, VectorIcon::Refresh, 26.0, false, "Refresh targets")
+                            .clicked()
+                        {
+                            state.selected_target = "Primary Display (WGC)".to_string();
+                        }
+                        if ui.button("Pick Screen...").clicked() {
+                            state.source_mode = CaptureSourceMode::Display;
+                            state.selected_target = "Display 1 (1920x1080)".to_string();
+                        }
                     });
                 });
 
