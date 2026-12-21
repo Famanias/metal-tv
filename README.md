@@ -1,0 +1,25 @@
+# Metal TV (v1)
+
+Open-source, local-first, pure-Rust Windows desktop game clipping and recording tool.
+
+## Workspace Architecture
+
+- `crates/metal-core` — Brand constants (`brand.rs`), filename sanitization, models, atomic TOML config, NDJSON IPC protocol, embedded 150+ game detector (`assets/games.json`), target-size bitrate math, and filesystem library store.
+- `crates/metal-ffmpeg` — Out-of-process FFmpeg/ffprobe discovery, Win32 Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`), hardware encoder probing (`NVENC`/`AMF`/`QSV`/`libx264`), incremental fMP4 parser, 3-pipe capture args, trim/compress exporter, 4-channel `amerge` audio preview, and thumbnail generator.
+- `crates/metal-daemon` — Headless background capture daemon with single-instance Win32 mutex, 3-pipe FFmpeg feeder with drop-oldest video queue, bounded fMP4 RAM ring buffer, shared Win32 `SetWinEventHook` + `RegisterHotKey` + `SetTimer` message loop, and NDJSON named-pipe IPC server.
+- `crates/metal-toast` — Zero-GPU in-game corner toast overlay (`tiny-skia` + `fontdue` -> Win32 `UpdateLayeredWindow` click-through window) with `--dump-png <path>` support.
+- `crates/metal-ui` — Frameless `egui`/`eframe` (`glow` backend) desktop UI with Library, Empty State, Clip Viewer + Quick Trim + Dual-Track Audio Mixer (`DualTrackMixer`), Prep & Share (`OUTPUT SUMMARY`, `CF_HDROP` clipboard copy, Explorer reveal, web uploader), Settings, Storage Management modal, and system tray icon.
+
+## Build & Verification
+
+```powershell
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+cargo build --workspace --release
+```
+
+## QA Harness Flags
+
+- `metal-toast.exe --dump-png <path>` — Renders the corner toast headlessly to a PNG file.
+- `metal-ui.exe --clips-dir <path> --qa-screen <empty|library|viewer|prep-share|settings>` — Launches directly into any screen with deterministic seeded clips.
+- `metal-daemon.exe --pipe <named-pipe>` — Runs an isolated daemon instance on a custom named pipe for smoke testing.

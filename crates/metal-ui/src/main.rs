@@ -1,15 +1,19 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use metal_core::brand::APP_NAME;
-use metal_ui::app::MetalApp;
+use metal_ui::app::{ActiveRoute, MetalApp};
+use metal_ui::qa_seed::seed_qa_clips;
 use std::path::PathBuf;
 
 fn main() -> eframe::Result<()> {
     let mut clips_dir: Option<PathBuf> = None;
+    let mut qa_screen: Option<String> = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
-        if arg == "--clips-dir" {
-            clips_dir = args.next().map(PathBuf::from);
+        match arg.as_str() {
+            "--clips-dir" => clips_dir = args.next().map(PathBuf::from),
+            "--qa-screen" => qa_screen = args.next(),
+            _ => {}
         }
     }
 
@@ -28,7 +32,49 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(move |cc| {
             egui_extras::install_image_loaders(&cc.egui_ctx);
-            Ok(Box::new(MetalApp::new(clips_dir)))
+            let mut app = MetalApp::new(clips_dir);
+
+            if let Some(screen) = qa_screen.as_deref() {
+                match screen {
+                    "empty" => {
+                        app.clips.clear();
+                        app.used_bytes = 0;
+                        app.route = ActiveRoute::Library;
+                    }
+                    "library" => {
+                        if app.clips.is_empty() {
+                            let _ = seed_qa_clips(&app.config.clips_dir);
+                            app.refresh_library();
+                        }
+                        app.route = ActiveRoute::Library;
+                    }
+                    "viewer" => {
+                        if app.clips.is_empty() {
+                            let _ = seed_qa_clips(&app.config.clips_dir);
+                            app.refresh_library();
+                        }
+                        if let Some(first_id) = app.clips.first().map(|c| c.id.clone()) {
+                            app.open_clip_viewer(&first_id);
+                        }
+                    }
+                    "prep-share" => {
+                        if app.clips.is_empty() {
+                            let _ = seed_qa_clips(&app.config.clips_dir);
+                            app.refresh_library();
+                        }
+                        if let Some(first_id) = app.clips.first().map(|c| c.id.clone()) {
+                            app.open_clip_viewer(&first_id);
+                            app.show_prep_share = true;
+                        }
+                    }
+                    "settings" => {
+                        app.route = ActiveRoute::Settings;
+                    }
+                    _ => {}
+                }
+            }
+
+            Ok(Box::new(app))
         }),
     )
 }

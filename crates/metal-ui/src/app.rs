@@ -1,17 +1,28 @@
+use crate::audio_player::DualTrackMixer;
 use crate::ipc_client::DaemonIpcClient;
 use crate::theme::{apply_theme, BG_CANVAS};
+use crate::tray::TrayHandle;
 use crate::views::empty_state::{show_empty_state, EmptyStateAction};
 use crate::views::library::{
     filter_clips, show_library_grid, show_library_toolbar, LibraryAction, LibraryFilterState,
 };
+use crate::views::prep_share::{show_prep_share_modal, PrepShareAction, SharePlatform};
+use crate::views::settings::{show_settings, SettingsAction};
 use crate::views::storage_modal::{show_storage_modal, StorageModalAction};
 use crate::views::titlebar::{show_titlebar, TitlebarAction};
+use crate::views::viewer::{show_viewer, ViewerAction, ViewerState};
+use crate::win_shell::{copy_file_to_clipboard_hdrop, open_url, reveal_in_explorer};
 use metal_core::config::{default_config_path, AppConfig};
 use metal_core::ipc::{IpcRequest, IpcResponse};
 use metal_core::library::FsLibraryStore;
-use metal_core::models::{CaptureStatus, ClipMetadata};
+use metal_core::models::{CaptureStatus, ClipMetadata, ExportRequest};
+use metal_core::sanitize::resolve_unique_path;
 use metal_core::traits::LibraryStore;
+use metal_ffmpeg::discovery::discover_ffmpeg;
+use metal_ffmpeg::export::run_export;
+use metal_ffmpeg::job_object::JobObject;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,8 +43,13 @@ pub struct MetalApp {
     pub used_bytes: u64,
     pub route: ActiveRoute,
     pub filter: LibraryFilterState,
+    pub viewer: Option<ViewerState>,
+    pub share_platform: SharePlatform,
+    pub share_status: Option<String>,
     pub show_storage_modal: bool,
     pub show_prep_share: bool,
+    pub mixer: Arc<DualTrackMixer>,
+    pub _tray: TrayHandle,
     pub last_poll: Instant,
 }
 
@@ -59,8 +75,13 @@ impl MetalApp {
             used_bytes,
             route: ActiveRoute::Library,
             filter: LibraryFilterState::default(),
+            viewer: None,
+            share_platform: SharePlatform::Discord,
+            share_status: None,
             show_storage_modal: false,
             show_prep_share: false,
+            mixer: DualTrackMixer::new(),
+            _tray: TrayHandle::try_create(),
             last_poll: Instant::now() - Duration::from_secs(10),
         }
     }
@@ -69,6 +90,67 @@ impl MetalApp {
         self.store = FsLibraryStore::new(self.config.clips_dir.clone());
         self.clips = self.store.list_clips().unwrap_or_default();
         self.used_bytes = self.clips.iter().map(|c| c.size_bytes).sum();
+    }
+
+    pub fn open_clip_viewer(&mut self, clip_id: &str) {
+        if let Some(clip) = self.clips.iter().find(|c| c.id == clip_id) {
+            self.viewer = Some(ViewerState::for_clip(clip));
+            self.route = ActiveRoute::Viewer(clip.id.clone());
+        }
+    }
+
+    fn export_current_clip(&mut self, copy_to_clipboard: bool) {
+        let Some(v) = self.viewer.clone() else { return };
+        let Some(clip) = self.clips.iter().find(|c| c.id == v.clip_id).cloned() else {
+            return;
+        };
+        let Ok(paths) = discover_ffmpeg() else {
+            self.share_status = Some("ffmpeg.exe not found".into());
+            return;
+        };
+        let Ok(job) = JobObject::new() else {
+            self.share_status = Some("Failed to create Win32 JobObject".into());
+            return;
+        };
+        let exports_dir = self.config.clips_dir.join("exports");
+        let _ = std::fs::create_dir_all(&exports_dir);
+        let out_path = resolve_unique_path(&exports_dir, &format!("{}_export", clip.title), "mp4");
+
+        let req = ExportRequest {
+            input_path: clip.file_path.clone(),
+            output_path: out_path.clone(),
+            trim_start_secs: v.trim_start_secs,
+            trim_end_secs: v.trim_end_secs,
+            target: v.target,
+            audio_mix: v.audio_mix,
+            has_mic_track: clip.has_mic_track,
+            encoder: self.status.encoder,
+        };
+
+        match run_export(&paths, &job, &req, |_| {}) {
+            Ok(()) => {
+                if copy_to_clipboard {
+                    match copy_file_to_clipboard_hdrop(&out_path) {
+                        Ok(()) => {
+                            self.share_status =
+                                Some(format!("Exported & copied to clipboard: {}", out_path.display()));
+                        }
+                        Err(e) => {
+                            self.share_status = Some(format!("Exported (clipboard error: {e})"));
+                        }
+                    }
+                } else if let Some(vs) = self.viewer.as_mut() {
+                    vs.status_message = Some(format!("Saved trim to {}", out_path.display()));
+                }
+            }
+            Err(e) => {
+                let msg = format!("Export failed: {e}");
+                self.share_status = Some(msg.clone());
+                if let Some(vs) = self.viewer.as_mut() {
+                    vs.status_message = Some(msg);
+                }
+            }
+        }
     }
 
     fn poll_daemon(&mut self) {
@@ -110,8 +192,14 @@ impl eframe::App for MetalApp {
                     back_label,
                     page_sub,
                 ) {
-                    TitlebarAction::BackToLibrary => self.route = ActiveRoute::Library,
-                    TitlebarAction::OpenSettings => self.route = ActiveRoute::Settings,
+                    TitlebarAction::BackToLibrary => {
+                        self.route = ActiveRoute::Library;
+                        self.show_prep_share = false;
+                    }
+                    TitlebarAction::OpenSettings => {
+                        self.route = ActiveRoute::Settings;
+                        self.show_prep_share = false;
+                    }
                     TitlebarAction::Minimize => {
                         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
                     }
@@ -127,7 +215,11 @@ impl eframe::App for MetalApp {
             });
 
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(BG_CANVAS).inner_margin(egui::Margin::same(16)))
+            .frame(
+                egui::Frame::new()
+                    .fill(BG_CANVAS)
+                    .inner_margin(egui::Margin::same(16)),
+            )
             .show(ctx, |ui| match self.route.clone() {
                 ActiveRoute::Library => {
                     let dir_label = self
@@ -165,17 +257,76 @@ impl eframe::App for MetalApp {
                         if let LibraryAction::OpenClip(id) =
                             show_library_grid(ui, &visible, &mut self.filter)
                         {
-                            self.route = ActiveRoute::Viewer(id);
+                            self.open_clip_viewer(&id);
                         }
                     }
                 }
                 ActiveRoute::Viewer(id) => {
-                    ui.label(format!("Viewer for clip {id}"));
+                    if let Some(clip) = self.clips.iter().find(|c| c.id == id).cloned() {
+                        let vs = self
+                            .viewer
+                            .get_or_insert_with(|| ViewerState::for_clip(&clip));
+                        self.mixer.set_mix(vs.audio_mix);
+                        match show_viewer(
+                            ui,
+                            &clip,
+                            vs,
+                            self.status.encoder,
+                            self.mixer.game_peak(),
+                            self.mixer.mic_peak(),
+                        ) {
+                            ViewerAction::SaveTrim => self.export_current_clip(false),
+                            ViewerAction::OpenPrepShare => {
+                                self.show_prep_share = true;
+                                self.share_status = None;
+                            }
+                            ViewerAction::DeleteClip => {
+                                let _ = self.store.delete_clip(&clip);
+                                self.refresh_library();
+                                self.route = ActiveRoute::Library;
+                            }
+                            ViewerAction::None => {}
+                        }
+                    } else {
+                        self.route = ActiveRoute::Library;
+                    }
                 }
                 ActiveRoute::Settings => {
-                    ui.label("Settings");
+                    if let SettingsAction::SaveAndSync = show_settings(ui, &mut self.config) {
+                        let _ = self.config.save_atomic(&self.config_path);
+                        let _ = self.ipc.send(&IpcRequest::UpdateConfig {
+                            config: Box::new(self.config.clone()),
+                        });
+                        self.refresh_library();
+                    }
                 }
             });
+
+        if self.show_prep_share {
+            if let Some(vs) = self.viewer.as_mut() {
+                if let Some(clip) = self.clips.iter().find(|c| c.id == vs.clip_id).cloned() {
+                    let trimmed = vs.trimmed_duration();
+                    let act = show_prep_share_modal(
+                        ctx,
+                        &clip,
+                        trimmed,
+                        self.status.encoder,
+                        &mut self.share_platform,
+                        &mut vs.target,
+                        self.share_status.as_deref(),
+                    );
+                    match act {
+                        PrepShareAction::Close => self.show_prep_share = false,
+                        PrepShareAction::CompressAndCopy => self.export_current_clip(true),
+                        PrepShareAction::RevealInExplorer => reveal_in_explorer(&clip.file_path),
+                        PrepShareAction::OpenWebUploader => {
+                            open_url(self.share_platform.uploader_url())
+                        }
+                        PrepShareAction::None => {}
+                    }
+                }
+            }
+        }
 
         if self.show_storage_modal {
             let dir_str = self.config.clips_dir.to_string_lossy().into_owned();
@@ -199,9 +350,7 @@ impl eframe::App for MetalApp {
                     }
                 }
                 StorageModalAction::OpenFolder => {
-                    let _ = std::process::Command::new("explorer.exe")
-                        .arg(&self.config.clips_dir)
-                        .spawn();
+                    reveal_in_explorer(&self.config.clips_dir);
                 }
                 StorageModalAction::None => {}
             }
