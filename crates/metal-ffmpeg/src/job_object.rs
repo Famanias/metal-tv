@@ -1,0 +1,71 @@
+use std::os::windows::io::AsRawHandle;
+use std::os::windows::process::CommandExt;
+use std::process::{Child, Command};
+use thiserror::Error;
+use windows::Win32::Foundation::{CloseHandle, HANDLE};
+use windows::Win32::System::JobObjects::{
+    AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+    SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+};
+
+pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+#[derive(Debug, Error)]
+pub enum JobError {
+    #[error("Win32 job object error: {0}")]
+    Win32(#[from] windows::core::Error),
+    #[error("Process spawn error: {0}")]
+    Io(#[from] std::io::Error),
+}
+
+/// Win32 Job Object configured with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`.
+/// Dropping this handle automatically terminates all assigned child processes.
+pub struct JobObject {
+    handle: HANDLE,
+}
+
+unsafe impl Send for JobObject {}
+unsafe impl Sync for JobObject {}
+
+impl JobObject {
+    pub fn new() -> Result<Self, JobError> {
+        unsafe {
+            let handle = CreateJobObjectW(None, None)?;
+            let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            SetInformationJobObject(
+                handle,
+                JobObjectExtendedLimitInformation,
+                std::ptr::addr_of!(info).cast(),
+                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            )?;
+            Ok(Self { handle })
+        }
+    }
+
+    pub fn assign(&self, child: &Child) -> Result<(), JobError> {
+        let raw = child.as_raw_handle();
+        unsafe {
+            AssignProcessToJobObject(self.handle, HANDLE(raw))?;
+        }
+        Ok(())
+    }
+
+    pub fn spawn_hidden(&self, cmd: &mut Command) -> Result<Child, JobError> {
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        let child = cmd.spawn()?;
+        self.assign(&child)?;
+        Ok(child)
+    }
+}
+
+impl Drop for JobObject {
+    fn drop(&mut self) {
+        if !self.handle.is_invalid() {
+            unsafe {
+                let _ = CloseHandle(self.handle);
+            }
+        }
+    }
+}

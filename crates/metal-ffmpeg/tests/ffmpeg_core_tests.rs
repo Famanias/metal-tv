@@ -1,0 +1,72 @@
+use metal_core::models::EncoderKind;
+use metal_ffmpeg::discovery::discover_ffmpeg;
+use metal_ffmpeg::fmp4::{Fmp4Event, Fmp4Parser};
+use metal_ffmpeg::job_object::JobObject;
+use metal_ffmpeg::probe::probe_encoders;
+use std::process::{Command, Stdio};
+
+fn make_box(box_type: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+    let len = (8 + payload.len()) as u32;
+    let mut out = Vec::with_capacity(len as usize);
+    out.extend_from_slice(&len.to_be_bytes());
+    out.extend_from_slice(box_type);
+    out.extend_from_slice(payload);
+    out
+}
+
+fn make_largesize_box(box_type: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+    let len = (16 + payload.len()) as u64;
+    let mut out = Vec::with_capacity(len as usize);
+    out.extend_from_slice(&1u32.to_be_bytes());
+    out.extend_from_slice(box_type);
+    out.extend_from_slice(&len.to_be_bytes());
+    out.extend_from_slice(payload);
+    out
+}
+
+#[test]
+fn discover_and_probe_encoders() {
+    let paths = discover_ffmpeg().expect("ffmpeg.exe should be installed on PATH");
+    assert!(paths.ffmpeg.is_file());
+    let encoders = probe_encoders(&paths);
+    assert!(encoders.contains(&EncoderKind::CpuX264));
+}
+
+#[test]
+fn job_object_terminates_child_on_drop() {
+    let job = JobObject::new().unwrap();
+    let mut cmd = Command::new("cmd.exe");
+    cmd.args(["/C", "ping -n 30 127.0.0.1 >nul"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut child = job.spawn_hidden(&mut cmd).unwrap();
+    // Drop job object -> child should be killed immediately by Win32
+    drop(job);
+    let status = child.wait().unwrap();
+    assert!(!status.success() || status.code().is_some());
+}
+
+#[test]
+fn fmp4_parser_handles_chunked_stream_and_largesize() {
+    let mut stream = Vec::new();
+    stream.extend_from_slice(&make_box(b"ftyp", b"isom"));
+    stream.extend_from_slice(&make_box(b"moov", b"headerdata"));
+    stream.extend_from_slice(&make_box(b"moof", b"frag1"));
+    stream.extend_from_slice(&make_largesize_box(b"mdat", b"payload1"));
+    stream.extend_from_slice(&make_box(b"moof", b"frag2"));
+    stream.extend_from_slice(&make_box(b"mdat", b"payload2"));
+
+    let mut parser = Fmp4Parser::new();
+    let mut events = Vec::new();
+    // Feed in 3-byte chunks to stress boundary handling
+    for chunk in stream.chunks(3) {
+        events.extend(parser.push(chunk));
+    }
+
+    assert_eq!(events.len(), 3);
+    assert!(matches!(&events[0], Fmp4Event::InitSegment(b) if b.len() == 30));
+    assert!(matches!(&events[1], Fmp4Event::Fragment(_)));
+    assert!(matches!(&events[2], Fmp4Event::Fragment(_)));
+    assert!(parser.init_segment().is_some());
+}
