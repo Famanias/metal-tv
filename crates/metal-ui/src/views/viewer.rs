@@ -14,6 +14,7 @@ use std::path::PathBuf;
 pub struct ViewerState {
     pub clip_id: String,
     pub playhead_secs: f64,
+    pub hover_secs: Option<f64>,
     pub trim_start_secs: f64,
     pub trim_end_secs: f64,
     pub playing: bool,
@@ -25,13 +26,14 @@ pub struct ViewerState {
 
 impl ViewerState {
     pub fn for_clip(clip: &ClipMetadata) -> Self {
-        let dur = clip.duration_secs.max(1.0);
+        let dur = clip.duration_secs.max(0.2);
         Self {
             clip_id: clip.id.clone(),
-            playhead_secs: (dur * 0.2).min(dur),
-            trim_start_secs: (dur * 0.1).min(dur * 0.5),
-            trim_end_secs: (dur * 0.85).max(0.5),
-            playing: false,
+            playhead_secs: 0.0,
+            hover_secs: None,
+            trim_start_secs: 0.0,
+            trim_end_secs: dur,
+            playing: true,
             looping: true,
             audio_mix: clip.audio_mix,
             target: ExportTarget::Discord25Mb,
@@ -44,12 +46,21 @@ impl ViewerState {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ViewerAction {
     None,
+    TogglePlay,
+    Seek(f64),
     SaveTrim,
     OpenPrepShare,
     DeleteClip,
+}
+
+fn format_timestamp_precise(secs: f64) -> String {
+    let clamped = secs.max(0.0);
+    let mins = (clamped / 60.0).floor() as u64;
+    let rem = clamped - (mins as f64 * 60.0);
+    format!("{mins:02}:{rem:05.2}")
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -61,10 +72,12 @@ pub fn show_viewer(
     encoder: EncoderKind,
     game_level: f32,
     mic_level: f32,
+    live_video: Option<&TextureHandle>,
+    filmstrip: &[TextureHandle],
     thumbs: &mut HashMap<PathBuf, TextureHandle>,
 ) -> ViewerAction {
     let mut action = ViewerAction::None;
-    let total_dur = clip.duration_secs.max(1.0);
+    let total_dur = clip.duration_secs.max(0.2);
     let frame_step = 1.0 / f64::from(clip.fps.max(30));
 
     // Clip metadata header row
@@ -93,22 +106,22 @@ pub fn show_viewer(
         });
     });
 
-    ui.add_space(8.0);
+    ui.add_space(6.0);
 
-    // Video preview stage (16:9 centered, uses TextureCache — zero red warning triangles)
-    let stage_h = (ui.available_height() * 0.48).clamp(220.0, 420.0);
+    // Live 16:9 video preview stage (fills available height cleanly)
+    let stage_h = (ui.available_height() * 0.56).clamp(240.0, 480.0);
     let stage_w = (stage_h * 16.0 / 9.0).min(ui.available_width());
     ui.vertical_centered(|ui| {
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(stage_w, stage_h), egui::Sense::hover());
+        let (rect, stage_resp) =
+            ui.allocate_exact_size(egui::vec2(stage_w, stage_h), egui::Sense::click());
         ui.painter().rect_filled(rect, 8.0, BG_SURFACE);
-        if let Some(tp) = &clip.thumbnail_path {
+
+        let uv = Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0));
+        if let Some(tex) = live_video {
+            ui.painter().image(tex.id(), rect, uv, Color32::WHITE);
+        } else if let Some(tp) = &clip.thumbnail_path {
             if let Some(tex) = get_or_load_thumbnail(ctx, thumbs, tp) {
-                ui.painter().image(
-                    tex.id(),
-                    rect,
-                    Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0)),
-                    Color32::WHITE,
-                );
+                ui.painter().image(tex.id(), rect, uv, Color32::WHITE);
             }
         }
         ui.painter().rect_stroke(
@@ -117,6 +130,10 @@ pub fn show_viewer(
             Stroke::new(1.0_f32, BORDER_SUBTLE),
             egui::StrokeKind::Inside,
         );
+        if stage_resp.clicked() {
+            state.playing = !state.playing;
+            action = ViewerAction::TogglePlay;
+        }
     });
 
     ui.add_space(8.0);
@@ -130,13 +147,18 @@ pub fn show_viewer(
         };
         if icon_button(ui, play_icon, 28.0, state.playing, "Play / Pause").clicked() {
             state.playing = !state.playing;
+            action = ViewerAction::TogglePlay;
         }
         if icon_button(ui, VectorIcon::StepBack, 28.0, false, "Frame Back (-1 frame)").clicked() {
+            state.playing = false;
             state.playhead_secs = (state.playhead_secs - frame_step).max(state.trim_start_secs);
+            action = ViewerAction::Seek(state.playhead_secs);
         }
         if icon_button(ui, VectorIcon::StepForward, 28.0, false, "Frame Forward (+1 frame)").clicked()
         {
+            state.playing = false;
             state.playhead_secs = (state.playhead_secs + frame_step).min(state.trim_end_secs);
+            action = ViewerAction::Seek(state.playhead_secs);
         }
         if icon_button(ui, VectorIcon::Loop, 28.0, state.looping, "Loop Trim Range").clicked() {
             state.looping = !state.looping;
@@ -146,7 +168,7 @@ pub fn show_viewer(
             ui.label(
                 RichText::new(format!(
                     "{} / {} ({:.1}s trimmed)",
-                    format_duration(state.playhead_secs),
+                    format_timestamp_precise(state.playhead_secs),
                     format_duration(total_dur),
                     state.trimmed_duration()
                 ))
@@ -159,33 +181,47 @@ pub fn show_viewer(
 
     ui.add_space(8.0);
 
-    // Filmstrip + waveform trim timeline with dual draggable amber handles
-    let timeline_h = 54.0_f32;
+    // Interactive filmstrip + trim timeline with click/drag seek & hover hairline tooltip
+    let timeline_h = 56.0_f32;
     let (tl_rect, tl_resp) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), timeline_h),
         egui::Sense::click_and_drag(),
     );
     let p = ui.painter();
     p.rect_filled(tl_rect, 6.0, BG_SURFACE);
+
+    // Draw real filmstrip thumbnails edge-to-edge (or subtle dark slots while loading)
+    if !filmstrip.is_empty() {
+        let count = filmstrip.len();
+        let cell_w = tl_rect.width() / count as f32;
+        let uv = Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0));
+        for (i, tex) in filmstrip.iter().enumerate() {
+            let x = tl_rect.left() + i as f32 * cell_w;
+            let cell_r = Rect::from_min_size(
+                Pos2::new(x, tl_rect.top() + 2.0),
+                egui::vec2(cell_w, timeline_h - 4.0),
+            );
+            p.image(tex.id(), cell_r, uv, Color32::WHITE);
+        }
+    } else {
+        let cells = 9usize;
+        let cell_w = tl_rect.width() / cells as f32;
+        for i in 0..cells {
+            let cx = tl_rect.left() + i as f32 * cell_w;
+            let cell_r = Rect::from_min_size(
+                Pos2::new(cx + 1.0, tl_rect.top() + 3.0),
+                egui::vec2(cell_w - 2.0, timeline_h - 6.0),
+            );
+            p.rect_filled(cell_r, 2.0, Color32::from_rgb(0x1B, 0x1E, 0x26));
+        }
+    }
+
     p.rect_stroke(
         tl_rect,
         6.0,
         Stroke::new(1.0_f32, BORDER_SUBTLE),
         egui::StrokeKind::Inside,
     );
-
-    // Filmstrip cells & subtle waveform bars
-    let cells = 12usize;
-    let cell_w = tl_rect.width() / cells as f32;
-    for i in 0..cells {
-        let cx = tl_rect.left() + i as f32 * cell_w;
-        let cell_r = Rect::from_min_size(Pos2::new(cx + 1.0, tl_rect.top() + 3.0), egui::vec2(cell_w - 2.0, timeline_h - 6.0));
-        p.rect_filled(cell_r, 2.0, Color32::from_rgb(0x1B, 0x1E, 0x26));
-        // Synthetic waveform bar inside each cell
-        let wave_h = (8.0 + ((i * 19 + 7) % 18) as f32).min(timeline_h - 16.0);
-        let wave_r = Rect::from_center_size(cell_r.center(), egui::vec2(cell_w * 0.55, wave_h));
-        p.rect_filled(wave_r, 1.5, Color32::from_rgba_unmultiplied(0x93, 0x9B, 0xA8, 42));
-    }
 
     let in_frac = (state.trim_start_secs / total_dur).clamp(0.0, 1.0) as f32;
     let out_frac = (state.trim_end_secs / total_dur).clamp(0.0, 1.0) as f32;
@@ -200,45 +236,107 @@ pub fn show_viewer(
         p.rect_filled(
             Rect::from_min_max(tl_rect.min, Pos2::new(in_x, tl_rect.bottom())),
             0.0,
-            Color32::from_rgba_unmultiplied(0x0E, 0x0F, 0x12, 170),
+            Color32::from_rgba_unmultiplied(0x0E, 0x0F, 0x12, 175),
         );
     }
     if out_x < tl_rect.right() {
         p.rect_filled(
             Rect::from_min_max(Pos2::new(out_x, tl_rect.top()), tl_rect.max),
             0.0,
-            Color32::from_rgba_unmultiplied(0x0E, 0x0F, 0x12, 170),
+            Color32::from_rgba_unmultiplied(0x0E, 0x0F, 0x12, 175),
         );
     }
 
     // Active trim border + amber handles
-    let active_r = Rect::from_min_max(Pos2::new(in_x, tl_rect.top()), Pos2::new(out_x, tl_rect.bottom()));
-    p.rect_stroke(active_r, 2.0, Stroke::new(2.0_f32, ACCENT_AMBER), egui::StrokeKind::Inside);
+    let active_r = Rect::from_min_max(
+        Pos2::new(in_x, tl_rect.top()),
+        Pos2::new(out_x, tl_rect.bottom()),
+    );
+    p.rect_stroke(
+        active_r,
+        2.0,
+        Stroke::new(2.0_f32, ACCENT_AMBER),
+        egui::StrokeKind::Inside,
+    );
 
-    let left_handle = Rect::from_center_size(Pos2::new(in_x, tl_rect.center().y), egui::vec2(10.0, timeline_h));
-    let right_handle = Rect::from_center_size(Pos2::new(out_x, tl_rect.center().y), egui::vec2(10.0, timeline_h));
+    let left_handle =
+        Rect::from_center_size(Pos2::new(in_x, tl_rect.center().y), egui::vec2(10.0, timeline_h));
+    let right_handle =
+        Rect::from_center_size(Pos2::new(out_x, tl_rect.center().y), egui::vec2(10.0, timeline_h));
     p.rect_filled(left_handle, 3.0, ACCENT_AMBER);
     p.rect_filled(right_handle, 3.0, ACCENT_AMBER);
 
     // Playhead line
     p.line_segment(
-        [Pos2::new(ph_x, tl_rect.top()), Pos2::new(ph_x, tl_rect.bottom())],
+        [
+            Pos2::new(ph_x, tl_rect.top()),
+            Pos2::new(ph_x, tl_rect.bottom()),
+        ],
         Stroke::new(2.0_f32, TEXT_PRIMARY),
     );
 
-    // Interactive drag for nearest handle or playhead
+    // Hover vertical hairline + floating timestamp pill (does NOT mutate playhead_secs)
+    state.hover_secs = None;
+    if tl_resp.hovered() && tl_rect.width() > 1.0 {
+        if let Some(pos) = tl_resp.hover_pos() {
+            let frac = ((pos.x - tl_rect.left()) / tl_rect.width()).clamp(0.0, 1.0) as f64;
+            let h_secs = frac * total_dur;
+            state.hover_secs = Some(h_secs);
+
+            p.line_segment(
+                [
+                    Pos2::new(pos.x, tl_rect.top()),
+                    Pos2::new(pos.x, tl_rect.bottom()),
+                ],
+                Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(0xF1, 0xF3, 0xF5, 160)),
+            );
+
+            let tip_text = format_timestamp_precise(h_secs);
+            let tip_w = 64.0_f32;
+            let tip_x = (pos.x - tip_w * 0.5).clamp(tl_rect.left(), tl_rect.right() - tip_w);
+            let tip_r = Rect::from_min_size(
+                Pos2::new(tip_x, tl_rect.top() - 22.0),
+                egui::vec2(tip_w, 18.0),
+            );
+            p.rect_filled(tip_r, 4.0, Color32::from_rgba_unmultiplied(0x12, 0x14, 0x19, 240));
+            p.rect_stroke(
+                tip_r,
+                4.0,
+                Stroke::new(1.0_f32, BORDER_SUBTLE),
+                egui::StrokeKind::Inside,
+            );
+            p.text(
+                tip_r.center(),
+                egui::Align2::CENTER_CENTER,
+                tip_text,
+                egui::FontId::monospace(10.5),
+                TEXT_PRIMARY,
+            );
+        }
+    }
+
+    // Click or drag to seek / adjust trim handles
     if (tl_resp.dragged() || tl_resp.clicked()) && tl_rect.width() > 1.0 {
         if let Some(pos) = tl_resp.interact_pointer_pos() {
             let frac = ((pos.x - tl_rect.left()) / tl_rect.width()).clamp(0.0, 1.0) as f64;
             let secs = frac * total_dur;
             let dist_in = (pos.x - in_x).abs();
             let dist_out = (pos.x - out_x).abs();
-            if dist_in < 18.0 && dist_in <= dist_out {
-                state.trim_start_secs = secs.min(state.trim_end_secs - 0.5).max(0.0);
-            } else if dist_out < 18.0 {
-                state.trim_end_secs = secs.max(state.trim_start_secs + 0.5).min(total_dur);
+            if tl_resp.dragged() && dist_in < 14.0 && dist_in <= dist_out {
+                state.trim_start_secs = secs.min(state.trim_end_secs - 0.2).max(0.0);
+                if state.playhead_secs < state.trim_start_secs {
+                    state.playhead_secs = state.trim_start_secs;
+                    action = ViewerAction::Seek(state.playhead_secs);
+                }
+            } else if tl_resp.dragged() && dist_out < 14.0 {
+                state.trim_end_secs = secs.max(state.trim_start_secs + 0.2).min(total_dur);
+                if state.playhead_secs > state.trim_end_secs {
+                    state.playhead_secs = state.trim_end_secs;
+                    action = ViewerAction::Seek(state.playhead_secs);
+                }
             } else {
-                state.playhead_secs = secs.clamp(state.trim_start_secs, state.trim_end_secs);
+                state.playhead_secs = secs.clamp(0.0, total_dur);
+                action = ViewerAction::Seek(state.playhead_secs);
             }
         }
     }
@@ -282,7 +380,7 @@ pub fn show_viewer(
                             .size(11.5)
                             .color(TEXT_SECONDARY),
                     );
-                    paint_level_meter(ui, game_level.max(0.45), 110.0, 10.0);
+                    paint_level_meter(ui, game_level, 110.0, 10.0);
                 });
 
                 ui.horizontal(|ui| {
@@ -305,7 +403,7 @@ pub fn show_viewer(
                             .size(11.5)
                             .color(TEXT_SECONDARY),
                     );
-                    paint_level_meter(ui, mic_level.max(0.3), 110.0, 10.0);
+                    paint_level_meter(ui, mic_level, 110.0, 10.0);
                 });
             });
 

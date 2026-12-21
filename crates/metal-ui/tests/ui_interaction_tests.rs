@@ -322,3 +322,50 @@ fn source_picker_renders_real_window_and_display_entries_and_status_pill() {
     let (_, active_txt) = format_status_pill(&active_status, true, "F8");
     assert!(active_txt.contains("Replay Active • F8"));
 }
+
+#[test]
+fn viewer_timeline_hover_and_click_to_seek_work() {
+    let dir = tempdir().unwrap();
+    seed_qa_clips(dir.path()).unwrap();
+    let mut app = MetalApp::new(Some(dir.path().to_path_buf()));
+    let first_id = app.clips[0].id.clone();
+    app.open_clip_viewer(&first_id);
+    if let Some(vs) = app.viewer.as_mut() {
+        vs.playing = false;
+        vs.playhead_secs = 0.0;
+    }
+
+    let ctx = egui::Context::default();
+    apply_theme(&ctx);
+    run_frame(&ctx, &mut app, vec![]);
+
+    let mut timeline_y = 550.0_f32;
+    for y in (440..=640).step_by(12) {
+        run_frame(
+            &ctx,
+            &mut app,
+            vec![Event::PointerMoved(Pos2::new(640.0, y as f32))],
+        );
+        if app.viewer.as_ref().and_then(|v| v.hover_secs).is_some() {
+            timeline_y = y as f32;
+            break;
+        }
+    }
+    let hover = app.viewer.as_ref().and_then(|v| v.hover_secs);
+    assert!(
+        hover.is_some(),
+        "Hovering timeline must set hover_secs for tooltip"
+    );
+    assert!(
+        (app.viewer.as_ref().unwrap().playhead_secs - 0.0).abs() < 1e-6,
+        "Hovering timeline must NOT mutate playhead_secs"
+    );
+
+    // Click at 50% across the timeline (x=640) -> playhead seeks to ~60s (50% of 120s clip)
+    click_at(&ctx, &mut app, Pos2::new(640.0, timeline_y));
+    let ph = app.viewer.as_ref().unwrap().playhead_secs;
+    assert!(
+        ph > 45.0 && ph < 75.0,
+        "Click-to-seek at center of 120s timeline should seek near 60s, got {ph}"
+    );
+}

@@ -1,5 +1,6 @@
 use crate::audio_player::DualTrackMixer;
 use crate::ipc_client::BackgroundDaemonClient;
+use crate::player::ClipPlayer;
 use crate::theme::BG_CANVAS;
 use crate::tray::TrayHandle;
 use crate::views::empty_state::{show_empty_state, EmptyStateAction};
@@ -54,6 +55,7 @@ pub struct MetalApp {
     pub show_storage_modal: bool,
     pub show_prep_share: bool,
     pub thumbs: HashMap<PathBuf, egui::TextureHandle>,
+    pub player: Option<ClipPlayer>,
     pub export_rx: Option<std::sync::mpsc::Receiver<(bool, String)>>,
     pub folder_picker_rx: Option<std::sync::mpsc::Receiver<Result<Option<PathBuf>, String>>>,
     pub folder_picker_hook: Option<FolderPickerHook>,
@@ -93,6 +95,7 @@ impl MetalApp {
             show_storage_modal: false,
             show_prep_share: false,
             thumbs: HashMap::new(),
+            player: None,
             export_rx: None,
             folder_picker_rx: None,
             folder_picker_hook: None,
@@ -108,9 +111,16 @@ impl MetalApp {
     }
 
     pub fn open_clip_viewer(&mut self, clip_id: &str) {
-        if let Some(clip) = self.clips.iter().find(|c| c.id == clip_id) {
-            self.viewer = Some(ViewerState::for_clip(clip));
-            self.route = ActiveRoute::Viewer(clip.id.clone());
+        if let Some(clip) = self.clips.iter().find(|c| c.id == clip_id).cloned() {
+            self.viewer = Some(ViewerState::for_clip(&clip));
+            self.player = Some(ClipPlayer::open(
+                clip.file_path,
+                clip.duration_secs,
+                clip.fps,
+                clip.has_mic_track,
+                Arc::clone(&self.mixer),
+            ));
+            self.route = ActiveRoute::Viewer(clip.id);
         }
     }
 
@@ -266,10 +276,12 @@ impl MetalApp {
                     page_sub,
                 ) {
                     TitlebarAction::BackToLibrary => {
+                        self.player = None;
                         self.route = ActiveRoute::Library;
                         self.show_prep_share = false;
                     }
                     TitlebarAction::OpenSettings => {
+                        self.player = None;
                         self.route = ActiveRoute::Settings;
                         self.show_prep_share = false;
                     }
@@ -339,8 +351,42 @@ impl MetalApp {
                         let vs = self
                             .viewer
                             .get_or_insert_with(|| ViewerState::for_clip(&clip));
+                        if self
+                            .player
+                            .as_ref()
+                            .is_none_or(|p| !p.is_same_clip(&clip.file_path))
+                        {
+                            self.player = Some(ClipPlayer::open(
+                                clip.file_path.clone(),
+                                clip.duration_secs,
+                                clip.fps,
+                                clip.has_mic_track,
+                                Arc::clone(&self.mixer),
+                            ));
+                        }
                         self.mixer.set_mix(vs.audio_mix);
-                        match show_viewer(
+
+                        if let Some(player) = self.player.as_mut() {
+                            if let Some(ts) = player.poll_textures(ctx) {
+                                if vs.playing {
+                                    vs.playhead_secs = ts;
+                                }
+                            }
+                            if vs.playing || player.filmstrip_textures.is_empty() {
+                                ctx.request_repaint_after(std::time::Duration::from_millis(16));
+                            }
+                        }
+
+                        let live_tex = self
+                            .player
+                            .as_ref()
+                            .and_then(|p| p.video_texture.as_ref());
+                        let strip_slice = self
+                            .player
+                            .as_ref()
+                            .map_or(&[][..], |p| p.filmstrip_textures.as_slice());
+
+                        let act = show_viewer(
                             ui,
                             ctx,
                             &clip,
@@ -348,14 +394,42 @@ impl MetalApp {
                             self.status.encoder,
                             self.mixer.game_peak(),
                             self.mixer.mic_peak(),
+                            live_tex,
+                            strip_slice,
                             &mut self.thumbs,
-                        ) {
+                        );
+                        match act {
+                            ViewerAction::TogglePlay => {
+                                if let Some(player) = self.player.as_mut() {
+                                    if vs.playing {
+                                        player.play_from(
+                                            vs.playhead_secs,
+                                            vs.trim_start_secs,
+                                            vs.trim_end_secs,
+                                            vs.looping,
+                                        );
+                                    } else {
+                                        player.stop_playback();
+                                    }
+                                }
+                            }
+                            ViewerAction::Seek(secs) => {
+                                if let Some(player) = self.player.as_mut() {
+                                    player.seek(
+                                        secs,
+                                        vs.trim_start_secs,
+                                        vs.trim_end_secs,
+                                        vs.looping,
+                                    );
+                                }
+                            }
                             ViewerAction::SaveTrim => self.export_current_clip(false),
                             ViewerAction::OpenPrepShare => {
                                 self.show_prep_share = true;
                                 self.share_status = None;
                             }
                             ViewerAction::DeleteClip => {
+                                self.player = None;
                                 let _ = self.store.delete_clip(&clip);
                                 self.refresh_library();
                                 self.route = ActiveRoute::Library;
@@ -363,6 +437,7 @@ impl MetalApp {
                             ViewerAction::None => {}
                         }
                     } else {
+                        self.player = None;
                         self.route = ActiveRoute::Library;
                     }
                 }

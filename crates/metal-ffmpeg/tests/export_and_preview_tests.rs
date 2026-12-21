@@ -3,7 +3,9 @@ use metal_ffmpeg::discovery::discover_ffmpeg;
 use metal_ffmpeg::export::run_export;
 use metal_ffmpeg::job_object::JobObject;
 use metal_ffmpeg::pipeline::{build_capture_args, CaptureOutputMode, CapturePipelineConfig};
-use metal_ffmpeg::preview::{spawn_audio_preview, spawn_video_preview};
+use metal_ffmpeg::preview::{
+    decode_single_frame_rgba, extract_filmstrip_rgba, spawn_audio_preview, spawn_video_preview,
+};
 use metal_ffmpeg::probe::probe_media;
 use metal_ffmpeg::thumbnail::generate_thumbnail;
 use std::io::Read;
@@ -154,4 +156,17 @@ fn real_ffmpeg_probe_thumbnail_export_and_preview() {
     }
     assert!(max_game > 0.01, "expected non-zero game audio");
     assert!(max_mic > 0.01, "expected non-zero mic audio");
+
+    // 6. Real single-frame seek decodes distinct frames at t=0.1s vs t=1.5s
+    let f1 = decode_single_frame_rgba(&paths, &job, &src_mp4, 0.1, 160, 90)
+        .expect("decode frame at 0.1s");
+    let f2 = decode_single_frame_rgba(&paths, &job, &src_mp4, 1.5, 160, 90)
+        .expect("decode frame at 1.5s");
+    assert_eq!(f1.len(), 160 * 90 * 4);
+    assert_ne!(f1, f2, "frames at 0.1s and 1.5s must differ");
+
+    // 7. Real filmstrip extraction produces multiple non-empty frames
+    let strip = extract_filmstrip_rgba(&paths, &job, &src_mp4, 2.0, 6, 96, 54);
+    assert!(strip.len() >= 4, "expected at least 4 filmstrip frames, got {}", strip.len());
+    assert_eq!(strip[0].len(), 96 * 54 * 4);
 }
