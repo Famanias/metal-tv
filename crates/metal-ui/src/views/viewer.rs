@@ -7,7 +7,7 @@ use crate::theme::{
 use crate::player::ClipPlayer;
 use crate::views::blur::{blur_card, show_blur_overlay, BlurUi};
 use crate::views::editor::{
-    editor_height, paint_frames, paint_playhead, paint_waveform, show_editor, show_markers, EditorUi,
+    editor_height, paint_frames, paint_playhead, paint_waveform, show_editor, show_markers, track_color, EditorUi,
     Scale,
 };
 use crate::views::library::get_or_load_thumbnail;
@@ -512,7 +512,7 @@ fn show_timeline(
     }
 }
 
-fn track_row(ui: &mut Ui, track: &mut AudioTrack, level: f32) {
+fn track_row(ui: &mut Ui, track: &mut AudioTrack, level: f32, tint: Color32) {
     let label = track.kind.label();
     let icons = match track.kind {
         TrackKind::Mic => (VectorIcon::Mic, VectorIcon::MicMuted),
@@ -526,7 +526,7 @@ fn track_row(ui: &mut Ui, track: &mut AudioTrack, level: f32) {
         } else {
             (icons.0, format!("Mute {label}"))
         };
-        if ghost_icon_button(ui, icon, 28.0, TEXT_SECONDARY, BG_HOVER, &tip).clicked() {
+        if ghost_icon_button(ui, icon, 28.0, tint, BG_HOVER, &tip).clicked() {
             *muted = !*muted;
         }
         let color = if *muted { TEXT_MUTED } else { TEXT_PRIMARY };
@@ -569,8 +569,11 @@ fn audio_card(ui: &mut Ui, state: &mut ViewerState, mixer: &TrackMixer) {
     if state.tracks.is_empty() {
         ui.label("This video has no sound.");
     }
+    let editing = state.is_editing();
     for (i, track) in state.tracks.iter_mut().enumerate() {
-        track_row(ui, track, mixer.peak(i));
+        // The colour of its waveform in the editor.
+        let tint = if editing { track_color(track.kind) } else { TEXT_SECONDARY };
+        track_row(ui, track, mixer.peak(i), tint);
     }
 }
 
@@ -616,7 +619,7 @@ fn export_card(
                 let name = encoder.display_name();
                 let mut text = format!("{est} • {name} • {}", output_label(clip, state.frame));
                 if !state.edit.blur.is_empty() {
-                    text += " • Parts hidden";
+                    text = format!("Parts hidden • {text}");
                 }
                 (text, TEXT_SECONDARY)
             }

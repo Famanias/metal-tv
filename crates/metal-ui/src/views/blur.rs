@@ -223,6 +223,7 @@ pub fn blur_card(
         if let Some(mut name) = state.blur.naming.take() {
             let field = egui::TextEdit::singleline(&mut name)
                 .desired_width(150.0)
+                .margin(egui::Margin::symmetric(8, 7))
                 .char_limit(40)
                 .hint_text(RichText::new("Preset name").color(TEXT_MUTED));
             let field = ui.add(field);

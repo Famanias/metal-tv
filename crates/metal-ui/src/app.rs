@@ -345,7 +345,7 @@ impl MetalApp {
     }
 
     /// A file of the open clip that may leave this PC: its own, or an export if parts are hidden.
-    fn shareable_file(&self, clip: &ClipMetadata) -> Option<PathBuf> {
+    pub fn shareable_file(&self, clip: &ClipMetadata) -> Option<PathBuf> {
         let vs = self.viewer.as_ref()?;
         if vs.edit.blur.is_empty() && original_is_shareable(&clip.file_path) {
             return Some(clip.file_path.clone());
@@ -390,7 +390,7 @@ impl MetalApp {
         });
     }
 
-    fn export_current_clip(&mut self, copy_to_clipboard: bool) {
+    pub fn export_current_clip(&mut self, copy_to_clipboard: bool) {
         let Some(v) = self.viewer.clone() else { return };
         let Some(clip) = self.clips.iter().find(|c| c.id == v.clip_id).cloned() else {
             return;
