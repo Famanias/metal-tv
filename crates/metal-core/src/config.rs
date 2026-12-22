@@ -87,9 +87,10 @@ impl Default for AppConfig {
             custom_game_exes: HashMap::new(),
             launch_on_startup: false,
             capture_source: CaptureSource::Auto,
-            bookmark_hotkey: "Ctrl+F9".to_string(),
-            screenshot_hotkey: "Ctrl+F8".to_string(),
-            gif_hotkey: "Ctrl+F10".to_string(),
+            bookmark_hotkey: "F10".to_string(),
+            screenshot_hotkey: "F7".to_string(),
+            // Off: the F keys left over are ones browsers, Steam or games rely on.
+            gif_hotkey: String::new(),
             noise_gate: false,
             noise_gate_db: -50,
             push_to_talk: false,

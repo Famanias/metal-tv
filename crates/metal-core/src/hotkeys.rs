@@ -110,7 +110,7 @@ pub fn key_problem(config: &AppConfig) -> Option<String> {
         }
         let Some(parsed) = parse_hotkey(key) else {
             return Some(format!(
-                "\"{key}\" isn't a key that works for {}. Try F8 or Ctrl+F8.",
+                "\"{key}\" isn't a key that works for {}. Try F8.",
                 action.label()
             ));
         };
