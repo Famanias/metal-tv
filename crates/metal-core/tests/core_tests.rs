@@ -7,7 +7,7 @@ use metal_core::config::AppConfig;
 use metal_core::games::GameDetector;
 use metal_core::ipc::{decode_ndjson, encode_ndjson, IpcRequest, IpcResponse};
 use metal_core::library::{CapOutcome, FsLibraryStore};
-use metal_core::models::{CaptureStatus, ClipMetadata, EncoderKind, ResolutionPreset};
+use metal_core::models::{ClipMetadata, EncoderKind, ResolutionPreset};
 use metal_core::sanitize::{build_clip_filename, resolve_unique_path, sanitize_filename_segment};
 use metal_core::traits::LibraryStore;
 use std::collections::HashMap;
@@ -96,7 +96,7 @@ fn ipc_ndjson_roundtrip() {
     assert_eq!(back, req);
 
     let resp = IpcResponse::Status {
-        status: CaptureStatus::default(),
+        status: Box::default(),
     };
     let rline = encode_ndjson(&resp).unwrap();
     let rback: IpcResponse = decode_ndjson(&rline).unwrap();

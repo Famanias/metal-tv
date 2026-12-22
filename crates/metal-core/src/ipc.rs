@@ -34,7 +34,7 @@ pub enum IpcRequest {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum IpcResponse {
     Pong { version: String },
-    Status { status: CaptureStatus },
+    Status { status: Box<CaptureStatus> },
     Targets { targets: CaptureTargets },
     ClipSaved { clip: Box<ClipMetadata> },
     RecordingStarted { path: String },

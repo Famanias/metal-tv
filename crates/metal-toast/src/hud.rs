@@ -150,7 +150,7 @@ fn watch(pipe: &str, mut changed: impl FnMut(HudContent)) {
         match send_request(pipe, &IpcRequest::GetStatus) {
             Ok(IpcResponse::Status { status }) => {
                 last_seen = Instant::now();
-                let content = HudContent::from(&status);
+                let content = HudContent::from(&*status);
                 if shown.as_ref() != Some(&content) {
                     changed(content.clone());
                     shown = Some(content);

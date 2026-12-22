@@ -297,7 +297,7 @@ fn main() {
                 version: env!("CARGO_PKG_VERSION").to_string(),
             },
             IpcRequest::GetStatus => IpcResponse::Status {
-                status: st.current_status(),
+                status: Box::new(st.current_status()),
             },
             IpcRequest::ListTargets => IpcResponse::Targets {
                 targets: enumerate_targets(&st.detector),
@@ -347,7 +347,9 @@ fn main() {
                     || st.config.resolution != config.resolution
                     || st.config.video_bitrate_kbps != config.video_bitrate_kbps
                     || st.config.buffer_seconds != config.buffer_seconds
-                    || st.config.mic_enabled != config.mic_enabled;
+                    || st.config.mic_enabled != config.mic_enabled
+                    || st.config.voice_track != config.voice_track
+                    || st.config.game_audio != config.game_audio;
                 let keys = hotkeys(&config);
                 let needs_restart_hotkeys = hotkeys(&st.config) != keys;
 

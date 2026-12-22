@@ -1,6 +1,7 @@
+use crate::win_shell::spawn_sibling_daemon;
 use metal_core::brand::IPC_PIPE_NAME;
 use metal_core::ipc::{send_request, IpcRequest, IpcResponse};
-use metal_core::models::{CaptureStatus, CaptureTargets};
+use metal_core::models::{CaptureState, CaptureStatus, CaptureTargets};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -31,6 +32,39 @@ pub fn daemon_is_reachable() -> bool {
     matches!(client.send(&IpcRequest::Ping), Ok(IpcResponse::Pong { .. }))
 }
 
+/// Swaps a recorder left running by another version of the app for the one that came with this
+/// app, using `start`. Returns false if it should be tried again later.
+pub fn replace_other_version(
+    client: &DaemonIpcClient,
+    start: impl Fn() -> Result<(), String>,
+) -> bool {
+    let is_ours = |resp: &Result<IpcResponse, String>| match resp {
+        Ok(IpcResponse::Pong { version }) => Some(version == env!("CARGO_PKG_VERSION")),
+        _ => None,
+    };
+    match is_ours(&client.send(&IpcRequest::Ping)) {
+        Some(true) => return true,
+        Some(false) => {}
+        None => return false,
+    }
+    // Never cut a recording short.
+    match client.send(&IpcRequest::GetStatus) {
+        Ok(IpcResponse::Status { status }) if status.state != CaptureState::Recording => {}
+        _ => return false,
+    }
+    tracing::info!("Replacing a recorder from another version");
+    let _ = client.send(&IpcRequest::Shutdown);
+    // The old one takes a moment to leave. Until it has, a new one just exits.
+    for _ in 0..10 {
+        std::thread::sleep(Duration::from_secs(1));
+        if is_ours(&client.send(&IpcRequest::Ping)) == Some(true) {
+            return true;
+        }
+        let _ = start();
+    }
+    false
+}
+
 struct SharedDaemonState {
     online: bool,
     status: CaptureStatus,
@@ -46,7 +80,7 @@ pub struct BackgroundDaemonClient {
 
 impl Default for BackgroundDaemonClient {
     fn default() -> Self {
-        Self::spawn(IPC_PIPE_NAME.to_string())
+        Self::spawn(IPC_PIPE_NAME.to_string(), spawn_sibling_daemon)
     }
 }
 
@@ -65,7 +99,7 @@ impl BackgroundDaemonClient {
         }
     }
 
-    pub fn spawn(pipe_name: String) -> Self {
+    pub fn spawn(pipe_name: String, start: fn() -> Result<(), String>) -> Self {
         let state = Arc::new(Mutex::new(SharedDaemonState {
             online: false,
             status: CaptureStatus::default(),
@@ -78,8 +112,13 @@ impl BackgroundDaemonClient {
         std::thread::spawn(move || {
             let client = DaemonIpcClient::new(pipe_name);
             let mut need_initial_targets = true;
+            let mut version_checked = false;
 
             loop {
+                if !version_checked {
+                    version_checked = replace_other_version(&client, start);
+                }
+
                 // Drain any queued commands (including UpdateConfig and ListTargets)
                 while let Ok(req) = rx.try_recv() {
                     if let Ok(resp) = client.send(&req) {
@@ -92,7 +131,7 @@ impl BackgroundDaemonClient {
                     Ok(IpcResponse::Status { status }) => {
                         if let Ok(mut guard) = state_bg.lock() {
                             guard.online = true;
-                            guard.status = status;
+                            guard.status = *status;
                         }
                         if need_initial_targets {
                             if let Ok(resp) = client.send(&IpcRequest::ListTargets) {
@@ -133,7 +172,7 @@ impl BackgroundDaemonClient {
             IpcResponse::Status { status } => {
                 if let Ok(mut guard) = state_bg.lock() {
                     guard.online = true;
-                    guard.status = status;
+                    guard.status = *status;
                 }
             }
             IpcResponse::Targets { targets } => {

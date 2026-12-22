@@ -8,14 +8,14 @@ use crate::views::ingame_settings::{show_hotkeys_card, show_hud_card, show_mic_c
 use crate::views::share_settings::show_share_card;
 use crate::widgets::{
     combo, fit_text, form_row, hint, paint_text_left, panel_frame, primary_button,
-    secondary_button, section_label, segmented, toggle_row, CONTROL_H,
+    secondary_button, section_label, segmented, toggle, toggle_row, CONTROL_H,
 };
 use egui::{vec2, Align, FontId, Layout, Margin, Pos2, Rect, RichText, Sense, Stroke, Ui};
 use metal_core::brand::APP_NAME;
-use metal_core::config::AppConfig;
+use metal_core::config::{voice_app_name, AppConfig, GameAudio};
 use metal_core::models::{
     CaptureSource, CaptureStatus, CaptureTargets, EncoderKind, ResolutionPreset,
-    WindowTarget,
+    VoiceStatus, WindowTarget,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -209,9 +209,14 @@ pub fn show_settings(
                     show_capture_source_card(ui, config, state, &mut action);
                     ui.add_space(8.0);
                     show_replay_video_card(ui, config);
+                    ui.add_space(8.0);
+                    card(ui, "STARTUP", |ui| {
+                        toggle_row(ui, "Start With Windows", &mut config.launch_on_startup);
+                        hint(ui, "Opens in the tray, ready to save replays.");
+                    });
                 }
                 SettingsSection::AudioTracks => {
-                    show_audio_tracks_card(ui, config);
+                    show_audio_tracks_card(ui, config, status, daemon_online);
                     ui.add_space(8.0);
                     show_mic_card(ui, config, status, daemon_online);
                     ui.add_space(8.0);
@@ -439,19 +444,67 @@ fn show_replay_video_card(ui: &mut Ui, config: &mut AppConfig) {
     });
 }
 
-fn show_audio_tracks_card(ui: &mut Ui, config: &mut AppConfig) {
-    card(ui, "AUDIO TRACKS", |ui| {
-        // The daemon always records the Windows default devices, so there's nothing to pick here.
-        for (label, device) in [
-            ("Track 1: Game Audio", "Windows default output"),
-            ("Track 2: Microphone", "Windows default input"),
-        ] {
-            form_row(ui, label, |ui| {
-                ui.label(RichText::new(device).color(TEXT_SECONDARY));
+/// What the voice chat track is doing right now.
+pub fn voice_state_label(config: &AppConfig, status: &CaptureStatus, daemon_online: bool) -> String {
+    let first = config.voice_apps.first().map_or("a voice app", |exe| voice_app_name(exe));
+    match &status.voice {
+        _ if !daemon_online => "Recorder is offline".to_string(),
+        VoiceStatus::Unsupported => "Needs Windows 11".to_string(),
+        _ if !config.voice_track => match config.game_audio {
+            GameAudio::Everything => "Stays in the game track".to_string(),
+            GameAudio::OnlyGame => "Not recorded".to_string(),
+        },
+        VoiceStatus::Running(app) => format!("{app} is running"),
+        VoiceStatus::NotRunning => format!("Starts when {first} opens"),
+    }
+}
+
+fn show_audio_tracks_card(
+    ui: &mut Ui,
+    config: &mut AppConfig,
+    status: &CaptureStatus,
+    daemon_online: bool,
+) {
+    let supported = status.voice != VoiceStatus::Unsupported;
+    let track_row = |ui: &mut Ui, label: &str, state: &str, on: &mut bool, enabled: bool| {
+        form_row(ui, label, |ui| {
+            ui.label(RichText::new(state).color(TEXT_SECONDARY));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.add_enabled_ui(enabled, |ui| toggle(ui, on, label));
             });
+        });
+    };
+    card(ui, "AUDIO TRACKS", |ui| {
+        form_row(ui, "Game Audio", |ui| {
+            let everything = if config.voice_track && supported {
+                "Everything Except Voice"
+            } else {
+                "Everything"
+            };
+            let choices = [
+                (GameAudio::Everything, everything),
+                (GameAudio::OnlyGame, "Only the Game"),
+            ];
+            // Without support for single programs, everything is what gets recorded.
+            let current = if supported { config.game_audio } else { GameAudio::Everything };
+            let picked = ui
+                .add_enabled_ui(supported, |ui| segmented(ui, &choices, Some(current)))
+                .inner;
+            if let Some(choice) = picked {
+                config.game_audio = choice;
+            }
+        });
+        let voice = voice_state_label(config, status, daemon_online);
+        let mut voice_on = config.voice_track && supported;
+        track_row(ui, "Voice Chat", &voice, &mut voice_on, supported);
+        if supported {
+            config.voice_track = voice_on;
         }
-        toggle_row(ui, "Record Microphone", &mut config.mic_enabled);
+        track_row(ui, "Microphone", "Windows default input", &mut config.mic_enabled, true);
         hint(ui, "Each track keeps its own volume and mute when you edit a clip.");
+        if supported && config.game_audio == GameAudio::OnlyGame {
+            hint(ui, "Leaves out music and browsers. When you record a display, everything is kept.");
+        }
     });
     ui.add_space(8.0);
     card(ui, "NOTIFICATIONS", |ui| {

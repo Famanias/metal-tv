@@ -247,6 +247,18 @@ pub enum MicState {
     Live,
 }
 
+/// Whether voice chat can be recorded separately right now.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", content = "app", rename_all = "snake_case")]
+pub enum VoiceStatus {
+    #[default]
+    NotRunning,
+    /// The voice app that's open.
+    Running(String),
+    /// This Windows version can't record one program by itself.
+    Unsupported,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CaptureStatus {
     pub state: CaptureState,
@@ -287,6 +299,8 @@ pub struct CaptureStatus {
     /// Microphone level before the noise gate, while something is being captured.
     #[serde(default)]
     pub mic_db: Option<i32>,
+    #[serde(default)]
+    pub voice: VoiceStatus,
 }
 
 impl Default for CaptureStatus {
@@ -313,6 +327,7 @@ impl Default for CaptureStatus {
             bookmarks: 0,
             mic: MicState::Off,
             mic_db: None,
+            voice: VoiceStatus::default(),
         }
     }
 }

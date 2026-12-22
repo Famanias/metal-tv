@@ -4,6 +4,7 @@ use crate::jobs::{Desktop, ExportJob, JobQueue, JobState, Then};
 use crate::player::ClipPlayer;
 use crate::share::check_setup;
 use crate::share::secrets::{Secret, SecretStore};
+use crate::startup::{is_hidden, set_launch_on_startup};
 use crate::theme::{
     format_bytes, format_duration, BG_CANVAS, BG_TITLEBAR,
 };
@@ -869,7 +870,14 @@ impl MetalApp {
                                 key_problem(&self.config).map(|p| format!("Not saved: {p}"));
                         }
                         SettingsAction::SaveAndSync => {
-                            let save_res = self.config.save_atomic(&self.config_path);
+                            let mut save_res = self
+                                .config
+                                .save_atomic(&self.config_path)
+                                .map_err(|e| e.to_string());
+                            // Tests and QA runs have a config of their own and leave Windows alone.
+                            if save_res.is_ok() && self.config_path == default_config_path() {
+                                save_res = set_launch_on_startup(self.config.launch_on_startup);
+                            }
                             self.ipc.send_async(IpcRequest::UpdateConfig {
                                 config: Box::new(self.config.clone()),
                             });
@@ -1010,8 +1018,12 @@ impl MetalApp {
 }
 
 impl eframe::App for MetalApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.render_ui(ctx);
+        // `keep_running_while_hidden` takes over in the tray.
+        if is_hidden(frame) {
+            return;
+        }
         // Without input egui stops repainting, and new clips or status changes wouldn't show.
         let wait = match (self.reload_rx.is_some(), self.jobs.busy()) {
             (true, _) => 50,

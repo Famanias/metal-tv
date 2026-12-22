@@ -36,6 +36,23 @@ impl ToastCorner {
     }
 }
 
+/// What the game track holds. The voice app is left out of it whenever it has its own track.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GameAudio {
+    Everything,
+    /// Just the captured window's program. A display has none, so it records everything.
+    OnlyGame,
+}
+
+/// Readable name of a voice chat program: `Discord.exe` → `Discord`.
+pub fn voice_app_name(exe: &str) -> &str {
+    match exe.rsplit_once('.').map_or(exe, |(stem, _)| stem) {
+        stem if stem.to_ascii_lowercase().starts_with("ts3client") => "TeamSpeak",
+        stem => stem,
+    }
+}
+
 // A setting missing from the file takes its default, so adding one never resets the others.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -68,6 +85,10 @@ pub struct AppConfig {
     pub hud_enabled: bool,
     pub hud_corner: ToastCorner,
     pub share: ShareConfig,
+    pub voice_track: bool,
+    /// Programs treated as voice chat. The first one running gets the voice track.
+    pub voice_apps: Vec<String>,
+    pub game_audio: GameAudio,
 }
 
 impl Default for AppConfig {
@@ -100,6 +121,18 @@ impl Default for AppConfig {
             hud_enabled: false,
             hud_corner: ToastCorner::TopLeft,
             share: ShareConfig::default(),
+            voice_track: true,
+            voice_apps: [
+                "Discord.exe",
+                "DiscordPTB.exe",
+                "DiscordCanary.exe",
+                "TeamSpeak.exe",
+                "ts3client_win64.exe",
+                "ts3client_win32.exe",
+            ]
+            .map(String::from)
+            .to_vec(),
+            game_audio: GameAudio::Everything,
         }
     }
 }

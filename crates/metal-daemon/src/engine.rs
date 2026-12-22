@@ -3,17 +3,22 @@ use crate::mic::{GatedMic, MicControl};
 use crate::recorder::{
     finalize_recording, recording_work_path, CaptureSession, ReplayHandle,
 };
+use crate::process_loopback;
 use crate::screenshot::{Screenshot, SCREENSHOTS_DIR};
-use crate::targets::{is_window_minimized, resolve_capture_source, Resolution, ResolvedSource};
-use crate::wasapi::WasapiAudioCapture;
+use crate::targets::{
+    is_window_minimized, resolve_capture_source, window_process, Resolution, ResolvedSource,
+};
+use crate::voice_app::{find_voice_app, root_process, running_processes};
+use crate::wasapi::{AudioSource, WasapiAudioCapture};
 use crate::wgc::{CaptureTarget, SourceSize, WgcCapture};
 use chrono::Utc;
-use metal_core::config::AppConfig;
+use metal_core::config::{voice_app_name, AppConfig, GameAudio};
 use metal_core::games::GameDetector;
 use metal_core::ipc::IpcResponse;
 use metal_core::library::FsLibraryStore;
 use metal_core::models::{
     CaptureSource, CaptureState, CaptureStatus, ClipMetadata, MicState, SessionEvent, TrackKind,
+    VoiceStatus,
 };
 use metal_core::traits::AudioBackend;
 use metal_core::sanitize::{build_clip_filename, resolve_unique_path, sanitize_filename_segment};
@@ -26,6 +31,7 @@ use metal_ffmpeg::thumbnail::generate_thumbnail;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -67,6 +73,8 @@ pub struct Engine {
     recording: Option<Recording>,
     retry_at: Option<Instant>,
     saving: bool,
+    /// Root process of the voice app, 0 while none is running. Open audio streams follow it.
+    voice_pid: Arc<AtomicU32>,
     // Replaced in tests, which have no games to capture.
     resolve: Resolve,
     open: OpenSession,
@@ -216,7 +224,7 @@ impl Engine {
         resolve: Resolve,
         open: OpenSession,
     ) -> Self {
-        Self {
+        let mut engine = Self {
             detector: GameDetector::from_embedded(&config.custom_game_exes),
             mic: MicControl::new(&config),
             config,
@@ -226,9 +234,58 @@ impl Engine {
             recording: None,
             retry_at: None,
             saving: false,
+            voice_pid: Arc::default(),
             resolve,
             open,
+        };
+        engine.watch_voice_app();
+        engine
+    }
+
+    /// Notices the voice app opening, quitting or restarting.
+    fn watch_voice_app(&mut self) {
+        let (pid, voice) = if !process_loopback::is_supported() {
+            (0, VoiceStatus::Unsupported)
+        } else {
+            match find_voice_app(&running_processes(), &self.config.voice_apps) {
+                Some((pid, exe)) => (pid, VoiceStatus::Running(voice_app_name(exe).to_string())),
+                None => (0, VoiceStatus::NotRunning),
+            }
+        };
+        if self.voice_pid.swap(pid, Ordering::Relaxed) != pid {
+            tracing::info!("Voice chat: {voice:?} (process {pid})");
         }
+        self.status.voice = voice;
+    }
+
+    /// The tracks a new session records. They stay the same for as long as it lasts.
+    pub fn audio_sources(&self, target: CaptureTarget) -> Vec<(TrackKind, AudioSource)> {
+        let supported = self.status.voice != VoiceStatus::Unsupported;
+        let split_voice = self.config.voice_track && supported;
+        let game_pid = match target {
+            CaptureTarget::Window(hwnd)
+                if supported && self.config.game_audio == GameAudio::OnlyGame =>
+            {
+                window_process(hwnd).map(|pid| root_process(&running_processes(), pid))
+            }
+            _ => None,
+        };
+        let voice_pid = self.voice_pid.load(Ordering::Relaxed);
+        let game = match game_pid {
+            // Capturing the voice app itself: its sound already has a track.
+            Some(pid) if !(split_voice && pid == voice_pid) => AudioSource::App(pid),
+            _ if split_voice => AudioSource::ExceptVoice(Arc::clone(&self.voice_pid)),
+            _ => AudioSource::Speakers,
+        };
+        let mut sources = vec![(TrackKind::Game, game)];
+        if split_voice {
+            let voice = AudioSource::Voice(Arc::clone(&self.voice_pid));
+            sources.push((TrackKind::Voice, voice));
+        }
+        if self.config.mic_enabled {
+            sources.push((TrackKind::Mic, AudioSource::Microphone));
+        }
+        sources
     }
 
     pub fn is_saving(&self) -> bool {
@@ -344,6 +401,8 @@ impl Engine {
         }
         self.status.buffer_fragments = 0;
         self.retry_at = None;
+        // The list of voice apps may have changed.
+        self.watch_voice_app();
         self.start_replay();
     }
 
@@ -450,6 +509,7 @@ impl Engine {
 
     /// Runs once a second. Returns a recording to save if its source has gone.
     pub fn tick(&mut self) -> Option<SaveJob> {
+        self.watch_voice_app();
         self.maintain_replay();
         let ended = self.recording.as_ref().is_some_and(|r| {
             r.session.source_closed() || r.session.encoder_failure().is_some()
@@ -543,19 +603,18 @@ fn open_real_session(
     let video = WgcCapture::for_target(source.target, engine.config.fps)
         .map_err(|e| format!("Couldn't capture {}: {}", source.label, e.message()))?;
     let size = video.source_size();
-    let mut audio: Vec<(TrackKind, Box<dyn AudioBackend>)> = vec![(
-        TrackKind::Game,
-        Box::new(WasapiAudioCapture::new_loopback(48_000)),
-    )];
-    if engine.config.mic_enabled {
-        audio.push((
-            TrackKind::Mic,
-            Box::new(GatedMic::new(
-                WasapiAudioCapture::new_microphone(48_000),
-                Arc::clone(&engine.mic),
-            )),
-        ));
-    }
+    let audio = engine
+        .audio_sources(source.target)
+        .into_iter()
+        .map(|(kind, source)| {
+            let capture = WasapiAudioCapture::new(source, 48_000);
+            let capture: Box<dyn AudioBackend> = match kind {
+                TrackKind::Mic => Box::new(GatedMic::new(capture, Arc::clone(&engine.mic))),
+                _ => Box::new(capture),
+            };
+            (kind, capture)
+        })
+        .collect();
     let session = CaptureSession::start(
         paths,
         Box::new(video),

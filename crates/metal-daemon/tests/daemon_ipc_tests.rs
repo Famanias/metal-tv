@@ -1,5 +1,4 @@
 use metal_core::ipc::{decode_ndjson, encode_ndjson, IpcRequest, IpcResponse};
-use metal_core::models::CaptureStatus;
 use metal_daemon::ipc_server::run_ipc_server;
 use std::fs::OpenOptions;
 use std::io::{BufRead, BufReader, Write};
@@ -48,7 +47,7 @@ fn ipc_server_roundtrips_ping_status_and_shutdown() {
                 version: "0.1.0".into(),
             },
             IpcRequest::GetStatus => IpcResponse::Status {
-                status: CaptureStatus::default(),
+                status: Box::default(),
             },
             IpcRequest::Shutdown => IpcResponse::Ok,
             _ => IpcResponse::Error {
