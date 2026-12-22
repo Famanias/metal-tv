@@ -130,6 +130,7 @@ fn library_store_scan_rename_delete_and_cap() {
         has_mic_track: true,
         is_full_recording: false,
         audio_mix: AudioMix::default(),
+        made_by_us: true,
     };
     let meta2 = ClipMetadata {
         id: "id-2".into(),
@@ -146,6 +147,7 @@ fn library_store_scan_rename_delete_and_cap() {
         has_mic_track: true,
         is_full_recording: false,
         audio_mix: AudioMix::default(),
+        made_by_us: true,
     };
     store.save_sidecar(&meta1).unwrap();
     store.save_sidecar(&meta2).unwrap();
@@ -185,4 +187,68 @@ fn exports_are_listed_under_their_game() {
     games.sort_unstable();
     assert_eq!(games, ["Counter-Strike 2", "exports"]);
     assert!(clips.iter().all(|c| FsLibraryStore::is_export(&c.file_path)));
+}
+
+#[test]
+fn storage_cap_never_deletes_videos_metal_tv_did_not_make() {
+    use metal_core::library::FsLibraryStore;
+    use metal_core::traits::LibraryStore;
+    use std::time::{Duration, SystemTime};
+    let dir = tempfile::tempdir().unwrap();
+    let add = |name: &str, age_secs: u64| {
+        let path = dir.path().join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, vec![0u8; 1000]).unwrap();
+        let file = std::fs::File::options().write(true).open(&path).unwrap();
+        file.set_modified(SystemTime::now() - Duration::from_secs(age_secs))
+            .unwrap();
+        path
+    };
+    let wedding = add("Family/wedding.mp4", 9000);
+    let holiday = add("holiday.mp4", 8000);
+    let (old, mid, new) = (add("Game/a.mp4", 300), add("Game/b.mp4", 200), add("Game/c.mp4", 100));
+
+    let store = FsLibraryStore::new(dir.path().to_path_buf());
+    for mut clip in store.list_clips().unwrap() {
+        // Listing a video can give it a sidecar, so having one must not mark it as ours.
+        clip.made_by_us = clip.file_path != wedding && clip.file_path != holiday;
+        if clip.file_path != holiday {
+            store.save_sidecar(&clip).unwrap();
+        }
+    }
+
+    assert_eq!(store.enforce_storage_cap(2500).unwrap(), 1, "3000 bytes of ours");
+    assert!(!old.exists() && mid.exists() && new.exists());
+    // Even an impossible limit keeps the newest clip and everything that isn't ours.
+    store.enforce_storage_cap(0).unwrap();
+    assert!(!mid.exists() && new.exists() && wedding.exists() && holiday.exists());
+}
+
+#[test]
+fn missing_or_broken_settings_never_wipe_the_file_silently() {
+    use metal_core::config::AppConfig;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let config = AppConfig {
+        clip_hotkey: "F6".into(),
+        ..AppConfig::default()
+    };
+    config.save_atomic(&path).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+
+    // Written by an older version: one setting isn't there yet.
+    let older: String = text
+        .lines()
+        .filter(|l| !l.starts_with("mic_enabled"))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    std::fs::write(&path, older).unwrap();
+    assert_eq!(AppConfig::load_or_recover(&path), (config, None));
+
+    // Broken by hand: defaults, with the original kept.
+    let broken = text.replace("F6", "F6\" oops");
+    std::fs::write(&path, &broken).unwrap();
+    let (loaded, backup) = AppConfig::load_or_recover(&path);
+    assert_eq!(loaded, AppConfig::default());
+    assert_eq!(std::fs::read_to_string(backup.unwrap()).unwrap(), broken);
 }

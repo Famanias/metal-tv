@@ -95,6 +95,10 @@ pub struct ClipMetadata {
     pub has_mic_track: bool,
     pub is_full_recording: bool,
     pub audio_mix: AudioMix,
+    /// Made by Metal TV. The storage limit only ever deletes these: a clips folder can hold
+    /// other videos, and those get a sidecar too once they've been listed.
+    #[serde(default)]
+    pub made_by_us: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -218,7 +222,7 @@ impl Default for CaptureStatus {
 pub enum ExportTarget {
     Original,
     Discord10Mb,
-    Discord25Mb,
+    Discord20Mb,
     Discord50Mb,
     CustomMb(u32),
 }
@@ -228,7 +232,7 @@ impl ExportTarget {
         match self {
             Self::Original => None,
             Self::Discord10Mb => Some(10.0),
-            Self::Discord25Mb => Some(25.0),
+            Self::Discord20Mb => Some(20.0),
             Self::Discord50Mb => Some(50.0),
             Self::CustomMb(mb) => Some(f64::from(mb.max(1))),
         }
@@ -238,7 +242,7 @@ impl ExportTarget {
         match self {
             Self::Original => "Original Quality".to_string(),
             Self::Discord10Mb => "Discord (10 MB)".to_string(),
-            Self::Discord25Mb => "Discord (25 MB)".to_string(),
+            Self::Discord20Mb => "Discord (20 MB)".to_string(),
             Self::Discord50Mb => "Discord (50 MB)".to_string(),
             Self::CustomMb(mb) => format!("Custom ({mb} MB)"),
         }

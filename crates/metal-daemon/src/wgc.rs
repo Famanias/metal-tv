@@ -56,7 +56,7 @@ struct WgcPipeline {
 pub struct SourceSize(Arc<AtomicU64>);
 
 impl SourceSize {
-    fn set(&self, w: u32, h: u32) {
+    pub fn set(&self, w: u32, h: u32) {
         self.0
             .store((u64::from(w) << 32) | u64::from(h), Ordering::Relaxed);
     }

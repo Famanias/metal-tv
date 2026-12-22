@@ -52,7 +52,7 @@ impl ViewerState {
             playing: true,
             looping: true,
             audio_mix: clip.audio_mix,
-            target: ExportTarget::Discord25Mb,
+            target: ExportTarget::Discord20Mb,
             status_message: None,
             drag: None,
         }
@@ -82,7 +82,7 @@ fn format_timestamp_precise(secs: f64) -> String {
 /// Export sizes offered in the viewer and in Prep & Share.
 pub const TARGET_OPTIONS: [(ExportTarget, &str); 5] = [
     (ExportTarget::Discord10Mb, "10 MB"),
-    (ExportTarget::Discord25Mb, "25 MB"),
+    (ExportTarget::Discord20Mb, "20 MB"),
     (ExportTarget::Discord50Mb, "50 MB"),
     (ExportTarget::CustomMb(100), "100 MB"),
     (ExportTarget::Original, "Original"),

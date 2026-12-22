@@ -36,7 +36,7 @@ impl SharePlatform {
 
     pub fn sublabel(self) -> &'static str {
         match self {
-            Self::Discord => "25 MB",
+            Self::Discord => "20 MB",
             Self::TikTok => "100 MB",
             Self::X => "50 MB",
             Self::Facebook => "100 MB",
@@ -55,10 +55,10 @@ impl SharePlatform {
     }
 
     /// Platform default target-size presets per spec §2.10:
-    /// Discord -> 25 MB, TikTok/Facebook -> 100 MB, X -> 50 MB, YouTube -> Original.
+    /// Discord -> 20 MB (its default upload limit), TikTok/Facebook -> 100 MB, X -> 50 MB, YouTube -> Original.
     pub fn default_target(self) -> ExportTarget {
         match self {
-            Self::Discord => ExportTarget::Discord25Mb,
+            Self::Discord => ExportTarget::Discord20Mb,
             Self::TikTok | Self::Facebook => ExportTarget::CustomMb(100),
             Self::X => ExportTarget::Discord50Mb,
             Self::YouTube => ExportTarget::Original,

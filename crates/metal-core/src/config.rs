@@ -24,7 +24,20 @@ pub enum ToastCorner {
     BottomRight,
 }
 
+impl ToastCorner {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::TopLeft => "top_left",
+            Self::TopRight => "top_right",
+            Self::BottomLeft => "bottom_left",
+            Self::BottomRight => "bottom_right",
+        }
+    }
+}
+
+// A setting missing from the file takes its default, so adding one never resets the others.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct AppConfig {
     pub clips_dir: PathBuf,
     pub resolution: ResolutionPreset,
@@ -34,7 +47,6 @@ pub struct AppConfig {
     pub encoder_override: Option<EncoderKind>,
     pub clip_hotkey: String,
     pub record_hotkey: String,
-    pub mic_device: Option<String>,
     pub mic_enabled: bool,
     pub auto_capture_games: bool,
     pub toast_enabled: bool,
@@ -42,7 +54,6 @@ pub struct AppConfig {
     pub storage_cap_gb: Option<u32>,
     pub custom_game_exes: HashMap<String, String>,
     pub launch_on_startup: bool,
-    #[serde(default)]
     pub capture_source: CaptureSource,
 }
 
@@ -57,7 +68,6 @@ impl Default for AppConfig {
             encoder_override: None,
             clip_hotkey: "F8".to_string(),
             record_hotkey: "F9".to_string(),
-            mic_device: None,
             mic_enabled: true,
             auto_capture_games: true,
             toast_enabled: true,
@@ -98,6 +108,19 @@ impl AppConfig {
         let raw = std::fs::read_to_string(path)?;
         let cfg: Self = toml::from_str(&raw)?;
         Ok(cfg)
+    }
+
+    /// Loads the config, falling back to defaults if it can't be read. An unreadable file is
+    /// copied aside first, because the next save replaces it. Returns the copy's path.
+    pub fn load_or_recover(path: &Path) -> (Self, Option<PathBuf>) {
+        match Self::load_or_default(path) {
+            Ok(config) => (config, None),
+            Err(_) => {
+                let backup = path.with_extension("unreadable.toml");
+                let saved = std::fs::copy(path, &backup).is_ok();
+                (Self::default(), saved.then_some(backup))
+            }
+        }
     }
 
     pub fn save_atomic(&self, path: &Path) -> Result<(), ConfigError> {

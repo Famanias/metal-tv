@@ -139,7 +139,13 @@ fn search_box(ui: &mut Ui, query: &mut String) {
 }
 
 /// Folder, space used and (when a cap is set) how full it is. Opens storage management.
-fn storage_meter(ui: &mut Ui, folder: &str, used_bytes: u64, cap_gb: Option<u32>) -> egui::Response {
+fn storage_meter(
+    ui: &mut Ui,
+    folder: &str,
+    used_bytes: u64,
+    capped_bytes: u64,
+    cap_gb: Option<u32>,
+) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(196.0, 34.0), Sense::click());
     resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "Manage storage"));
     let lit = resp.hovered() || resp.has_focus();
@@ -163,19 +169,19 @@ fn storage_meter(ui: &mut Ui, folder: &str, used_bytes: u64, cap_gb: Option<u32>
 
     if let Some(cap) = cap_gb {
         let cap_bytes = u64::from(cap.max(1)) * 1024 * 1024 * 1024;
-        let frac = (used_bytes as f64 / cap_bytes as f64).clamp(0.0, 1.0) as f32;
+        let frac = (capped_bytes as f64 / cap_bytes as f64).clamp(0.0, 1.0) as f32;
         let track = Rect::from_min_size(
             egui::pos2(inner.left(), rect.bottom() - 9.0),
             vec2(inner.width(), 3.0),
         );
         ui.painter().rect_filled(track, 1.5, BG_CANVAS);
-        if used_bytes > 0 {
+        if capped_bytes > 0 {
             let fill = Rect::from_min_size(track.min, vec2((track.width() * frac).max(3.0), 3.0));
             ui.painter().rect_filled(fill, 1.5, ACCENT_AMBER);
         }
     }
     let tip = match cap_gb {
-        Some(cap) => format!("{} of {cap} GB used. Manage storage", format_bytes(used_bytes)),
+        Some(cap) => format!("{} of {cap} GB used. Manage storage", format_bytes(capped_bytes)),
         None => "Manage storage".to_owned(),
     };
     resp.on_hover_text(tip)
@@ -187,6 +193,7 @@ pub fn show_library_toolbar(
     filter: &mut LibraryFilterState,
     clips_dir_label: &str,
     used_bytes: u64,
+    capped_bytes: u64,
     cap_gb: Option<u32>,
 ) -> LibraryAction {
     let mut action = LibraryAction::None;
@@ -223,7 +230,7 @@ pub fn show_library_toolbar(
         });
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if storage_meter(ui, clips_dir_label, used_bytes, cap_gb).clicked() {
+            if storage_meter(ui, clips_dir_label, used_bytes, capped_bytes, cap_gb).clicked() {
                 action = LibraryAction::OpenStorageModal;
             }
             ui.add_space(4.0);

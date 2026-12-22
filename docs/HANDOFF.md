@@ -83,6 +83,11 @@
    - Auto-Detect records only games listed in `assets/games.json` (or `custom_game_exes`). With none open it waits; it never records the display. Turning off Auto-Capture stops it entirely.
    - A resized window is scaled to fit; after 3 s at a new size the replay restarts at that size.
    - Minimised windows hold their last frame.
+   - The recorder's decisions live in `metal-daemon/src/engine.rs`, tested with a pretend window in `tests/engine_tests.rs`. `main.rs` only wires up hotkeys, IPC and threads.
+   - `AudioPacer` drops or repeats single frames to follow the sound device's clock, so sound doesn't drift over long runs.
+   - The storage limit only counts and deletes clips with `made_by_us` set. Clips recorded before 2026-12-22's hardening branch don't have it, so they're never deleted automatically.
+   - Settings missing from `config.toml` take their defaults. An unreadable file is copied to `config.unreadable.toml` before defaults are used.
+   - The library reloads on a background thread (`MetalApp::reload_library`). `refresh_library` is the blocking version, used at startup and in tests.
 3. **Live interactive verification of the latest 2 fixes (`22c8ab5` & `7c9a44a`):**
    - Both passed `clippy`, `cargo test`, and code audit, and the release binaries were rebuilt at `05:20 AM`, but the owner has not yet confirmed hands-on after launch:
      - Full 60s playback + smooth click/drag scrubbing + real audio volume/mute on the 3 Valorant clips in the Clip Viewer.

@@ -47,6 +47,7 @@ pub fn seed_qa_clips(dir: &Path) -> Result<Vec<ClipMetadata>, String> {
             has_mic_track: true,
             is_full_recording: is_session,
             audio_mix: AudioMix::default(),
+            made_by_us: true,
         };
         store.save_sidecar(&clip).map_err(|e| e.to_string())?;
         created.push(clip);

@@ -114,27 +114,54 @@ impl FsLibraryStore {
             has_mic_track: false,
             is_full_recording: false,
             audio_mix: AudioMix::default(),
+            made_by_us: false,
         })
     }
 
-    /// Deletes oldest clips until total storage is at or below `cap_bytes`.
+    /// Reads one clip's details from its sidecar, or works them out from the file.
+    fn load_clip(&self, video_path: &Path) -> Result<ClipMetadata, StoreError> {
+        let saved = std::fs::read_to_string(Self::sidecar_path_for(video_path))
+            .ok()
+            .and_then(|s| serde_json::from_str::<ClipMetadata>(&s).ok());
+        let Some(mut clip) = saved else {
+            return self.infer_metadata(video_path);
+        };
+        clip.file_path = video_path.to_path_buf();
+        clip.size_bytes = std::fs::metadata(video_path)?.len();
+        if clip.thumbnail_path.is_none() {
+            let thumb = Self::thumbnail_path_for(video_path);
+            clip.thumbnail_path = thumb.exists().then_some(thumb);
+        }
+        if clip.title.trim().is_empty() {
+            clip.title = video_path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("Clip")
+                .to_string();
+        }
+        Ok(clip)
+    }
+
+    /// Deletes the oldest clips Metal TV made until they total at most `cap_bytes`. Other videos
+    /// in the folder are neither counted nor touched, and the newest clip is always kept.
     /// Returns the number of deleted clips.
     pub fn enforce_storage_cap(&self, cap_bytes: u64) -> Result<usize, StoreError> {
         let mut clips = self.list_clips()?;
+        clips.retain(|c| c.made_by_us);
         let mut total: u64 = clips.iter().map(|c| c.size_bytes).sum();
-        if total <= cap_bytes {
-            return Ok(0);
-        }
         // Oldest first
         clips.sort_by_key(|c| c.created_at);
+        clips.pop();
         let mut removed = 0usize;
         for clip in clips {
             if total <= cap_bytes {
                 break;
             }
-            self.delete_clip(&clip)?;
-            total = total.saturating_sub(clip.size_bytes);
-            removed += 1;
+            // A clip that's open somewhere can't be deleted; carry on with the next one.
+            if self.delete_clip(&clip).is_ok() {
+                total = total.saturating_sub(clip.size_bytes);
+                removed += 1;
+            }
         }
         Ok(removed)
     }
@@ -144,39 +171,26 @@ impl LibraryStore for FsLibraryStore {
     fn list_clips(&self) -> Result<Vec<ClipMetadata>, StoreError> {
         let mut mp4s = Vec::new();
         Self::collect_mp4s(&self.root, &mut mp4s)?;
-        let mut clips = Vec::with_capacity(mp4s.len());
-        for video_path in mp4s {
-            let sidecar = Self::sidecar_path_for(&video_path);
-            let mut clip = if sidecar.exists() {
-                match std::fs::read_to_string(&sidecar)
-                    .ok()
-                    .and_then(|s| serde_json::from_str::<ClipMetadata>(&s).ok())
-                {
-                    Some(mut meta) => {
-                        meta.file_path = video_path.clone();
-                        if let Ok(m) = std::fs::metadata(&video_path) {
-                            meta.size_bytes = m.len();
-                        }
-                        let thumb = Self::thumbnail_path_for(&video_path);
-                        if meta.thumbnail_path.is_none() && thumb.exists() {
-                            meta.thumbnail_path = Some(thumb);
-                        }
-                        meta
-                    }
-                    None => self.infer_metadata(&video_path)?,
-                }
-            } else {
-                self.infer_metadata(&video_path)?
-            };
-            if clip.title.trim().is_empty() {
-                clip.title = video_path
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("Clip")
-                    .to_string();
-            }
-            clips.push(clip);
-        }
+        // Thousands of small reads: sharing them out keeps a big library quick to open. A file
+        // that disappears meanwhile is left out rather than failing the whole list.
+        let workers = std::thread::available_parallelism().map_or(4, |n| n.get().min(8));
+        let mut clips: Vec<ClipMetadata> = std::thread::scope(|scope| {
+            let handles: Vec<_> = mp4s
+                .chunks(mp4s.len().div_ceil(workers).max(1))
+                .map(|paths| {
+                    scope.spawn(|| {
+                        paths
+                            .iter()
+                            .filter_map(|p| self.load_clip(p).ok())
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .flat_map(|h| h.join().unwrap_or_default())
+                .collect()
+        });
         clips.sort_by_key(|b| std::cmp::Reverse(b.created_at));
         Ok(clips)
     }

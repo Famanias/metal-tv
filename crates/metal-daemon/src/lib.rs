@@ -1,3 +1,4 @@
+pub mod engine;
 pub mod ipc_server;
 pub mod pipe_feeder;
 pub mod recorder;

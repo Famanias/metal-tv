@@ -21,12 +21,20 @@ pub enum WasapiMode {
 ///
 /// Packets rarely line up with reads. Anything extra waits here for the next read instead of
 /// being thrown away, and silence is added only once the source has really gone quiet.
+///
+/// A sound device's clock also runs slightly fast or slow. Over hours that would build up a delay
+/// or run the queue dry, so single frames are dropped or repeated to hold the queue steady.
 #[derive(Debug)]
 pub struct AudioPacer {
     rate: u32,
     pending: VecDeque<f32>,
     flowing: bool,
     frames_out: u64,
+    /// Fewest frames left waiting after any read in the current window.
+    low_water: usize,
+    window_start: u64,
+    /// Frames still to drop (positive) or repeat (negative), one per read.
+    correction: i64,
 }
 
 impl AudioPacer {
@@ -34,6 +42,10 @@ impl AudioPacer {
     const CUSHION_MS: usize = 10;
     /// Longest gap (system sleep, debugger) that's filled in rather than skipped.
     const MAX_CATCH_UP_SECS: u64 = 5;
+    /// Drift is corrected only outside this range, so a steady device plays back untouched. The
+    /// lower end leaves room for one late packet, which is usually 10 ms.
+    const LOW_WATER_MS: std::ops::RangeInclusive<usize> = 8..=30;
+    const TARGET_MS: usize = 15;
 
     pub fn new(rate: u32) -> Self {
         Self {
@@ -41,11 +53,23 @@ impl AudioPacer {
             pending: VecDeque::new(),
             flowing: false,
             frames_out: 0,
+            low_water: usize::MAX,
+            window_start: 0,
+            correction: 0,
         }
+    }
+
+    fn frames(&self, ms: usize) -> usize {
+        self.rate as usize * ms / 1000
     }
 
     pub fn push(&mut self, stereo: &[f32]) {
         self.pending.extend(stereo);
+    }
+
+    /// How much audio is waiting, i.e. how far the sound is behind.
+    pub fn backlog(&self) -> Duration {
+        Duration::from_secs_f64(self.pending.len() as f64 / 2.0 / f64::from(self.rate))
     }
 
     /// Appends every frame due by `elapsed` since the stream began.
@@ -60,15 +84,64 @@ impl AudioPacer {
         self.frames_out += frames;
 
         let want = frames as usize * 2;
-        let cushion = self.rate as usize * Self::CUSHION_MS / 1000 * 2;
-        if !self.flowing && self.pending.len() >= want + cushion {
+        if !self.flowing && self.pending.len() >= want + self.frames(Self::CUSHION_MS) * 2 {
             self.flowing = true;
+            self.restart_window();
+        }
+        if self.flowing && want >= 2 {
+            self.correct_drift();
         }
         let take = if self.flowing { want.min(self.pending.len()) } else { 0 };
         out.extend(self.pending.drain(..take));
         if take < want {
             out.resize(out.len() + want - take, 0.0);
             self.flowing = false;
+        }
+        self.measure_drift();
+    }
+
+    fn restart_window(&mut self) {
+        self.low_water = usize::MAX;
+        self.window_start = self.frames_out;
+        self.correction = 0;
+    }
+
+    /// Drops or repeats one frame, too little to hear.
+    fn correct_drift(&mut self) {
+        if self.correction > 0 && self.pending.len() >= 2 {
+            self.pending.drain(..2);
+            self.correction -= 1;
+        } else if self.correction < 0 && self.pending.len() >= 2 {
+            let (l, r) = (self.pending[0], self.pending[1]);
+            self.pending.push_front(r);
+            self.pending.push_front(l);
+            self.correction += 1;
+        }
+    }
+
+    /// Once a second, compares the emptiest the queue got with where it should be. A correction
+    /// runs to its target before the next measurement, or it would stop at the edge of the range.
+    fn measure_drift(&mut self) {
+        if !self.flowing {
+            return;
+        }
+        if self.correction != 0 {
+            self.low_water = usize::MAX;
+            self.window_start = self.frames_out;
+            return;
+        }
+        self.low_water = self.low_water.min(self.pending.len() / 2);
+        if self.frames_out - self.window_start < u64::from(self.rate) {
+            return;
+        }
+        let (min, max) = (
+            self.frames(*Self::LOW_WATER_MS.start()),
+            self.frames(*Self::LOW_WATER_MS.end()),
+        );
+        let low = self.low_water;
+        self.restart_window();
+        if low < min || low > max {
+            self.correction = low as i64 - self.frames(Self::TARGET_MS) as i64;
         }
     }
 }

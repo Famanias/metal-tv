@@ -142,3 +142,40 @@ fn auto_detect_never_offers_the_screen() {
         Resolution::Waiting(what) => assert_eq!(what, "a game to open"),
     }
 }
+
+const DRIFT_SECS: u32 = 900;
+
+/// Fifteen minutes of 10 ms packets from a device whose clock is off by `ppm`. Uncorrected, 200 ppm
+/// would put the sound 180 ms out.
+/// Returns the worst backlog, how much silence was inserted, and the total length.
+fn run_with_drift(ppm: f64) -> (Duration, usize, usize) {
+    let rate = 48_000.0;
+    let mut pacer = AudioPacer::new(48_000);
+    let (mut sent, mut out) = (0usize, Vec::new());
+    let (mut worst, mut silent, mut total) = (Duration::ZERO, 0, 0);
+    for i in 1..=(DRIFT_SECS * 50) {
+        let now = f64::from(i) * 0.02;
+        while ((sent + 480) as f64) <= now * rate * (1.0 + ppm / 1e6) {
+            pacer.push(&[0.1; 960]);
+            sent += 480;
+        }
+        out.clear();
+        pacer.pull(Duration::from_secs_f64(now), &mut out);
+        total += out.len() / 2;
+        if i > 50 {
+            silent += out.iter().filter(|&&s| s == 0.0).count() / 2;
+            worst = worst.max(pacer.backlog());
+        }
+    }
+    (worst, silent, total)
+}
+
+#[test]
+fn audio_stays_in_sync_with_an_imperfect_sound_device() {
+    for ppm in [-200.0, 0.0, 200.0] {
+        let (worst, silent, total) = run_with_drift(ppm);
+        assert!(worst < Duration::from_millis(60), "{ppm} ppm: {worst:?} behind");
+        assert_eq!(silent, 0, "{ppm} ppm: dropouts");
+        assert!(total.abs_diff(DRIFT_SECS as usize * 48_000) <= 1);
+    }
+}

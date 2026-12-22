@@ -53,6 +53,9 @@ pub struct MetalApp {
     pub status: CaptureStatus,
     pub clips: Vec<ClipMetadata>,
     pub used_bytes: u64,
+    /// The part of `used_bytes` the storage limit applies to: clips Metal TV made.
+    pub capped_bytes: u64,
+    reload_rx: Option<std::sync::mpsc::Receiver<Vec<ClipMetadata>>>,
     pub route: ActiveRoute,
     pub filter: LibraryFilterState,
     pub viewer: Option<ViewerState>,
@@ -82,13 +85,11 @@ impl MetalApp {
             .as_ref()
             .map(|dir| dir.join("config.toml"))
             .unwrap_or_else(default_config_path);
-        let mut config = AppConfig::load_or_default(&config_path).unwrap_or_default();
+        let (mut config, unreadable) = AppConfig::load_or_recover(&config_path);
         if let Some(dir) = clips_dir_override {
             config.clips_dir = dir;
         }
         let store = FsLibraryStore::new(config.clips_dir.clone());
-        let clips = store.list_clips().unwrap_or_default();
-        let used_bytes = clips.iter().map(|c| c.size_bytes).sum();
         let tray = if isolated {
             TrayHandle::disabled()
         } else {
@@ -106,8 +107,10 @@ impl MetalApp {
             },
             daemon_online: false,
             status: CaptureStatus::default(),
-            clips,
-            used_bytes,
+            clips: Vec::new(),
+            used_bytes: 0,
+            capped_bytes: 0,
+            reload_rx: None,
             route: ActiveRoute::Library,
             filter: LibraryFilterState::default(),
             viewer: None,
@@ -127,33 +130,39 @@ impl MetalApp {
             mixer: DualTrackMixer::new(),
             tray,
         };
-        app.start_library_enrichment();
+        if let Some(backup) = unreadable {
+            app.settings_ui.feedback_message = Some(format!(
+                "Your settings couldn't be read, so defaults are in use. The old file is at {}",
+                backup.display()
+            ));
+            app.route = ActiveRoute::Settings;
+        }
+        app.refresh_library();
         app
     }
 
     /// Probes real duration/dimensions and generates thumbnails in background for any clip
     /// missing a `.meta.json` duration or `.thumb.jpg`, saving sidecars so next launch is instant.
     pub fn start_library_enrichment(&mut self) {
-        let pending: Vec<ClipMetadata> = self
-            .clips
-            .iter()
-            .filter(|c| {
-                c.duration_secs <= 0.0
-                    || c.thumbnail_path.as_ref().is_none_or(|p| !p.exists())
-            })
-            .cloned()
-            .collect();
-        if pending.is_empty() {
-            return;
-        }
-        let Ok(paths) = discover_ffmpeg() else {
-            return;
-        };
+        let clips = self.clips.clone();
         let root = self.config.clips_dir.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         self.enrich_rx = Some(rx);
 
         std::thread::spawn(move || {
+            let pending: Vec<ClipMetadata> = clips
+                .into_iter()
+                .filter(|c| {
+                    c.duration_secs <= 0.0
+                        || c.thumbnail_path.as_ref().is_none_or(|p| !p.exists())
+                })
+                .collect();
+            if pending.is_empty() {
+                return;
+            }
+            let Ok(paths) = discover_ffmpeg() else {
+                return;
+            };
             let store = FsLibraryStore::new(root);
             let Ok(job) = JobObject::new() else { return };
             for mut clip in pending {
@@ -184,25 +193,54 @@ impl MetalApp {
                 }
                 if changed {
                     let _ = store.save_sidecar(&clip);
-                    let _ = tx.send(clip);
+                    if tx.send(clip).is_err() {
+                        // A newer reload has taken over.
+                        break;
+                    }
                 }
             }
         });
     }
 
+    /// Reads the library now, holding up the window until it's done.
     pub fn refresh_library(&mut self) {
         self.store = FsLibraryStore::new(self.config.clips_dir.clone());
-        let mut clips = self.store.list_clips().unwrap_or_default();
+        self.reload_rx = None;
+        let clips = self.store.list_clips().unwrap_or_default();
+        self.set_clips(clips);
+    }
+
+    /// Reads the library on another thread. Replaces a reload already under way, whose results
+    /// could be out of date.
+    pub fn reload_library(&mut self) {
+        self.store = FsLibraryStore::new(self.config.clips_dir.clone());
+        let store = FsLibraryStore::new(self.config.clips_dir.clone());
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.reload_rx = Some(rx);
+        std::thread::spawn(move || {
+            let _ = tx.send(store.list_clips().unwrap_or_default());
+        });
+    }
+
+    fn set_clips(&mut self, mut clips: Vec<ClipMetadata>) {
         // A clip without saved details gets a new id on every scan. Keep the known one, or an
         // open viewer would lose its clip.
+        let known: HashMap<&PathBuf, &String> =
+            self.clips.iter().map(|c| (&c.file_path, &c.id)).collect();
         for clip in &mut clips {
-            if let Some(known) = self.clips.iter().find(|c| c.file_path == clip.file_path) {
-                clip.id.clone_from(&known.id);
+            if let Some(id) = known.get(&clip.file_path) {
+                clip.id.clone_from(id);
             }
         }
         self.clips = clips;
-        self.used_bytes = self.clips.iter().map(|c| c.size_bytes).sum();
+        self.count_storage();
         self.start_library_enrichment();
+    }
+
+    fn count_storage(&mut self) {
+        self.used_bytes = self.clips.iter().map(|c| c.size_bytes).sum();
+        let ours = self.clips.iter().filter(|c| c.made_by_us);
+        self.capped_bytes = ours.map(|c| c.size_bytes).sum();
     }
 
     pub fn open_clip_viewer(&mut self, clip_id: &str) {
@@ -266,6 +304,7 @@ impl MetalApp {
             has_mic_track: false,
             is_full_recording: false,
             audio_mix: AudioMix::default(),
+            made_by_us: true,
             ..clip.clone()
         };
 
@@ -330,7 +369,7 @@ impl MetalApp {
                 self.ipc.send_async(IpcRequest::UpdateConfig {
                     config: Box::new(self.config.clone()),
                 });
-                self.refresh_library();
+                self.reload_library();
                 self.settings_ui.feedback_message = Some(match save_res {
                     Ok(()) => format!("Storage folder updated: {}", path.display()),
                     Err(e) => format!("Updated folder (save warning: {e})"),
@@ -351,7 +390,7 @@ impl MetalApp {
         self.status = status;
         if online && self.status.library_version != self.library_version {
             self.library_version = self.status.library_version;
-            self.refresh_library();
+            self.reload_library();
         }
 
         let (targets, targets_version) = self.ipc.targets_snapshot();
@@ -370,6 +409,11 @@ impl MetalApp {
                 self.folder_picker_rx = None;
                 self.apply_folder_picker_result(res);
             }
+        }
+
+        if let Some(clips) = self.reload_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.reload_rx = None;
+            self.set_clips(clips);
         }
 
         if let Some(rx) = &self.enrich_rx {
@@ -398,7 +442,7 @@ impl MetalApp {
                     vs.status_message = Some(msg);
                 }
                 self.export_rx = None;
-                self.refresh_library();
+                self.reload_library();
             }
         }
     }
@@ -521,6 +565,7 @@ impl MetalApp {
                             &mut self.filter,
                             &dir_label,
                             self.used_bytes,
+                            self.capped_bytes,
                             self.config.storage_cap_gb,
                         ) {
                             self.show_storage_modal = true;
@@ -669,7 +714,7 @@ impl MetalApp {
                             self.ipc.send_async(IpcRequest::UpdateConfig {
                                 config: Box::new(self.config.clone()),
                             });
-                            self.refresh_library();
+                            self.reload_library();
                             self.settings_ui.feedback_message = Some(match save_res {
                                 Ok(()) => "Settings saved and synced.".to_string(),
                                 Err(e) => format!("Failed to save settings: {e}"),
@@ -734,7 +779,9 @@ impl MetalApp {
                                 vs.status_message = Some(format!("Couldn't delete clip: {e}"));
                             }
                             _ => {
-                                self.refresh_library();
+                                self.clips.retain(|c| c.id != clip.id);
+                                self.count_storage();
+                                self.reload_library();
                                 self.show_prep_share = false;
                                 self.route = ActiveRoute::Library;
                             }
@@ -753,6 +800,7 @@ impl MetalApp {
                 ctx,
                 &dir_str,
                 self.used_bytes,
+                self.capped_bytes,
                 self.clips.len(),
                 &mut self.config.storage_cap_gb,
             ) {
@@ -765,7 +813,7 @@ impl MetalApp {
                         let _ = self
                             .store
                             .enforce_storage_cap(u64::from(gb) * 1024 * 1024 * 1024);
-                        self.refresh_library();
+                        self.reload_library();
                     }
                 }
                 StorageModalAction::OpenFolder => {
@@ -781,6 +829,7 @@ impl eframe::App for MetalApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.render_ui(ctx);
         // Without input egui stops repainting, and new clips or status changes wouldn't show.
-        ctx.request_repaint_after(std::time::Duration::from_secs(1));
+        let wait = if self.reload_rx.is_some() { 50 } else { 1000 };
+        ctx.request_repaint_after(std::time::Duration::from_millis(wait));
     }
 }

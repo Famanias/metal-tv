@@ -1,0 +1,286 @@
+//! Drives the recorder's decisions with a pretend window, so no game or screen is needed.
+
+use metal_core::config::AppConfig;
+use metal_core::models::{CaptureSource, CaptureState, CaptureStatus, EncoderKind, ResolutionPreset};
+use metal_core::traits::{AudioBackend, CaptureBackend};
+use metal_daemon::engine::Engine;
+use metal_daemon::recorder::CaptureSession;
+use metal_daemon::targets::{Resolution, ResolvedSource};
+use metal_daemon::wgc::{CaptureTarget, SourceSize};
+use metal_ffmpeg::discovery::{discover_ffmpeg, FfmpegPaths};
+use metal_ffmpeg::probe::probe_media;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tempfile::tempdir;
+
+struct Video(Arc<AtomicBool>);
+
+impl CaptureBackend for Video {
+    fn width(&self) -> u32 {
+        160
+    }
+    fn height(&self) -> u32 {
+        90
+    }
+    fn fps(&self) -> u32 {
+        30
+    }
+    fn next_bgra_frame(&mut self, out: &mut Vec<u8>) -> bool {
+        std::thread::sleep(Duration::from_millis(30));
+        out.resize(160 * 90 * 4, 90);
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+struct Quiet;
+
+impl AudioBackend for Quiet {
+    fn sample_rate(&self) -> u32 {
+        48_000
+    }
+    fn channels(&self) -> u16 {
+        2
+    }
+    fn read_samples_f32(&mut self, out: &mut Vec<f32>) -> usize {
+        std::thread::sleep(Duration::from_millis(20));
+        out.clear();
+        out.resize(960 * 2, 0.0);
+        out.len()
+    }
+}
+
+/// The world outside the recorder: what's open, and what happened to it.
+struct World {
+    open: Arc<Mutex<Option<ResolvedSource>>>,
+    alive: Arc<AtomicBool>,
+    size: SourceSize,
+    captures_started: Arc<AtomicUsize>,
+}
+
+fn window(game: &str) -> ResolvedSource {
+    ResolvedSource {
+        target: CaptureTarget::Window(1),
+        label: format!("{game} window"),
+        game: Some(game.into()),
+    }
+}
+
+fn engine(clips_dir: &Path, ffmpeg: FfmpegPaths, change: impl FnOnce(&mut AppConfig)) -> (Engine, World) {
+    let mut config = AppConfig {
+        clips_dir: clips_dir.to_path_buf(),
+        toast_enabled: false,
+        buffer_seconds: 10,
+        capture_source: CaptureSource::Window {
+            hwnd: 1,
+            title: "Game".into(),
+            exe: "game.exe".into(),
+        },
+        ..AppConfig::default()
+    };
+    change(&mut config);
+    let world = World {
+        open: Arc::default(),
+        alive: Arc::new(AtomicBool::new(true)),
+        size: SourceSize::default(),
+        captures_started: Arc::default(),
+    };
+    world.size.set(160, 90);
+    let (open, alive) = (Arc::clone(&world.open), Arc::clone(&world.alive));
+    let (size, started) = (world.size.clone(), Arc::clone(&world.captures_started));
+    let engine = Engine::with_capture(
+        config,
+        CaptureStatus::default(),
+        Some(ffmpeg),
+        Box::new(move |_, _| match open.lock().unwrap().clone() {
+            Some(source) => Resolution::Ready(source),
+            None => Resolution::Waiting("Game to open".into()),
+        }),
+        Box::new(move |engine, _, mode| {
+            started.fetch_add(1, Ordering::SeqCst);
+            let session = CaptureSession::start(
+                engine.ffmpeg.as_ref().unwrap(),
+                Box::new(Video(Arc::clone(&alive))),
+                Box::new(Quiet),
+                Some(Box::new(Quiet)),
+                EncoderKind::CpuX264,
+                ResolutionPreset::Native,
+                800,
+                engine.config.buffer_seconds,
+                mode,
+            )
+            .map_err(|e| e.to_string())?;
+            Ok((session, size.clone()))
+        }),
+    );
+    (engine, world)
+}
+
+fn ffmpeg() -> FfmpegPaths {
+    discover_ffmpeg().expect("ffmpeg.exe required")
+}
+
+/// Ticks like the daemon does until `done`, failing after `secs`.
+fn tick_until(engine: &mut Engine, secs: u64, mut done: impl FnMut(&mut Engine) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(secs);
+    while !done(engine) {
+        assert!(Instant::now() < deadline, "timed out: {:?}", engine.status);
+        assert!(engine.tick().is_none());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn replay_waits_for_its_window_and_follows_it() {
+    let dir = tempdir().unwrap();
+    let (mut engine, world) = engine(dir.path(), ffmpeg(), |_| {});
+
+    engine.start_replay();
+    assert_eq!(engine.status.state, CaptureState::Idle);
+    assert_eq!(engine.status.waiting_for.as_deref(), Some("Game to open"));
+    assert_eq!(
+        engine.begin_save(None).err().as_deref(),
+        Some("Waiting for Game to open")
+    );
+    assert_eq!(world.captures_started.load(Ordering::SeqCst), 0);
+
+    *world.open.lock().unwrap() = Some(window("Game"));
+    engine.tick();
+    assert_eq!(engine.status.state, CaptureState::Buffering);
+    assert_eq!(engine.status.waiting_for, None);
+
+    *world.open.lock().unwrap() = None;
+    world.alive.store(false, Ordering::SeqCst);
+    tick_until(&mut engine, 10, |e| e.status.state == CaptureState::Idle);
+    assert_eq!(engine.status.waiting_for.as_deref(), Some("Game to open"));
+    assert_eq!(world.captures_started.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn saved_clip_is_filed_under_its_game_and_marked_as_ours() {
+    let dir = tempdir().unwrap();
+    let (mut engine, world) = engine(dir.path(), ffmpeg(), |_| {});
+    *world.open.lock().unwrap() = Some(window("Game"));
+    engine.start_replay();
+    // Another game in front must not rename a clip of this window.
+    engine.foreground_changed(r"C:\Games\VALORANT-Win64-Shipping.exe".into());
+    tick_until(&mut engine, 15, |e| e.status.buffer_fragments >= 2);
+
+    let job = engine.begin_save(None).unwrap();
+    assert!(engine.is_saving() && job.is_replay());
+    let clip = job.run().unwrap();
+    engine.finish_save(true, None);
+
+    assert!(!engine.is_saving());
+    assert_eq!(engine.status.library_version, 1);
+    assert_eq!(clip.game, "Game");
+    assert_eq!(clip.file_path.parent().unwrap(), dir.path().join("Game"));
+    assert!(clip.made_by_us && clip.has_mic_track && !clip.is_full_recording);
+    engine.stop_replay();
+}
+
+#[test]
+fn display_clips_use_the_game_in_front_only_while_it_is() {
+    let dir = tempdir().unwrap();
+    let (mut engine, world) = engine(dir.path(), ffmpeg(), |_| {});
+    *world.open.lock().unwrap() = Some(ResolvedSource {
+        target: CaptureTarget::PrimaryDisplay,
+        label: "Display 1".into(),
+        game: None,
+    });
+    engine.start_replay();
+    tick_until(&mut engine, 15, |e| e.status.buffer_fragments >= 1);
+
+    let mut saved_as = |exe: &str| {
+        engine.foreground_changed(exe.into());
+        let clip = engine.begin_save(None).unwrap().run().unwrap();
+        engine.finish_save(true, None);
+        clip.game
+    };
+    assert_eq!(saved_as("VALORANT-Win64-Shipping.exe"), "VALORANT");
+    assert_eq!(saved_as("explorer.exe"), "Desktop");
+}
+
+#[test]
+fn recording_refuses_a_second_start_and_survives_its_window_closing() {
+    let dir = tempdir().unwrap();
+    let ffmpeg = ffmpeg();
+    let (mut engine, world) = engine(dir.path(), ffmpeg.clone(), |_| {});
+    assert!(engine.start_recording(None).is_err(), "nothing to record yet");
+
+    *world.open.lock().unwrap() = Some(window("Game"));
+    engine.start_recording(None).unwrap();
+    assert_eq!(engine.status.state, CaptureState::Recording);
+    assert_eq!(engine.start_recording(None).err().as_deref(), Some("Already recording"));
+    std::thread::sleep(Duration::from_secs(2));
+
+    *world.open.lock().unwrap() = None;
+    world.alive.store(false, Ordering::SeqCst);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let job = loop {
+        if let Some(job) = engine.tick() {
+            break job;
+        }
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert!(!job.is_replay());
+    let clip = job.run().unwrap();
+    assert!(clip.is_full_recording && clip.made_by_us);
+    assert!(probe_media(&ffmpeg, &clip.file_path).unwrap().duration_secs > 1.0);
+    assert_ne!(engine.status.state, CaptureState::Recording);
+}
+
+#[test]
+fn resized_window_restarts_the_replay_only_once_it_settles() {
+    let dir = tempdir().unwrap();
+    let (mut engine, world) = engine(dir.path(), ffmpeg(), |_| {});
+    *world.open.lock().unwrap() = Some(window("Game"));
+    engine.start_replay();
+
+    let resized = Instant::now();
+    world.size.set(320, 180);
+    let started = Arc::clone(&world.captures_started);
+    tick_until(&mut engine, 10, |_| started.load(Ordering::SeqCst) == 2);
+    assert!(resized.elapsed() >= Duration::from_secs(3));
+
+    // Now at its real size, it's left alone.
+    for _ in 0..5 {
+        engine.tick();
+    }
+    assert_eq!(started.load(Ordering::SeqCst), 2);
+    engine.stop_replay();
+}
+
+#[test]
+fn auto_capture_switched_off_records_nothing() {
+    let dir = tempdir().unwrap();
+    let (mut engine, world) = engine(dir.path(), ffmpeg(), |c| {
+        c.capture_source = CaptureSource::Auto;
+        c.auto_capture_games = false;
+    });
+    *world.open.lock().unwrap() = Some(window("Game"));
+    engine.start_replay();
+    engine.tick();
+    assert_eq!(engine.status.state, CaptureState::Idle);
+    assert_eq!(world.captures_started.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn broken_encoder_is_reported_and_not_restarted_nonstop() {
+    let dir = tempdir().unwrap();
+    let broken = FfmpegPaths {
+        ffmpeg: r"C:\Windows\System32\where.exe".into(),
+        ..ffmpeg()
+    };
+    let (mut engine, world) = engine(dir.path(), broken, |_| {});
+    *world.open.lock().unwrap() = Some(window("Game"));
+    engine.start_replay();
+    tick_until(&mut engine, 10, |e| e.status.state == CaptureState::Error);
+    assert!(engine.status.last_error.as_deref().unwrap().starts_with("Replay stopped"));
+    for _ in 0..10 {
+        engine.tick();
+    }
+    assert_eq!(world.captures_started.load(Ordering::SeqCst), 1);
+}

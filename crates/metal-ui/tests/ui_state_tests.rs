@@ -21,6 +21,7 @@ fn sample_clip(id: &str, game: &str, title: &str, is_session: bool) -> ClipMetad
         has_mic_track: true,
         is_full_recording: is_session,
         audio_mix: AudioMix::default(),
+        made_by_us: true,
     }
 }
 
@@ -85,7 +86,7 @@ fn size_estimate_does_not_promise_the_limit() {
     use metal_core::models::ExportTarget;
     use metal_ui::views::viewer::size_estimate;
     let clip = sample_clip("1", "VALORANT", "Ace", false); // 60 s, 10 MB
-    assert_eq!(size_estimate(&clip, 10.0, ExportTarget::Discord25Mb), "Up to 25 MB");
+    assert_eq!(size_estimate(&clip, 10.0, ExportTarget::Discord20Mb), "Up to 20 MB");
     assert_eq!(size_estimate(&clip, 30.0, ExportTarget::Original), "About 5.0 MB");
 }
 
@@ -112,4 +113,34 @@ fn reloading_the_library_finds_new_clips_and_keeps_known_ones() {
     app.refresh_library();
     assert_eq!(app.clips.len(), 2);
     assert!(app.clips.iter().any(|c| c.id == id));
+}
+
+#[test]
+fn background_reload_shows_new_clips_and_counts_only_ours_against_the_limit() {
+    use metal_core::library::FsLibraryStore;
+    use metal_core::traits::LibraryStore;
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = metal_ui::app::MetalApp::new(Some(dir.path().to_path_buf()));
+    assert!(app.clips.is_empty());
+
+    std::fs::write(dir.path().join("someone_elses.mp4"), vec![0u8; 500]).unwrap();
+    let ours = ClipMetadata {
+        file_path: dir.path().join("ours.mp4"),
+        ..sample_clip("ours", "VALORANT", "Ace", false)
+    };
+    std::fs::write(&ours.file_path, vec![0u8; 300]).unwrap();
+    FsLibraryStore::new(dir.path().to_path_buf())
+        .save_sidecar(&ours)
+        .unwrap();
+
+    app.reload_library();
+    let ctx = egui::Context::default();
+    metal_ui::theme::apply_theme(&ctx);
+    let started = std::time::Instant::now();
+    while app.clips.len() < 2 && started.elapsed().as_secs() < 5 {
+        let _ = ctx.run(egui::RawInput::default(), |c| app.render_ui(c));
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(app.clips.len(), 2);
+    assert_eq!((app.used_bytes, app.capped_bytes), (800, 300));
 }

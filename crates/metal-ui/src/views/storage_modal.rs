@@ -18,6 +18,7 @@ pub fn show_storage_modal(
     ctx: &egui::Context,
     clips_dir: &str,
     used_bytes: u64,
+    capped_bytes: u64,
     clip_count: usize,
     cap_gb: &mut Option<u32>,
 ) -> StorageModalAction {
@@ -50,7 +51,7 @@ pub fn show_storage_modal(
         match cap_gb {
             Some(gb) => hint(
                 ui,
-                &format!("Clean Up Now permanently deletes the oldest clips until the library is under {gb} GB."),
+                &format!("When Metal TV's own clips pass {gb} GB, the oldest are permanently deleted. Other videos in this folder are never touched."),
             ),
             None => hint(ui, "Clips are kept until you delete them."),
         }
@@ -61,7 +62,7 @@ pub fn show_storage_modal(
             if ui.add(open).clicked() {
                 action = StorageModalAction::OpenFolder;
             }
-            let over = cap_gb.is_some_and(|gb| used_bytes > u64::from(gb) * 1024 * 1024 * 1024);
+            let over = cap_gb.is_some_and(|gb| capped_bytes > u64::from(gb) * 1024 * 1024 * 1024);
             ui.add_enabled_ui(over, |ui| {
                 if secondary_button(ui, "Clean Up Now")
                     .on_disabled_hover_text("The library is within its limit")

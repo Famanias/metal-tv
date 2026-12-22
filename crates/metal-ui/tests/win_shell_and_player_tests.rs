@@ -46,7 +46,7 @@ fn https_url_validation_rejects_non_https_and_control_chars() {
 
 #[test]
 fn prep_share_platform_presets_match_spec() {
-    assert_eq!(SharePlatform::Discord.default_target(), ExportTarget::Discord25Mb);
+    assert_eq!(SharePlatform::Discord.default_target(), ExportTarget::Discord20Mb);
     assert_eq!(SharePlatform::TikTok.default_target(), ExportTarget::CustomMb(100));
     assert_eq!(SharePlatform::Facebook.default_target(), ExportTarget::CustomMb(100));
     assert_eq!(SharePlatform::X.default_target(), ExportTarget::Discord50Mb);
