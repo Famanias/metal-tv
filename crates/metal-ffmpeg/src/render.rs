@@ -175,6 +175,15 @@ impl Sources {
         self.probes.values().map(|p| p.fps).max().unwrap_or(60).clamp(10, 120)
     }
 
+    /// Streams of `source` that `tracks` adjust, matched by kind, with their volumes.
+    pub fn matched(&self, source: &Path, tracks: &[AudioTrack]) -> Vec<(u32, f32)> {
+        let own = &self.probes[source].tracks;
+        tracks
+            .iter()
+            .filter_map(|t| Some((own.iter().find(|o| o.kind == t.kind)?.stream, t.volume())))
+            .collect()
+    }
+
     /// Highest bitrate among the sources.
     pub fn max_kbps(&self) -> u32 {
         let kbps = |p: &MediaProbe| p.size_bytes as f64 * 0.008 / p.duration_secs.max(0.1);
@@ -234,7 +243,7 @@ impl Sources {
             joined += &format!("[v{i}]");
             if with_sound {
                 let samples = (frames * f64::from(SAMPLE_RATE) / f64::from(fps)).round();
-                g += &sound(i, probe, tracks);
+                g += &sound(i, &self.matched(&segment.source, tracks));
                 g += &format!("apad,atrim=end_sample={samples},asetpts=N/SR/TB[a{i}];");
                 joined += &format!("[a{i}]");
             }
@@ -246,17 +255,10 @@ impl Sources {
     }
 }
 
-/// Mixes one part's tracks, matched by kind. A track this source doesn't have stays silent.
-fn sound(i: usize, probe: &MediaProbe, tracks: &[AudioTrack]) -> String {
+/// Mixes one part's streams at their volumes. Without any, the part is silent.
+fn sound(i: usize, streams: &[(u32, f32)]) -> String {
     let format = "aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo";
-    let heard: Vec<(u32, f32)> = tracks
-        .iter()
-        .filter(|t| t.volume() > 0.0)
-        .filter_map(|t| {
-            let own = probe.tracks.iter().find(|p| p.kind == t.kind)?;
-            Some((own.stream, t.volume()))
-        })
-        .collect();
+    let heard: Vec<_> = streams.iter().filter(|(_, volume)| *volume > 0.0).collect();
     if heard.is_empty() {
         return format!("anullsrc=r={SAMPLE_RATE}:cl=stereo,{format},");
     }

@@ -5,6 +5,7 @@ use crate::theme::{
     format_bytes, format_duration, BG_CANVAS, BG_TITLEBAR,
 };
 use crate::tray::{TrayCommand, TrayHandle};
+use crate::views::add_clip_modal::{show_add_clip_modal, AddClipAction};
 use crate::views::delete_modal::{show_delete_modal, DeleteModalAction};
 use crate::views::empty_state::{show_empty_state, EmptyStateAction};
 use crate::views::library::{
@@ -21,11 +22,16 @@ use crate::win_shell::{
     copy_file_to_clipboard_hdrop, open_url, pick_folder_dialog, reveal_in_explorer,
 };
 use metal_core::config::{default_config_path, AppConfig};
+use metal_core::edit::{
+    blur_presets_path, load_blur_presets, original_is_shareable, save_blur_presets, BlurPreset,
+    EditList,
+};
 use metal_core::ipc::IpcRequest;
 use metal_core::library::FsLibraryStore;
 use metal_core::models::{AudioTrack, CaptureStatus, ClipMetadata, ExportRequest, TrackKind};
 use metal_core::sanitize::resolve_unique_path;
 use metal_core::traits::LibraryStore;
+use metal_ffmpeg::animation::{render_edit_animation, AnimationFormat};
 use metal_ffmpeg::discovery::discover_ffmpeg;
 use metal_ffmpeg::export::run_export;
 use metal_ffmpeg::job_object::JobObject;
@@ -43,6 +49,15 @@ pub enum ActiveRoute {
 }
 
 pub type FolderPickerHook = Box<dyn Fn(Option<&std::path::Path>) -> Result<Option<PathBuf>, String>>;
+
+/// What a finished export reports back.
+pub struct ExportDone {
+    /// Asked for from Prep & Share, which then shows the message.
+    pub from_share: bool,
+    pub message: String,
+    /// The new video and the edit it was made from, unless it failed.
+    pub video: Option<(PathBuf, EditList)>,
+}
 
 pub struct MetalApp {
     pub config: AppConfig,
@@ -64,6 +79,8 @@ pub struct MetalApp {
     pub share_status: Option<String>,
     pub show_storage_modal: bool,
     pub show_prep_share: bool,
+    pub show_add_clip: bool,
+    pub blur_presets: Vec<BlurPreset>,
     /// Clip waiting on the delete confirmation.
     pub pending_delete: Option<String>,
     /// The daemon's `library_version` this list of clips reflects.
@@ -71,7 +88,7 @@ pub struct MetalApp {
     pub thumbs: HashMap<PathBuf, egui::TextureHandle>,
     pub player: Option<ClipPlayer>,
     pub enrich_rx: Option<std::sync::mpsc::Receiver<ClipMetadata>>,
-    pub export_rx: Option<std::sync::mpsc::Receiver<(bool, String)>>,
+    pub export_rx: Option<std::sync::mpsc::Receiver<ExportDone>>,
     pub folder_picker_rx: Option<std::sync::mpsc::Receiver<Result<Option<PathBuf>, String>>>,
     pub folder_picker_hook: Option<FolderPickerHook>,
     pub mixer: Arc<TrackMixer>,
@@ -119,6 +136,8 @@ impl MetalApp {
             share_status: None,
             show_storage_modal: false,
             show_prep_share: false,
+            show_add_clip: false,
+            blur_presets: Vec::new(),
             pending_delete: None,
             library_version: 0,
             thumbs: HashMap::new(),
@@ -136,6 +155,14 @@ impl MetalApp {
                 backup.display()
             ));
             app.route = ActiveRoute::Settings;
+        }
+        match load_blur_presets(&blur_presets_path(&app.config_path)) {
+            Ok(presets) => app.blur_presets = presets,
+            Err(_) => {
+                // The next save would replace it, so keep the unreadable one.
+                let path = blur_presets_path(&app.config_path);
+                let _ = std::fs::rename(&path, path.with_extension("unreadable.json"));
+            }
         }
         app.refresh_library();
         app
@@ -261,16 +288,106 @@ impl MetalApp {
                 }
             }
             let clip = self.clips[idx].clone();
-            self.viewer = Some(ViewerState::for_clip(&clip));
-            self.player = Some(ClipPlayer::open(
-                clip.file_path,
-                clip.duration_secs,
-                clip.fps,
-                clip.tracks.iter().map(|t| t.stream).collect(),
-                Arc::clone(&self.mixer),
-            ));
+            let mut viewer = ViewerState::for_clip(&clip);
+            match EditList::load(&clip.file_path) {
+                Ok(edit) => {
+                    // Joined clips can have tracks this one doesn't.
+                    let joined = edit.segments.iter().map(|s| &s.source);
+                    let joined: Vec<&PathBuf> = joined.collect();
+                    let others = self.clips.iter().filter(|c| joined.contains(&&c.file_path));
+                    others.for_each(|other| viewer.hear(other));
+                    viewer.edit = edit.clone();
+                    viewer.saved_edit = Some(edit);
+                }
+                Err(_) => {
+                    viewer.saved_edit = None;
+                    viewer.status_message = Some(
+                        "This clip's saved edit can't be read, so it can't be shared until you \
+                         hide the parts again."
+                            .into(),
+                    );
+                }
+            }
+            self.viewer = Some(viewer);
+            self.open_player(&clip);
             self.route = ActiveRoute::Viewer(clip.id);
         }
+    }
+
+    fn open_player(&mut self, clip: &ClipMetadata) {
+        if let Some(vs) = &self.viewer {
+            let timeline = vs.timeline(clip, &self.clips);
+            let mixer = Arc::clone(&self.mixer);
+            let mut player = ClipPlayer::open(clip.file_path.clone(), timeline, mixer);
+            if !vs.playing {
+                player.show(vs.playhead_secs);
+            }
+            self.player = Some(player);
+        }
+    }
+
+    /// Keeps the open clip's cuts and blur beside it as they change.
+    fn save_edit(&mut self, clip: &ClipMetadata) {
+        let Some(vs) = self.viewer.as_mut() else { return };
+        let edit = vs.edit_to_save(clip);
+        let current = match &vs.saved_edit {
+            Some(saved) => *saved == edit,
+            None => edit.blur.is_empty(),
+        };
+        if current {
+            return;
+        }
+        if let Err(e) = edit.save(&clip.file_path) {
+            vs.status_message = Some(format!("Your edit couldn't be saved: {e}"));
+        }
+        // Not tried again until the next change.
+        vs.saved_edit = Some(edit);
+    }
+
+    /// A file of the open clip that may leave this PC: its own, or an export if parts are hidden.
+    fn shareable_file(&self, clip: &ClipMetadata) -> Option<PathBuf> {
+        let vs = self.viewer.as_ref()?;
+        if vs.edit.blur.is_empty() && original_is_shareable(&clip.file_path) {
+            return Some(clip.file_path.clone());
+        }
+        vs.exported.clone().filter(|p| p.exists())
+    }
+
+    fn start_export(&mut self, message: &str) -> std::sync::mpsc::Sender<ExportDone> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.export_rx = Some(rx);
+        self.share_status = Some(message.into());
+        if let Some(vs) = self.viewer.as_mut() {
+            vs.status_message = Some(message.into());
+        }
+        tx
+    }
+
+    /// Saves a GIF or WebP of the edit and puts it on the clipboard.
+    fn export_animation(&mut self, format: AnimationFormat) {
+        let Some(v) = self.viewer.clone() else { return };
+        let Some(clip) = self.clips.iter().find(|c| c.id == v.clip_id).cloned() else {
+            return;
+        };
+        let dir = self.config.clips_dir.join(FsLibraryStore::EXPORTS_DIR);
+        let out = resolve_unique_path(&dir, &clip.title, format.extension());
+        let tx = self.start_export("Making the animation...");
+        std::thread::spawn(move || {
+            let segments = v.output_segments(&clip.file_path);
+            let made = match (discover_ffmpeg(), JobObject::new()) {
+                (Ok(paths), Ok(job)) => {
+                    render_edit_animation(&paths, &job, &segments, &v.edit.blur, v.frame, &out, format)
+                        .map_err(|e| e.to_string())
+                }
+                _ => Err("ffmpeg.exe not found".to_string()),
+            };
+            let message = match made.map(|()| copy_file_to_clipboard_hdrop(&out)) {
+                Ok(Ok(())) => format!("Copied, and saved to {}", out.display()),
+                Ok(Err(e)) => format!("Saved to {} (clipboard error: {e})", out.display()),
+                Err(e) => format!("Export failed: {e}"),
+            };
+            let _ = tx.send(ExportDone { from_share: false, message, video: None });
+        });
     }
 
     fn export_current_clip(&mut self, copy_to_clipboard: bool) {
@@ -308,19 +425,16 @@ impl MetalApp {
             ..clip.clone()
         };
 
-        let (tx, rx) = std::sync::mpsc::channel();
-        self.export_rx = Some(rx);
-        self.share_status = Some("Exporting clip in background...".into());
-        if let Some(vs) = self.viewer.as_mut() {
-            vs.status_message = Some("Exporting clip in background...".into());
-        }
+        let tx = self.start_export("Exporting clip in background...");
 
         // Run FFmpeg export on a background thread so the UI thread never freezes
         std::thread::spawn(move || {
-            let msg = match (discover_ffmpeg(), JobObject::new()) {
+            let mut video = None;
+            let message = match (discover_ffmpeg(), JobObject::new()) {
                 (Ok(paths), Ok(job)) => match run_export(&paths, &job, &req, |_| true) {
                     Ok(()) => {
                         let _ = store.save_sidecar(&exported);
+                        video = Some((out_path.clone(), v.edit.clone()));
                         if copy_to_clipboard {
                             match copy_file_to_clipboard_hdrop(&out_path) {
                                 Ok(()) => format!(
@@ -338,7 +452,7 @@ impl MetalApp {
                 (Err(_), _) => "ffmpeg.exe not found".to_string(),
                 (_, Err(_)) => "Failed to create Win32 JobObject".to_string(),
             };
-            let _ = tx.send((copy_to_clipboard, msg));
+            let _ = tx.send(ExportDone { from_share: copy_to_clipboard, message, video });
         });
     }
 
@@ -435,11 +549,18 @@ impl MetalApp {
         }
 
         if let Some(rx) = &self.export_rx {
-            if let Ok((is_share, msg)) = rx.try_recv() {
-                if is_share {
-                    self.share_status = Some(msg);
-                } else if let Some(vs) = self.viewer.as_mut() {
-                    vs.status_message = Some(msg);
+            if let Ok(done) = rx.try_recv() {
+                if let Some(vs) = self.viewer.as_mut() {
+                    // Only if nothing was changed, or another clip opened, since it started.
+                    if let Some((path, _)) = done.video.filter(|(_, edit)| *edit == vs.edit) {
+                        vs.exported = Some(path);
+                    }
+                    if !done.from_share {
+                        vs.status_message = Some(done.message.clone());
+                    }
+                }
+                if done.from_share {
+                    self.share_status = Some(done.message);
                 }
                 self.export_rx = None;
                 self.reload_library();
@@ -613,43 +734,46 @@ impl MetalApp {
                 }
                 ActiveRoute::Viewer(id) => {
                     if let Some(clip) = self.clips.iter().find(|c| c.id == id).cloned() {
-                        let vs = self
-                            .viewer
-                            .get_or_insert_with(|| ViewerState::for_clip(&clip));
-                        if self
-                            .player
-                            .as_ref()
-                            .is_none_or(|p| !p.is_same_clip(&clip.file_path))
-                        {
-                            self.player = Some(ClipPlayer::open(
-                                clip.file_path.clone(),
-                                clip.duration_secs,
-                                clip.fps,
-                                clip.tracks.iter().map(|t| t.stream).collect(),
-                                Arc::clone(&self.mixer),
-                            ));
+                        if self.viewer.is_none() {
+                            self.open_clip_viewer(&clip.id);
                         }
+                        let ready = self.player.as_ref();
+                        if !ready.is_some_and(|p| p.is_same_clip(&clip.file_path)) {
+                            self.open_player(&clip);
+                        }
+                        self.save_edit(&clip);
+                        let (Some(vs), Some(player)) = (self.viewer.as_mut(), self.player.as_mut())
+                        else {
+                            return;
+                        };
                         self.mixer.set_tracks(&vs.tracks);
 
-                        if let Some(player) = self.player.as_mut() {
-                            if let Some(ts) = player.poll_textures(ctx) {
-                                if vs.playing {
-                                    vs.playhead_secs = ts;
-                                }
-                            }
-                            if vs.playing || player.filmstrip_textures.is_empty() {
-                                ctx.request_repaint_after(std::time::Duration::from_millis(16));
-                            }
+                        // The player follows the edit: whatever changed it, show the result.
+                        let changed = !vs.matches(&player.timeline(), &clip);
+                        if changed {
+                            player.set_timeline(vs.timeline(&clip, &self.clips));
                         }
-
-                        let live_tex = self
-                            .player
-                            .as_ref()
-                            .and_then(|p| p.video_texture.as_ref());
-                        let strip_slice = self
-                            .player
-                            .as_ref()
-                            .map_or(&[][..], |p| p.filmstrip_textures.as_slice());
+                        let wanted = (vs.range(), vs.looping);
+                        if vs.playing && vs.drag.is_none() {
+                            if changed || player.playing() != Some(wanted) {
+                                player.play_from(vs.playhead_secs, wanted.0, wanted.1);
+                            }
+                        } else if changed {
+                            player.show(vs.playhead_secs);
+                        }
+                        if let Some(at) = player.poll(ctx) {
+                            vs.playhead_secs = at;
+                        }
+                        if player.finished() {
+                            player.stop_playback();
+                            vs.playing = false;
+                        }
+                        let loading = player.thumbs.poll(ctx) || player.waveforms.is_scanning();
+                        if vs.playing || player.video_texture.is_none() {
+                            ctx.request_repaint_after(std::time::Duration::from_millis(16));
+                        } else if loading || self.export_rx.is_some() {
+                            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+                        }
 
                         let act = show_viewer(
                             ui,
@@ -659,42 +783,33 @@ impl MetalApp {
                             self.status.encoder,
                             self.export_rx.is_some(),
                             &self.mixer,
-                            live_tex,
-                            strip_slice,
+                            player,
                             &mut self.thumbs,
+                            &mut self.blur_presets,
                         );
                         match act {
-                            ViewerAction::TogglePlay => {
-                                if let Some(player) = self.player.as_mut() {
-                                    if vs.playing {
-                                        player.play_from(
-                                            vs.playhead_secs,
-                                            vs.trim_start_secs,
-                                            vs.trim_end_secs,
-                                            vs.looping,
-                                        );
-                                    } else {
-                                        player.stop_playback();
-                                    }
+                            // Playing starts at the top of the next frame.
+                            ViewerAction::TogglePlay if !vs.playing => player.stop_playback(),
+                            ViewerAction::Seek(at) if vs.playing && vs.drag.is_none() => {
+                                player.play_from(at, vs.range(), vs.looping);
+                            }
+                            ViewerAction::Seek(at) => player.show(at),
+                            ViewerAction::AddClip => self.show_add_clip = true,
+                            ViewerAction::SavePresets => {
+                                let path = blur_presets_path(&self.config_path);
+                                if let Err(e) = save_blur_presets(&path, &self.blur_presets) {
+                                    vs.status_message = Some(format!("Preset not saved: {e}"));
                                 }
                             }
-                            ViewerAction::Seek(secs) => {
-                                if let Some(player) = self.player.as_mut() {
-                                    player.seek(
-                                        secs,
-                                        vs.trim_start_secs,
-                                        vs.trim_end_secs,
-                                        vs.looping,
-                                    );
-                                }
-                            }
+                            ViewerAction::SaveAnimation(format) => self.export_animation(format),
                             ViewerAction::SaveTrim => self.export_current_clip(false),
                             ViewerAction::OpenPrepShare => {
                                 self.show_prep_share = true;
                                 self.share_status = None;
                             }
-                            ViewerAction::None => {}
+                            ViewerAction::TogglePlay | ViewerAction::None => {}
                         }
+                        self.save_edit(&clip);
                     } else {
                         self.player = None;
                         self.route = ActiveRoute::Library;
@@ -734,9 +849,30 @@ impl MetalApp {
                 }
             });
 
+        if self.show_add_clip {
+            let open = open_clip.as_ref().zip(self.viewer.as_mut());
+            if let Some((clip, vs)) = open {
+                match show_add_clip_modal(ctx, &clip.game, &self.clips, &mut self.thumbs) {
+                    AddClipAction::Add(id) => {
+                        self.show_add_clip = false;
+                        if let Some(added) = self.clips.iter().find(|c| c.id == id) {
+                            vs.add_clip(clip, added);
+                        }
+                    }
+                    AddClipAction::Close => self.show_add_clip = false,
+                    AddClipAction::None => {}
+                }
+            } else {
+                self.show_add_clip = false;
+            }
+        }
+
         if self.show_prep_share {
+            let open = self.viewer.as_ref().map(|vs| vs.clip_id.clone());
+            let open = self.clips.iter().find(|c| Some(&c.id) == open.as_ref()).cloned();
+            let shareable = open.as_ref().and_then(|clip| self.shareable_file(clip));
             if let Some(vs) = self.viewer.as_mut() {
-                if let Some(clip) = self.clips.iter().find(|c| c.id == vs.clip_id).cloned() {
+                if let Some(clip) = open {
                     let trimmed = vs.trimmed_duration();
                     let act = show_prep_share_modal(
                         ctx,
@@ -747,13 +883,16 @@ impl MetalApp {
                         &mut self.share_platform,
                         &mut vs.target,
                         &mut vs.frame,
+                        shareable.as_deref(),
                         self.share_status.as_deref(),
                     );
                     match act {
                         PrepShareAction::Close => self.show_prep_share = false,
                         PrepShareAction::CompressAndCopy => self.export_current_clip(true),
                         PrepShareAction::RevealInExplorer => {
-                            let _ = reveal_in_explorer(&clip.file_path);
+                            if let Some(file) = &shareable {
+                                let _ = reveal_in_explorer(file);
+                            }
                         }
                         PrepShareAction::OpenWebUploader => {
                             if let Err(e) = open_url(self.share_platform.uploader_url()) {

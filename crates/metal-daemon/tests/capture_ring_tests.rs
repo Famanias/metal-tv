@@ -204,7 +204,7 @@ fn evicted_ring_buffer_remux_rebases_timestamps_to_zero() {
 
     // Frame extraction at t=0.5s must succeed with real pixels
     let job = metal_ffmpeg::job_object::JobObject::new().unwrap();
-    let frame = metal_ffmpeg::preview::decode_single_frame_rgba(&paths, &job, &out_mp4, 0.5, 160, 90);
+    let frame = metal_ffmpeg::preview::decode_thumb_rgba(&paths, &job, &out_mp4, 0.5, (160, 90));
     assert!(
         frame.is_some(),
         "frame extraction at t=0.5s must succeed on rebased MP4"

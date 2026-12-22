@@ -1,11 +1,15 @@
 pub mod app;
 pub mod audio_player;
+pub mod editing;
 pub mod icons;
 pub mod ipc_client;
+pub mod playback;
 pub mod player;
 pub mod qa_seed;
 pub mod theme;
+pub mod thumbs;
 pub mod tray;
 pub mod views;
+pub mod waveforms;
 pub mod widgets;
 pub mod win_shell;

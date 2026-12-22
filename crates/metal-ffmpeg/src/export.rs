@@ -95,7 +95,7 @@ where
     let Some(target_mb) = req.target.target_mb() else {
         let untouched = req.frame == FrameShape::Original && !sources.is_blurred();
         let args = match &req.segments[..] {
-            [_] if untouched => copy_args(req, duration),
+            [_] if untouched => copy_args(req, &sources, duration),
             _ => {
                 let budget = Budget {
                     video_kbps: sources.max_kbps().clamp(4_000, 50_000),
@@ -130,7 +130,7 @@ where
 }
 
 /// One part with its picture copied as it is.
-fn copy_args(req: &ExportRequest, duration: f64) -> Vec<String> {
+fn copy_args(req: &ExportRequest, sources: &Sources, duration: f64) -> Vec<String> {
     let segment = &req.segments[0];
     let mut args: Vec<String> = vec![
         "-ss".into(),
@@ -140,19 +140,19 @@ fn copy_args(req: &ExportRequest, duration: f64) -> Vec<String> {
         "-t".into(),
         format!("{duration:.3}"),
     ];
-    let same_volume = req.tracks.iter().all(|t| (t.volume() - 1.0).abs() < 0.01);
-    if req.tracks.len() <= 1 && same_volume {
+    let tracks = sources.matched(&segment.source, &req.tracks);
+    if tracks.len() <= 1 && tracks.iter().all(|(_, volume)| (volume - 1.0).abs() < 0.01) {
         args.extend(["-c".into(), "copy".into(), "-movflags".into(), "+faststart".into()]);
         return args;
     }
     args.extend(["-c:v".into(), "copy".into(), "-map".into(), "0:v:0".into()]);
     let mut filter = String::new();
     let mut mixed = String::new();
-    for (i, t) in req.tracks.iter().enumerate() {
-        filter += &format!("[0:a:{}]volume={:.3}[t{i}];", t.stream, t.volume());
+    for (i, (stream, volume)) in tracks.iter().enumerate() {
+        filter += &format!("[0:a:{stream}]volume={volume:.3}[t{i}];");
         mixed += &format!("[t{i}]");
     }
-    let count = req.tracks.len();
+    let count = tracks.len();
     filter += &format!(
         "{mixed}amix=inputs={count}:duration=longest:dropout_transition=0:normalize=0[a]"
     );

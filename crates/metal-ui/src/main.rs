@@ -51,6 +51,7 @@ fn main() -> eframe::Result<()> {
             app.tray.attach_event_handlers(cc.egui_ctx.clone());
 
             if let Some(screen) = qa_screen.as_deref() {
+                app.mixer.quiet.store(true, std::sync::atomic::Ordering::Relaxed);
                 match screen {
                     "empty" => {
                         app.clips.clear();
@@ -71,6 +72,21 @@ fn main() -> eframe::Result<()> {
                         }
                         if let Some(first_id) = app.clips.first().map(|c| c.id.clone()) {
                             app.open_clip_viewer(&first_id);
+                        }
+                    }
+                    "viewer-blur" | "viewer-edit" | "add-clip" => {
+                        if let Some(clip) = app.clips.first().cloned() {
+                            app.open_clip_viewer(&clip.id);
+                            app.show_add_clip = screen == "add-clip";
+                            if let Some(vs) = app.viewer.as_mut() {
+                                vs.playing = false;
+                                vs.blur.open = screen == "viewer-blur";
+                                if screen != "viewer-blur" {
+                                    vs.start_editing(&clip);
+                                }
+                                // The picture is decoded once the player is told to show it.
+                                app.player = None;
+                            }
                         }
                     }
                     "prep-share" => {

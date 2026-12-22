@@ -29,6 +29,19 @@ impl Segment {
     }
 }
 
+/// Part playing at `at` seconds into the joined result, and where that part starts.
+pub fn locate(segments: &[Segment], at: f64) -> Option<(usize, f64)> {
+    let mut from = 0.0;
+    for (i, segment) in segments.iter().enumerate() {
+        let to = from + segment.duration();
+        if at < to || i + 1 == segments.len() {
+            return Some((i, from));
+        }
+        from = to;
+    }
+    None
+}
+
 pub fn total_duration(segments: &[Segment]) -> f64 {
     segments.iter().map(Segment::duration).sum()
 }
@@ -119,22 +132,9 @@ impl EditList {
         write_json(&path, &stored)
     }
 
-    /// Part playing at `at` seconds into the joined result, and where that part starts.
-    pub fn locate(&self, at: f64) -> Option<(usize, f64)> {
-        let mut from = 0.0;
-        for (i, segment) in self.segments.iter().enumerate() {
-            let to = from + segment.duration();
-            if at < to || i + 1 == self.segments.len() {
-                return Some((i, from));
-            }
-            from = to;
-        }
-        None
-    }
-
     /// Cuts the part at `at` in two. False when that would leave a sliver.
     pub fn split(&mut self, at: f64, fps: u32) -> bool {
-        let Some((i, from)) = self.locate(at) else {
+        let Some((i, from)) = locate(&self.segments, at) else {
             return false;
         };
         let segment = self.segments[i].clone();

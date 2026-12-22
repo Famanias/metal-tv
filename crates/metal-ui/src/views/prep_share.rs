@@ -13,6 +13,7 @@ use egui::{
     Ui, WidgetInfo, WidgetType,
 };
 use metal_core::edit::FrameShape;
+use std::path::Path;
 use metal_core::models::{ClipMetadata, EncoderKind, ExportTarget};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -129,6 +130,7 @@ pub fn show_prep_share_modal(
     platform: &mut SharePlatform,
     target: &mut ExportTarget,
     frame: &mut FrameShape,
+    shareable: Option<&Path>,
     status_msg: Option<&str>,
 ) -> PrepShareAction {
     let (mut action, dismissed) = modal(ctx, "prep_share_modal", MODAL_W, |ui| {
@@ -209,7 +211,11 @@ pub fn show_prep_share_modal(
                     );
                 });
                 summary_row(ui, "Local File", |ui| {
-                    let path = clip.file_path.to_string_lossy();
+                    let Some(path) = shareable.map(Path::to_string_lossy) else {
+                        let text = "Parts are hidden, so export it first";
+                        ui.label(RichText::new(text).size(12.0).color(ACCENT_AMBER));
+                        return;
+                    };
                     ui.label(
                         RichText::new(elide_middle(&path, 56))
                             .font(mono(11.0))
@@ -237,7 +243,7 @@ pub fn show_prep_share_modal(
                 .icon(VectorIcon::Folder)
                 .width(w)
                 .height(34.0);
-            if ui.add(reveal).clicked() {
+            if ui.add_enabled(shareable.is_some(), reveal).clicked() {
                 action = PrepShareAction::RevealInExplorer;
             }
             let web = Button::new(ButtonKind::Secondary, "Open Web Uploader")

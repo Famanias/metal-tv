@@ -12,7 +12,13 @@ fn mixer_applies_each_tracks_volume_and_mute() {
     tracks[0].gain = 0.5;
     tracks[2].muted = true;
     mixer.set_tracks(&tracks);
-    mixer.push(&[[0.4, 0.4, 0.2, 0.1, 0.3, 0.3]]);
+    let run = mixer.restart();
+    let old = run - 1;
+    assert_eq!(mixer.push(old, &[[1.0; 8]]), None, "a run that's over can't add sound");
+    mixer.push(run, &[[0.4, 0.4, 0.2, 0.1, 0.3, 0.3, 0.0, 0.0]]);
+    mixer.render_stereo(&mut [0.0; 4]);
+    assert_eq!(mixer.clock(), 0.0, "held until released");
+    mixer.release(run);
 
     let mut out = [9.0_f32; 4];
     mixer.render_stereo(&mut out);
@@ -137,9 +143,9 @@ fn library_enrichment_and_viewer_probe_real_mp4_without_sidecar() {
     );
     let player = app.player.as_ref().expect("clip player");
     assert!(
-        player.duration_secs >= 3.5,
+        player.timeline().total() >= 3.5,
         "player duration_secs should be ~4.0s, got {}",
-        player.duration_secs
+        player.timeline().total()
     );
     app.player = None;
 

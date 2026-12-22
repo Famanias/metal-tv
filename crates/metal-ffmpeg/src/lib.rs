@@ -10,3 +10,4 @@ pub mod preview;
 pub mod probe;
 pub mod render;
 pub mod thumbnail;
+pub mod waveform;

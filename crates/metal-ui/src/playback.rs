@@ -1,0 +1,432 @@
+//! Plays a list of clip parts as one video. The sound is the clock: the picture shown is always
+//! the one that belongs to the sound being heard. FFmpeg for the next part is started ahead of
+//! time and waits with its first frame ready, so a cut doesn't have to wait for it.
+
+use crate::audio_player::{Frame, TrackMixer, SAMPLE_RATE};
+use metal_core::edit::{locate, total_duration, BlurBox, FrameShape, Segment};
+use metal_core::models::AudioTrack;
+use metal_ffmpeg::discovery::FfmpegPaths;
+use metal_ffmpeg::job_object::{JobError, JobObject};
+use metal_ffmpeg::preview::{
+    decode_single_frame_rgba, spawn_audio_preview, spawn_video_preview,
+};
+use metal_ffmpeg::render::{fit, Picture, Size};
+use std::collections::{HashMap, VecDeque};
+use std::io::Read;
+use std::path::PathBuf;
+use std::process::{Child, ChildStdout};
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TryRecvError};
+use std::sync::Arc;
+use std::time::Duration;
+
+/// Largest preview picture.
+const ROOM: Size = (854, 480);
+pub const PREVIEW_FPS: u32 = 30;
+/// How far ahead of a cut the next part is opened.
+const OPEN_AHEAD_SECS: f64 = 3.0;
+/// Each open part holds a decoder, so very short parts don't all open at once.
+const MAX_AHEAD: usize = 4;
+/// Sound kept ready, about a third of a second.
+const SOUND_AHEAD: usize = 16_000;
+/// Pictures kept ready, about a quarter of a second.
+const PICTURES_AHEAD: usize = 8;
+
+/// What the player needs to know about one video.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Source {
+    pub title: String,
+    pub size: Size,
+    /// Its tracks, each with its position in the mixer.
+    pub tracks: Vec<(usize, AudioTrack)>,
+    /// Everything to hide in it.
+    pub boxes: Vec<BlurBox>,
+}
+
+/// Parts to play one after another, and how they look.
+#[derive(Debug, Clone, Default)]
+pub struct Timeline {
+    pub segments: Vec<Segment>,
+    pub frame: FrameShape,
+    /// Boxes drawn for this edit. Each source lists the ones that apply to it.
+    pub blur: Vec<BlurBox>,
+    pub sources: HashMap<PathBuf, Source>,
+}
+
+impl Timeline {
+    pub fn total(&self) -> f64 {
+        total_duration(&self.segments)
+    }
+
+    /// Preview size, shaped like the export: the first part decides.
+    pub fn canvas(&self) -> Size {
+        let first = self.segments.first().and_then(|s| self.sources.get(&s.source));
+        match (self.frame, first) {
+            (FrameShape::Original, Some(source)) => fit(source.size, ROOM),
+            (FrameShape::Original, None) => ROOM,
+            (FrameShape::Vertical, _) => fit((1080, 1920), ROOM),
+        }
+    }
+
+    fn picture(&self, source: &PathBuf) -> Option<Picture<'_>> {
+        let source = self.sources.get(source)?;
+        Some(Picture {
+            src: source.size,
+            boxes: &source.boxes,
+            frame: self.frame,
+            out: self.canvas(),
+            fps: PREVIEW_FPS,
+        })
+    }
+
+    /// Decodes the picture at `at` seconds.
+    pub fn still(&self, paths: &FfmpegPaths, job: &JobObject, at: f64) -> Option<Picked> {
+        let at = at.clamp(0.0, (self.total() - 1.0 / 30.0).max(0.0));
+        let (i, from) = locate(&self.segments, at)?;
+        let segment = &self.segments[i];
+        let picture = self.picture(&segment.source)?;
+        let secs = segment.start + at - from;
+        let rgba = decode_single_frame_rgba(paths, job, &segment.source, secs, &picture)?;
+        Some(Picked {
+            size: picture.out,
+            rgba,
+            at,
+            due: 0.0,
+        })
+    }
+}
+
+/// A decoded picture.
+pub struct Picked {
+    pub size: Size,
+    pub rgba: Vec<u8>,
+    /// Its moment on the timeline.
+    pub at: f64,
+    /// When to show it, in seconds since playback started.
+    pub due: f64,
+}
+
+/// An uninterrupted stretch of one source.
+#[derive(Debug, Clone, PartialEq)]
+struct Piece {
+    source: PathBuf,
+    start: f64,
+    secs: f64,
+    /// Where it sits on the timeline.
+    at: f64,
+}
+
+/// The pieces between a moment and the end of the range, then the range again if it loops.
+struct Pieces {
+    timeline: Arc<Timeline>,
+    at: f64,
+    range: (f64, f64),
+    looping: bool,
+}
+
+impl Iterator for Pieces {
+    type Item = Piece;
+
+    fn next(&mut self) -> Option<Piece> {
+        const SLIVER: f64 = 0.001;
+        if self.range.1 - self.at < SLIVER {
+            if !self.looping || self.range.1 - self.range.0 < SLIVER {
+                return None;
+            }
+            self.at = self.range.0;
+        }
+        // A hair past a cut belongs to the part after it.
+        let (i, from) = locate(&self.timeline.segments, self.at + SLIVER)?;
+        let segment = &self.timeline.segments[i];
+        let into = (self.at - from).max(0.0);
+        let secs = (segment.duration() - into).min(self.range.1 - self.at);
+        let at = self.at;
+        self.at += secs.max(SLIVER);
+        Some(Piece {
+            source: segment.source.clone(),
+            start: segment.start + into,
+            secs,
+            at,
+        })
+    }
+}
+
+/// A piece whose FFmpeg is running. Dropping it ends the process.
+struct Open {
+    piece: Piece,
+    /// When it starts, in seconds since playback started.
+    due: f64,
+    out: Option<ChildStdout>,
+    _job: Option<JobObject>,
+}
+
+type Spawn = Box<dyn Fn(&JobObject, &Piece) -> Option<Result<Child, JobError>> + Send>;
+
+/// Hands out pieces in order, each opened ahead of when it's needed.
+struct Feed {
+    pieces: Pieces,
+    spawn: Spawn,
+    ahead: VecDeque<Open>,
+    planned: f64,
+}
+
+impl Feed {
+    fn new(pieces: Pieces, spawn: Spawn) -> Self {
+        Self {
+            pieces,
+            spawn,
+            ahead: VecDeque::new(),
+            planned: 0.0,
+        }
+    }
+
+    /// Opens whatever starts soon after `now`.
+    fn look_ahead(&mut self, now: f64) {
+        while self.ahead.len() < MAX_AHEAD && self.planned - now < OPEN_AHEAD_SECS {
+            let Some(piece) = self.pieces.next() else {
+                return;
+            };
+            let job = JobObject::new().ok();
+            let child = job.as_ref().and_then(|j| (self.spawn)(j, &piece)?.ok());
+            let due = self.planned;
+            self.planned += piece.secs;
+            self.ahead.push_back(Open {
+                piece,
+                due,
+                out: child.and_then(|mut c| c.stdout.take()),
+                _job: job,
+            });
+        }
+    }
+
+    fn next(&mut self) -> Option<Open> {
+        self.look_ahead(self.ahead.front().map_or(self.planned, |o| o.due));
+        self.ahead.pop_front()
+    }
+}
+
+/// Starts the clock once both the sound and the picture have something ready.
+struct Gate {
+    mixer: Arc<TrackMixer>,
+    run: u64,
+    ready: AtomicU8,
+}
+
+impl Gate {
+    fn ready(&self) {
+        if self.ready.fetch_add(1, Ordering::AcqRel) == 1 {
+            self.mixer.release(self.run);
+        }
+    }
+}
+
+/// One run of playback. Dropping it stops everything it started.
+pub struct Playback {
+    pub range: (f64, f64),
+    pub looping: bool,
+    mixer: Arc<TrackMixer>,
+    pictures: Receiver<Picked>,
+    next: Option<Picked>,
+    /// Length of the whole run, when it doesn't loop.
+    ends_after: Option<f64>,
+}
+
+impl Playback {
+    pub fn start(
+        paths: &FfmpegPaths,
+        timeline: &Arc<Timeline>,
+        mixer: &Arc<TrackMixer>,
+        at: f64,
+        range: (f64, f64),
+        looping: bool,
+    ) -> Self {
+        let at = if at < range.0 || at > range.1 - 0.05 { range.0 } else { at };
+        let pieces = || Pieces {
+            timeline: Arc::clone(timeline),
+            at,
+            range,
+            looping,
+        };
+        let run = mixer.restart();
+        let gate = Arc::new(Gate {
+            mixer: Arc::clone(mixer),
+            run,
+            ready: AtomicU8::new(0),
+        });
+
+        let (tx, pictures) = sync_channel(PICTURES_AHEAD);
+        let (shown, ffmpeg) = (Arc::clone(timeline), paths.clone());
+        let spawn: Spawn = Box::new(move |job, piece| {
+            let picture = shown.picture(&piece.source)?;
+            Some(spawn_video_preview(&ffmpeg, job, &piece.source, piece.start, &picture))
+        });
+        let (feed, size, opened) = (Feed::new(pieces(), spawn), timeline.canvas(), Arc::clone(&gate));
+        std::thread::spawn(move || feed_pictures(feed, size, &tx, &opened));
+
+        let (heard, ffmpeg) = (Arc::clone(timeline), paths.clone());
+        let spawn: Spawn = Box::new(move |job, piece| {
+            let source = heard.sources.get(&piece.source).filter(|s| !s.tracks.is_empty())?;
+            let streams: Vec<u32> = source.tracks.iter().map(|(_, t)| t.stream).collect();
+            Some(spawn_audio_preview(&ffmpeg, job, &piece.source, piece.start, &streams))
+        });
+        let (feed, heard) = (Feed::new(pieces(), spawn), Arc::clone(timeline));
+        std::thread::spawn(move || feed_sound(feed, &heard, &gate));
+
+        Self {
+            range,
+            looping,
+            mixer: Arc::clone(mixer),
+            pictures,
+            next: None,
+            ends_after: (!looping).then_some(range.1 - at),
+        }
+    }
+
+    /// The newest picture that's due, if there's one that hasn't been shown.
+    pub fn poll(&mut self) -> Option<Picked> {
+        let now = self.mixer.clock();
+        let mut due = None;
+        loop {
+            if self.next.is_none() {
+                self.next = self.pictures.try_recv().ok();
+            }
+            match self.next.take() {
+                Some(picture) if picture.due <= now => due = Some(picture),
+                later => {
+                    self.next = later;
+                    return due;
+                }
+            }
+        }
+    }
+
+    /// Whether it has played to the end.
+    pub fn finished(&mut self) -> bool {
+        self.ends_after.is_some_and(|secs| self.mixer.clock() >= secs - 0.02)
+            && self.next.is_none()
+            && matches!(self.pictures.try_recv(), Err(TryRecvError::Disconnected))
+    }
+}
+
+impl Drop for Playback {
+    fn drop(&mut self) {
+        // Ends the sound thread; the picture thread ends when its channel closes.
+        self.mixer.restart();
+    }
+}
+
+fn feed_pictures(mut feed: Feed, size: Size, tx: &SyncSender<Picked>, gate: &Gate) {
+    let mut waiting = Some(gate);
+    let mut buf = vec![0u8; (size.0 * size.1 * 4) as usize];
+    while let Some(Open { piece, due, mut out, _job }) = feed.next() {
+        let frames = (piece.secs * f64::from(PREVIEW_FPS) - 0.01).ceil() as u32;
+        for k in 0..frames {
+            if !out.as_mut().is_some_and(|o| o.read_exact(&mut buf).is_ok()) {
+                break;
+            }
+            let into = f64::from(k) / f64::from(PREVIEW_FPS);
+            let picture = Picked {
+                size,
+                rgba: buf.clone(),
+                at: piece.at + into,
+                due: due + into,
+            };
+            if tx.send(picture).is_err() {
+                return;
+            }
+            if let Some(gate) = waiting.take() {
+                gate.ready();
+            }
+            feed.look_ahead(due + into);
+        }
+        // Nothing to show here, such as a missing file. The sound still sets the pace.
+        if let Some(gate) = waiting.take() {
+            gate.ready();
+        }
+    }
+}
+
+fn feed_sound(mut feed: Feed, timeline: &Timeline, gate: &Gate) {
+    const CHUNK: usize = 1024;
+    let mut waiting = Some(gate);
+    while let Some(Open { piece, due, mut out, _job }) = feed.next() {
+        let slots: Vec<usize> = timeline
+            .sources
+            .get(&piece.source)
+            .map(|s| s.tracks.iter().map(|(slot, _)| *slot).collect())
+            .unwrap_or_default();
+        let at = |secs: f64| (secs * f64::from(SAMPLE_RATE)).round() as usize;
+        // Counted from the start of the run, so rounding never adds up.
+        let mut left = at(due + piece.secs) - at(due);
+        let mut bytes = vec![0u8; CHUNK * slots.len().max(1) * 8];
+        while left > 0 {
+            let count = left.min(CHUNK);
+            let wanted = &mut bytes[..count * slots.len() * 8];
+            // Sound that ends early, or isn't there, goes on as silence.
+            if !out.as_mut().is_some_and(|o| o.read_exact(wanted).is_ok()) {
+                out = None;
+                wanted.fill(0);
+            }
+            let mut frames = vec![Frame::default(); count];
+            if !slots.is_empty() {
+                for (frame, raw) in frames.iter_mut().zip(wanted.chunks_exact(slots.len() * 8)) {
+                    for (slot, lr) in slots.iter().zip(raw.chunks_exact(8)) {
+                        frame[slot * 2] = f32::from_le_bytes([lr[0], lr[1], lr[2], lr[3]]);
+                        frame[slot * 2 + 1] = f32::from_le_bytes([lr[4], lr[5], lr[6], lr[7]]);
+                    }
+                }
+            }
+            left -= count;
+            let Some(mut buffered) = gate.mixer.push(gate.run, &frames) else {
+                return;
+            };
+            if buffered > SOUND_AHEAD / 4 {
+                if let Some(gate) = waiting.take() {
+                    gate.ready();
+                }
+            }
+            feed.look_ahead(due + piece.secs - left as f64 / f64::from(SAMPLE_RATE));
+            while buffered > SOUND_AHEAD {
+                std::thread::sleep(Duration::from_millis(10));
+                match gate.mixer.push(gate.run, &[]) {
+                    Some(n) => buffered = n,
+                    None => return,
+                }
+            }
+        }
+    }
+    if let Some(gate) = waiting {
+        gate.ready();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pieces_follow_the_cuts_and_loop_inside_the_range() {
+        let timeline = Arc::new(Timeline {
+            segments: vec![Segment::new("a", 10.0, 12.0), Segment::new("b", 0.0, 3.0)],
+            ..Timeline::default()
+        });
+        let pieces = Pieces {
+            timeline: Arc::clone(&timeline),
+            at: 1.5,
+            range: (1.0, 4.0),
+            looping: true,
+        };
+        let got: Vec<_> = pieces.take(4).map(|p| (p.source, p.start, p.secs, p.at)).collect();
+        assert_eq!(
+            got,
+            [
+                ("a".into(), 11.5, 0.5, 1.5),
+                ("b".into(), 0.0, 2.0, 2.0),
+                ("a".into(), 11.0, 1.0, 1.0),
+                ("b".into(), 0.0, 2.0, 2.0),
+            ]
+        );
+        let once = Pieces { timeline, at: 4.0, range: (0.0, 5.0), looping: false };
+        assert_eq!(once.count(), 1);
+    }
+}

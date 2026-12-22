@@ -1,386 +1,197 @@
-use crate::audio_player::{Frame, TrackMixer, MAX_TRACKS};
+use crate::audio_player::{TrackMixer, SAMPLE_RATE};
+use crate::playback::{Picked, Playback, Timeline};
+use crate::thumbs::Thumbs;
+use crate::waveforms::Waveforms;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use metal_core::models::AudioTrack;
 use metal_ffmpeg::discovery::{discover_ffmpeg, FfmpegPaths};
 use metal_ffmpeg::job_object::JobObject;
-use metal_ffmpeg::preview::{
-    decode_single_frame_rgba, extract_filmstrip_rgba, spawn_audio_preview, spawn_video_preview,
-};
-use metal_ffmpeg::probe::probe_media;
-use std::io::Read;
+use metal_ffmpeg::waveform::Waveform;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
+use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-pub const PREVIEW_W: u32 = 854;
-pub const PREVIEW_H: u32 = 480;
-pub const FILMSTRIP_COUNT: usize = 9;
-pub const FILMSTRIP_W: u32 = 128;
-pub const FILMSTRIP_H: u32 = 72;
+/// A still picture to decode: which request it is, what's on the timeline, and the moment.
+type StillRequest = (u64, Arc<Timeline>, f64);
 
-#[derive(Clone)]
-pub struct DecodedFrame {
-    pub width: u32,
-    pub height: u32,
-    pub rgba: Vec<u8>,
-    pub timestamp_secs: f64,
-    pub generation: u64,
-}
-
-/// Real FFmpeg-backed video + multi-track audio clip player with instant seek and filmstrip extraction.
+/// Plays the open clip or edit, and decodes what the timeline shows of it.
 /// All child FFmpeg processes run inside Win32 `JobObject`s so stopping or dropping guarantees 0 orphans.
 pub struct ClipPlayer {
     pub clip_path: PathBuf,
-    pub duration_secs: f64,
-    pub fps: u32,
-    /// Audio streams to play, in mixer order.
-    streams: Vec<u32>,
+    pub thumbs: Thumbs,
+    pub waveforms: Waveforms,
+    pub video_texture: Option<egui::TextureHandle>,
+    timeline: Arc<Timeline>,
     paths: Option<FfmpegPaths>,
     mixer: Arc<TrackMixer>,
-    _audio_stream: Option<cpal::Stream>,
-    stop_stream: Arc<AtomicBool>,
-    generation: Arc<AtomicU64>,
-    latest_frame: Arc<Mutex<Option<DecodedFrame>>>,
-    filmstrip_rgba: Arc<Mutex<Vec<Vec<u8>>>>,
-    last_uploaded_gen: u64,
-    pub video_texture: Option<egui::TextureHandle>,
-    pub filmstrip_textures: Vec<egui::TextureHandle>,
-    pub is_playing: bool,
+    _output: Output,
+    playback: Option<Playback>,
+    ask_still: Sender<StillRequest>,
+    stills: Receiver<(u64, Picked)>,
+    /// Number of the newest still asked for. Older ones that arrive late aren't shown.
+    still: u64,
 }
 
-impl ClipPlayer {
-    pub fn open(
-        clip_path: PathBuf,
-        duration_secs: f64,
-        fps: u32,
-        mut streams: Vec<u32>,
-        mixer: Arc<TrackMixer>,
-    ) -> Self {
-        streams.truncate(MAX_TRACKS);
-        let paths = discover_ffmpeg().ok();
-        let resolved_duration = if duration_secs > 0.1 {
-            duration_secs
-        } else if let Some(ref p) = paths {
-            probe_media(p, &clip_path)
-                .map(|m| m.duration_secs)
-                .unwrap_or(0.0)
-        } else {
-            0.0
-        };
-        let audio_stream = Self::try_open_cpal_output(Arc::clone(&mixer));
+/// Where the sound goes.
+enum Output {
+    Device { _stream: cpal::Stream },
+    /// Without a sound device, a thread plays to nowhere in real time so the clock still runs.
+    Silent { _stop: Sender<()> },
+}
 
-        let mut player = Self {
-            clip_path: clip_path.clone(),
-            duration_secs: resolved_duration.max(0.2),
-            fps: fps.clamp(15, 60),
-            streams,
-            paths: paths.clone(),
-            mixer,
-            _audio_stream: audio_stream,
-            stop_stream: Arc::new(AtomicBool::new(false)),
-            generation: Arc::new(AtomicU64::new(0)),
-            latest_frame: Arc::new(Mutex::new(None)),
-            filmstrip_rgba: Arc::new(Mutex::new(Vec::new())),
-            last_uploaded_gen: 0,
-            video_texture: None,
-            filmstrip_textures: Vec::new(),
-            is_playing: false,
-        };
-
-        // Spawn background filmstrip extraction
-        if let Some(p) = paths {
-            let strip_arc = Arc::clone(&player.filmstrip_rgba);
-            let media = clip_path;
-            let dur = player.duration_secs;
-            std::thread::spawn(move || {
-                if let Ok(job) = JobObject::new() {
-                    let frames = extract_filmstrip_rgba(
-                        &p,
-                        &job,
-                        &media,
-                        dur,
-                        FILMSTRIP_COUNT,
-                        FILMSTRIP_W,
-                        FILMSTRIP_H,
-                    );
-                    if let Ok(mut guard) = strip_arc.lock() {
-                        *guard = frames;
-                    }
-                }
-            });
+impl Output {
+    fn open(mixer: &Arc<TrackMixer>) -> Self {
+        mixer.device_lost.store(false, Ordering::Relaxed);
+        let quiet = mixer.quiet.load(Ordering::Relaxed);
+        if let Some(stream) = (!quiet).then(|| Self::open_device(mixer)).flatten() {
+            return Self::Device { _stream: stream };
         }
-
-        // Start playing immediately from 0.0
-        player.play_from(0.0, 0.0, player.duration_secs, true);
-        player
+        let (stop, stopped) = channel::<()>();
+        let mixer = Arc::clone(mixer);
+        std::thread::spawn(move || {
+            let (start, mut done) = (Instant::now(), 0u64);
+            let wait = Duration::from_millis(10);
+            while stopped.recv_timeout(wait) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                let due = (start.elapsed().as_secs_f64() * f64::from(SAMPLE_RATE)) as u64;
+                mixer.render_stereo(&mut vec![0.0; (due - done) as usize * 2]);
+                done = due;
+            }
+        });
+        Self::Silent { _stop: stop }
     }
 
-    fn try_open_cpal_output(mixer: Arc<TrackMixer>) -> Option<cpal::Stream> {
-        let host = cpal::default_host();
-        let device = host.default_output_device()?;
+    fn open_device(mixer: &Arc<TrackMixer>) -> Option<cpal::Stream> {
+        let device = cpal::default_host().default_output_device()?;
         let config = cpal::StreamConfig {
             channels: 2,
-            sample_rate: cpal::SampleRate(48_000),
+            sample_rate: cpal::SampleRate(SAMPLE_RATE),
             buffer_size: cpal::BufferSize::Default,
         };
+        let (play, lost) = (Arc::clone(mixer), Arc::clone(mixer));
         let stream = device
             .build_output_stream(
                 &config,
-                move |data: &mut [f32], _| {
-                    mixer.render_stereo(data);
-                },
-                |_err| {},
+                move |data: &mut [f32], _| play.render_stereo(data),
+                move |_err| lost.device_lost.store(true, Ordering::Relaxed),
                 None,
             )
             .ok()?;
         stream.play().ok()?;
         Some(stream)
     }
+}
+
+impl ClipPlayer {
+    pub fn open(clip_path: PathBuf, timeline: Timeline, mixer: Arc<TrackMixer>) -> Self {
+        let paths = discover_ffmpeg().ok();
+        let (ask_still, asked) = channel::<StillRequest>();
+        let (tx, stills) = channel();
+        let ffmpeg = paths.clone();
+        std::thread::spawn(move || {
+            let Some((paths, job)) = ffmpeg.zip(JobObject::new().ok()) else {
+                return;
+            };
+            while let Ok(first) = asked.recv() {
+                // While scrubbing only the latest position matters.
+                let (id, timeline, at) = asked.try_iter().last().unwrap_or(first);
+                if let Some(picture) = timeline.still(&paths, &job, at) {
+                    if tx.send((id, picture)).is_err() {
+                        break;
+                    }
+                }
+            }
+        });
+        Self {
+            clip_path,
+            thumbs: Thumbs::new(paths.clone()),
+            waveforms: Waveforms::new(paths.clone()),
+            video_texture: None,
+            timeline: Arc::new(timeline),
+            paths,
+            _output: Output::open(&mixer),
+            mixer,
+            playback: None,
+            ask_still,
+            stills,
+            still: 0,
+        }
+    }
+
+    pub fn timeline(&self) -> Arc<Timeline> {
+        Arc::clone(&self.timeline)
+    }
+
+    /// What's known so far of the waveform of one of the timeline's videos.
+    pub fn waveform(&mut self, source: &Path) -> Arc<Mutex<Waveform>> {
+        let tracks: Vec<AudioTrack> = match self.timeline.sources.get(source) {
+            Some(known) => known.tracks.iter().map(|(_, track)| *track).collect(),
+            None => Vec::new(),
+        };
+        self.waveforms.get(source, &tracks)
+    }
+
+    /// Changes what's on the timeline. Follow with `play_from` or `show`.
+    pub fn set_timeline(&mut self, timeline: Timeline) {
+        self.timeline = Arc::new(timeline);
+    }
+
+    pub fn play_from(&mut self, at: f64, range: (f64, f64), looping: bool) {
+        self.stop_playback();
+        self.still += 1;
+        if let Some(paths) = &self.paths {
+            let (timeline, mixer) = (&self.timeline, &self.mixer);
+            self.playback = Some(Playback::start(paths, timeline, mixer, at, range, looping));
+        }
+    }
 
     pub fn stop_playback(&mut self) {
-        self.stop_stream.store(true, Ordering::SeqCst);
-        self.is_playing = false;
+        self.playback = None;
     }
 
-    pub fn play_from(&mut self, start_secs: f64, trim_start: f64, trim_end: f64, looping: bool) {
-        self.stop_stream.store(true, Ordering::SeqCst);
-        let Some(paths) = self.paths.clone() else {
-            return;
-        };
-
-        let stop = Arc::new(AtomicBool::new(false));
-        self.stop_stream = Arc::clone(&stop);
-        self.is_playing = true;
-
-        let media = self.clip_path.clone();
-        let fps = self.fps.min(30); // 30fps preview is smooth and lightweight
-        let streams = self.streams.clone();
-        let latest = Arc::clone(&self.latest_frame);
-        let gen = Arc::clone(&self.generation);
-        let mixer = Arc::clone(&self.mixer);
-
-        // Video streaming thread
-        let stop_v = Arc::clone(&stop);
-        let paths_v = paths.clone();
-        let media_v = media.clone();
-        std::thread::spawn(move || {
-            let mut cur_start = start_secs.clamp(trim_start, trim_end);
-            let frame_bytes = (PREVIEW_W * PREVIEW_H * 4) as usize;
-            let frame_dur = Duration::from_secs_f64(1.0 / f64::from(fps));
-
-            loop {
-                if stop_v.load(Ordering::Relaxed) {
-                    break;
-                }
-                let Ok(job) = JobObject::new() else { break };
-                let Ok(mut child) = spawn_video_preview(
-                    &paths_v,
-                    &job,
-                    &media_v,
-                    cur_start,
-                    PREVIEW_W,
-                    PREVIEW_H,
-                    fps,
-                ) else {
-                    break;
-                };
-                let Some(mut stdout) = child.stdout.take() else {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    break;
-                };
-
-                let stream_start = Instant::now();
-                let mut frame_idx = 0u64;
-                let mut buf = vec![0u8; frame_bytes];
-
-                while !stop_v.load(Ordering::Relaxed) {
-                    if stdout.read_exact(&mut buf).is_err() {
-                        break;
-                    }
-                    let ts = cur_start + (frame_idx as f64) / f64::from(fps);
-                    if ts > trim_end {
-                        break;
-                    }
-                    let g = gen.fetch_add(1, Ordering::Relaxed) + 1;
-                    if let Ok(mut guard) = latest.lock() {
-                        *guard = Some(DecodedFrame {
-                            width: PREVIEW_W,
-                            height: PREVIEW_H,
-                            rgba: buf.clone(),
-                            timestamp_secs: ts,
-                            generation: g,
-                        });
-                    }
-                    frame_idx += 1;
-                    let target_elapsed = frame_dur.mul_f64(frame_idx as f64);
-                    if let Some(rem) = target_elapsed.checked_sub(stream_start.elapsed()) {
-                        std::thread::sleep(rem);
-                    }
-                }
-
-                let _ = child.kill();
-                let _ = child.wait();
-
-                if !looping || stop_v.load(Ordering::Relaxed) {
-                    break;
-                }
-                cur_start = trim_start;
-            }
-        });
-
-        if streams.is_empty() {
-            return;
-        }
-        // Audio streaming thread (f32le, two channels per track -> TrackMixer)
-        let stop_a = Arc::clone(&stop);
-        std::thread::spawn(move || {
-            let mut cur_start = start_secs.clamp(trim_start, trim_end);
-            let frame_bytes = streams.len() * 2 * 4;
-            let mut chunk = vec![0u8; 1024 * frame_bytes];
-
-            loop {
-                if stop_a.load(Ordering::Relaxed) {
-                    break;
-                }
-                let Ok(job) = JobObject::new() else { break };
-                let Ok(mut child) = spawn_audio_preview(&paths, &job, &media, cur_start, &streams)
-                else {
-                    break;
-                };
-                let Some(mut stdout) = child.stdout.take() else {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    break;
-                };
-
-                while !stop_a.load(Ordering::Relaxed) {
-                    // Pace audio feeder so ring buffer stays around ~200ms
-                    while mixer.buffered_frames() > 16_000 && !stop_a.load(Ordering::Relaxed) {
-                        std::thread::sleep(Duration::from_millis(10));
-                    }
-                    if stop_a.load(Ordering::Relaxed) {
-                        break;
-                    }
-                    if stdout.read_exact(&mut chunk).is_err() {
-                        break;
-                    }
-                    let frames: Vec<Frame> = chunk
-                        .chunks_exact(frame_bytes)
-                        .map(|bytes| {
-                            let mut frame = Frame::default();
-                            for (sample, b) in frame.iter_mut().zip(bytes.chunks_exact(4)) {
-                                *sample = f32::from_le_bytes(b.try_into().unwrap());
-                            }
-                            frame
-                        })
-                        .collect();
-                    mixer.push(&frames);
-                }
-
-                let _ = child.kill();
-                let _ = child.wait();
-
-                if !looping || stop_a.load(Ordering::Relaxed) {
-                    break;
-                }
-                cur_start = trim_start;
-            }
-        });
+    /// Stops and shows the exact frame at `at`.
+    pub fn show(&mut self, at: f64) {
+        self.stop_playback();
+        self.still += 1;
+        let _ = self.ask_still.send((self.still, Arc::clone(&self.timeline), at));
     }
 
-    /// Seeks immediately to `target_secs`. If playing, restarts the stream there;
-    /// if paused, decodes the exact single frame on a background thread.
-    pub fn seek(&mut self, target_secs: f64, trim_start: f64, trim_end: f64, looping: bool) {
-        let clamped = target_secs.clamp(0.0, self.duration_secs);
-        if self.is_playing {
-            self.play_from(clamped, trim_start, trim_end, looping);
-            return;
-        }
-        self.stop_stream.store(true, Ordering::SeqCst);
-        let Some(paths) = self.paths.clone() else {
-            return;
-        };
-        let media = self.clip_path.clone();
-        let latest = Arc::clone(&self.latest_frame);
-        let gen = Arc::clone(&self.generation);
-
-        std::thread::spawn(move || {
-            if let Ok(job) = JobObject::new() {
-                if let Some(rgba) =
-                    decode_single_frame_rgba(&paths, &job, &media, clamped, PREVIEW_W, PREVIEW_H)
-                {
-                    let g = gen.fetch_add(1, Ordering::Relaxed) + 1;
-                    if let Ok(mut guard) = latest.lock() {
-                        *guard = Some(DecodedFrame {
-                            width: PREVIEW_W,
-                            height: PREVIEW_H,
-                            rgba,
-                            timestamp_secs: clamped,
-                            generation: g,
-                        });
-                    }
-                }
-            }
-        });
+    /// The range and looping of what's playing now.
+    pub fn playing(&self) -> Option<((f64, f64), bool)> {
+        self.playback.as_ref().map(|p| (p.range, p.looping))
     }
 
-    /// Uploads any newly decoded video frame & filmstrip thumbnails to `egui` textures.
-    /// Returns the latest decoded frame timestamp if a new frame was uploaded.
-    pub fn poll_textures(&mut self, ctx: &egui::Context) -> Option<f64> {
-        // Upload filmstrip once extracted
-        if self.filmstrip_textures.is_empty() {
-            let ready: Vec<Vec<u8>> = self
-                .filmstrip_rgba
-                .lock()
-                .map(|mut g| std::mem::take(&mut *g))
-                .unwrap_or_default();
-            for (idx, rgba) in ready.into_iter().enumerate() {
-                let img = egui::ColorImage::from_rgba_unmultiplied(
-                    [FILMSTRIP_W as usize, FILMSTRIP_H as usize],
-                    &rgba,
-                );
-                let tex = ctx.load_texture(
-                    format!("filmstrip_{idx}"),
-                    img,
-                    egui::TextureOptions::LINEAR,
-                );
-                self.filmstrip_textures.push(tex);
-            }
-        }
+    /// Whether playback has reached the end and stopped there.
+    pub fn finished(&mut self) -> bool {
+        self.playback.as_mut().is_some_and(Playback::finished)
+    }
 
-        // Upload latest video frame if generation advanced
-        let frame_opt = self.latest_frame.lock().ok().and_then(|g| g.clone());
-        if let Some(frame) = frame_opt {
-            if frame.generation > self.last_uploaded_gen {
-                self.last_uploaded_gen = frame.generation;
-                let img = egui::ColorImage::from_rgba_unmultiplied(
-                    [frame.width as usize, frame.height as usize],
-                    &frame.rgba,
-                );
-                match &mut self.video_texture {
-                    Some(tex) => tex.set(img, egui::TextureOptions::LINEAR),
-                    None => {
-                        self.video_texture = Some(ctx.load_texture(
-                            "clip_live_video",
-                            img,
-                            egui::TextureOptions::LINEAR,
-                        ));
-                    }
+    /// Puts the picture that's due on screen. Returns its moment if it's from playback.
+    pub fn poll(&mut self, ctx: &egui::Context) -> Option<f64> {
+        if self.mixer.device_lost.load(Ordering::Relaxed) {
+            self._output = Output::open(&self.mixer);
+        }
+        let current = self.still;
+        let still = self.stills.try_iter().filter(|(id, _)| *id == current).last();
+        let played = self.playback.as_mut().and_then(Playback::poll);
+        let at = played.as_ref().map(|p| p.at);
+        if let Some(picture) = played.or(still.map(|(_, picture)| picture)) {
+            let size = [picture.size.0 as usize, picture.size.1 as usize];
+            let image = egui::ColorImage::from_rgba_unmultiplied(size, &picture.rgba);
+            match &mut self.video_texture {
+                Some(tex) => tex.set(image, egui::TextureOptions::LINEAR),
+                None => {
+                    let name = "clip_live_video";
+                    let tex = ctx.load_texture(name, image, egui::TextureOptions::LINEAR);
+                    self.video_texture = Some(tex);
                 }
-                return Some(frame.timestamp_secs);
             }
         }
-        None
+        at
     }
 
     pub fn is_same_clip(&self, path: &Path) -> bool {
         self.clip_path == path
-    }
-}
-
-impl Drop for ClipPlayer {
-    fn drop(&mut self) {
-        self.stop_stream.store(true, Ordering::SeqCst);
     }
 }

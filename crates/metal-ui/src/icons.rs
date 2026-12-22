@@ -36,6 +36,12 @@ pub enum VectorIcon {
     HardDrive,
     Search,
     ChevronDown,
+    Scissors,
+    EyeOff,
+    Undo,
+    MoveLeft,
+    MoveRight,
+    Plus,
 }
 
 /// Draws the 6-blade aperture brand mark: a ring with blade edges running off a hexagonal opening.
@@ -261,6 +267,39 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: VectorIcon, color: 
             path(&[(15.5, 15.5), (21.0, 21.0)]);
         }
         VectorIcon::ChevronDown => path(&[(6.0, 9.0), (12.0, 15.0), (18.0, 9.0)]),
+        VectorIcon::Scissors => {
+            for x in [6.0, 18.0] {
+                painter.circle_stroke(at(x, 18.0), 3.0 * unit, stroke);
+            }
+            path(&[(8.0, 15.7), (17.0, 3.5)]);
+            path(&[(16.0, 15.7), (7.0, 3.5)]);
+        }
+        VectorIcon::EyeOff => {
+            path(&[(2.0, 12.0), (6.0, 7.5), (12.0, 5.5), (18.0, 7.5), (22.0, 12.0)]);
+            path(&[(2.0, 12.0), (6.0, 16.5), (12.0, 18.5), (18.0, 16.5), (22.0, 12.0)]);
+            painter.circle_stroke(at(12.0, 12.0), 3.0 * unit, stroke);
+            path(&[(4.0, 3.0), (20.0, 21.0)]);
+        }
+        VectorIcon::Undo => {
+            path(&[(8.5, 4.0), (4.0, 8.5), (8.5, 13.0)]);
+            path(&[(4.0, 8.5), (15.0, 8.5)]);
+            arc(15.0, 13.75, 5.25, -0.5 * PI, 0.5 * PI);
+            path(&[(15.0, 19.0), (9.0, 19.0)]);
+        }
+        VectorIcon::MoveLeft => {
+            path(&[(4.0, 5.0), (4.0, 19.0)]);
+            path(&[(21.0, 12.0), (9.0, 12.0)]);
+            path(&[(13.5, 7.0), (8.5, 12.0), (13.5, 17.0)]);
+        }
+        VectorIcon::MoveRight => {
+            path(&[(20.0, 5.0), (20.0, 19.0)]);
+            path(&[(3.0, 12.0), (15.0, 12.0)]);
+            path(&[(10.5, 7.0), (15.5, 12.0), (10.5, 17.0)]);
+        }
+        VectorIcon::Plus => {
+            path(&[(12.0, 5.0), (12.0, 19.0)]);
+            path(&[(5.0, 12.0), (19.0, 12.0)]);
+        }
     }
 }
 

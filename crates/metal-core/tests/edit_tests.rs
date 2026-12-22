@@ -1,5 +1,5 @@
 use metal_core::edit::{
-    load_blur_presets, original_is_shareable, save_blur_presets, total_duration, BlurBox,
+    load_blur_presets, locate, original_is_shareable, save_blur_presets, total_duration, BlurBox,
     BlurPreset, BlurStyle, EditList, Segment,
 };
 use metal_core::library::FsLibraryStore;
@@ -27,8 +27,8 @@ fn splitting_lands_on_a_frame_and_keeps_the_total() {
     assert_eq!(edit.segments[2], Segment::new("b.mp4", 2.0, 5.0));
     assert!((total_duration(&edit.segments) - 15.0).abs() < 1e-9);
     assert!(!edit.split(12.0, 60), "there's already a cut there");
-    assert_eq!(edit.locate(10.0), Some((1, 10.0)), "a cut belongs to the part after it");
-    assert_eq!(edit.locate(99.0), Some((2, 12.0)));
+    assert_eq!(locate(&edit.segments, 10.0), Some((1, 10.0)), "a cut belongs to the part after it");
+    assert_eq!(locate(&edit.segments, 99.0), Some((2, 12.0)));
 }
 
 #[test]

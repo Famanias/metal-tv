@@ -7,10 +7,12 @@ use metal_ffmpeg::export::run_export;
 use metal_ffmpeg::job_object::JobObject;
 use metal_ffmpeg::pipeline::{build_capture_args, CaptureOutputMode, CapturePipelineConfig};
 use metal_ffmpeg::preview::{
-    decode_single_frame_rgba, extract_filmstrip_rgba, spawn_audio_preview, spawn_video_preview,
+    decode_single_frame_rgba, decode_thumb_rgba, spawn_audio_preview, spawn_video_preview,
 };
 use metal_ffmpeg::probe::probe_media;
+use metal_ffmpeg::render::Picture;
 use metal_ffmpeg::thumbnail::generate_thumbnail;
+use metal_ffmpeg::waveform::{scan_waveform, Waveform};
 use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -141,7 +143,14 @@ fn real_ffmpeg_probe_thumbnail_export_and_preview() {
     assert!(!exported.exists(), "a cancelled export leaves nothing behind");
 
     // 4. Video preview frame decode
-    let mut vchild = spawn_video_preview(&paths, &job, &src_mp4, 0.0, 160, 90, 15).unwrap();
+    let picture = Picture {
+        src: (640, 360),
+        boxes: &[],
+        frame: FrameShape::Original,
+        out: (160, 90),
+        fps: 15,
+    };
+    let mut vchild = spawn_video_preview(&paths, &job, &src_mp4, 0.0, &picture).unwrap();
     let mut vout = vchild.stdout.take().unwrap();
     let mut frame = vec![0u8; 160 * 90 * 4];
     vout.read_exact(&mut frame).unwrap();
@@ -168,15 +177,30 @@ fn real_ffmpeg_probe_thumbnail_export_and_preview() {
     assert!(max_mic > 0.01, "expected non-zero mic audio");
 
     // 6. Real single-frame seek decodes distinct frames at t=0.1s vs t=1.5s
-    let f1 = decode_single_frame_rgba(&paths, &job, &src_mp4, 0.1, 160, 90)
+    let f1 = decode_single_frame_rgba(&paths, &job, &src_mp4, 0.1, &picture)
         .expect("decode frame at 0.1s");
-    let f2 = decode_single_frame_rgba(&paths, &job, &src_mp4, 1.5, 160, 90)
+    let f2 = decode_single_frame_rgba(&paths, &job, &src_mp4, 1.5, &picture)
         .expect("decode frame at 1.5s");
     assert_eq!(f1.len(), 160 * 90 * 4);
     assert_ne!(f1, f2, "frames at 0.1s and 1.5s must differ");
 
-    // 7. Real filmstrip extraction produces multiple non-empty frames
-    let strip = extract_filmstrip_rgba(&paths, &job, &src_mp4, 2.0, 6, 96, 54);
-    assert!(strip.len() >= 4, "expected at least 4 filmstrip frames, got {}", strip.len());
-    assert_eq!(strip[0].len(), 96 * 54 * 4);
+    // 7. Timeline thumbnails
+    let thumb = decode_thumb_rgba(&paths, &job, &src_mp4, 1.2, (96, 54)).expect("thumbnail");
+    assert_eq!(thumb.len(), 96 * 54 * 4);
+
+    // 8. Waveform: both tracks are steady tones, and the saved copy matches the scan
+    let tracks = AudioTrack::from_names(&["", ""]);
+    let mut scanned = Waveform::empty(&tracks);
+    scan_waveform(&paths, &job, &src_mp4, &tracks, |peaks| {
+        scanned.peaks.extend_from_slice(peaks);
+        true
+    })
+    .unwrap();
+    assert!((38..=41).contains(&(scanned.peaks.len() / 2)), "20 a second for each track");
+    assert!(scanned.peaks[4..70].iter().all(|p| (25..40).contains(p)), "sine is an eighth");
+    let cache = dir.path().join("source.mp4.peaks");
+    assert_eq!(Waveform::load(&cache, 5, &tracks), None);
+    scanned.save(&cache, 5).unwrap();
+    assert_eq!(Waveform::load(&cache, 5, &tracks), Some(scanned));
+    assert_eq!(Waveform::load(&cache, 6, &tracks), None, "the video changed");
 }
