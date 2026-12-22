@@ -164,3 +164,25 @@ fn library_store_scan_rename_delete_and_cap() {
     assert_eq!(evicted, 1);
     assert_eq!(store.list_clips().unwrap().len(), 1);
 }
+
+#[test]
+fn exports_are_listed_under_their_game() {
+    use metal_core::library::FsLibraryStore;
+    use metal_core::traits::LibraryStore;
+    let dir = tempfile::tempdir().unwrap();
+    let exports = dir.path().join("exports");
+    std::fs::create_dir_all(&exports).unwrap();
+    for name in [
+        "Counter-Strike 2_2026-12-22_03-23-27_export.mp4",
+        "my_montage.mp4",
+    ] {
+        std::fs::write(exports.join(name), b"x").unwrap();
+    }
+    let clips = FsLibraryStore::new(dir.path().to_path_buf())
+        .list_clips()
+        .unwrap();
+    let mut games: Vec<&str> = clips.iter().map(|c| c.game.as_str()).collect();
+    games.sort_unstable();
+    assert_eq!(games, ["Counter-Strike 2", "exports"]);
+    assert!(clips.iter().all(|c| FsLibraryStore::is_export(&c.file_path)));
+}

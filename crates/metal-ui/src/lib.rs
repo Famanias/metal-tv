@@ -7,4 +7,5 @@ pub mod qa_seed;
 pub mod theme;
 pub mod tray;
 pub mod views;
+pub mod widgets;
 pub mod win_shell;

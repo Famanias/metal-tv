@@ -108,16 +108,27 @@ impl<T> DropOldestQueue<T> {
         })
     }
 
-    pub fn push(&self, item: T) {
+    /// Returns `true` if an older item had to be dropped to make room.
+    pub fn push(&self, item: T) -> bool {
         let mut guard = self.inner.lock().unwrap();
         if guard.1 {
-            return;
+            return false;
         }
-        if guard.0.len() >= self.cap {
-            guard.0.pop_front();
+        let dropped = guard.0.len() >= self.cap && guard.0.pop_front().is_some();
+        guard.0.push_back(item);
+        self.cv.notify_one();
+        dropped
+    }
+
+    /// Pushes only if there's a free slot, so it never displaces anything.
+    pub fn try_push(&self, item: T) -> bool {
+        let mut guard = self.inner.lock().unwrap();
+        if guard.1 || guard.0.len() >= self.cap {
+            return false;
         }
         guard.0.push_back(item);
         self.cv.notify_one();
+        true
     }
 
     pub fn pop(&self) -> Option<T> {

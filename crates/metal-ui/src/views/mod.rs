@@ -1,3 +1,4 @@
+pub mod delete_modal;
 pub mod empty_state;
 pub mod library;
 pub mod prep_share;

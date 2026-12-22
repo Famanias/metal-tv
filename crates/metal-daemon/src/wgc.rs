@@ -1,8 +1,11 @@
 use metal_core::traits::CaptureBackend;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use windows::core::Interface;
 use windows::Graphics::Capture::{Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession};
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
+use windows::Graphics::SizeInt32;
 use windows::Graphics::DirectX::DirectXPixelFormat;
 use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL_11_0};
@@ -24,8 +27,11 @@ use windows::Win32::System::WinRT::Direct3D11::{
 };
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetSystemMetrics, IsIconic, SM_CXSCREEN, SM_CYSCREEN,
+    GetSystemMetrics, IsIconic, IsWindow, SM_CXSCREEN, SM_CYSCREEN,
 };
+
+/// Longest gap (system sleep, debugger) that's filled with repeats rather than skipped.
+const MAX_CATCH_UP: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CaptureTarget {
@@ -37,26 +43,95 @@ pub enum CaptureTarget {
 struct WgcPipeline {
     device: ID3D11Device,
     context: ID3D11DeviceContext,
-    _d3d_device: IDirect3DDevice,
-    _item: GraphicsCaptureItem,
+    d3d_device: IDirect3DDevice,
+    item: GraphicsCaptureItem,
+    pool_size: SizeInt32,
     frame_pool: Direct3D11CaptureFramePool,
     _session: GraphicsCaptureSession,
     staging: Option<(u32, u32, ID3D11Texture2D)>,
 }
 
-/// Real Windows Graphics Capture (WGC) backend initialized on an MTA COM thread,
-/// supporting `CaptureTarget::Window` and `CaptureTarget::Display` with `IsIconic` guard,
-/// `SetIsBorderRequired(false)`, and D3D11 fixed-resolution letterbox copy.
-/// Falls back cleanly to GDI `BitBlt` only when WGC is unavailable (e.g. headless session).
+/// Size of the captured source right now, shared with whoever owns the session.
+#[derive(Debug, Clone, Default)]
+pub struct SourceSize(Arc<AtomicU64>);
+
+impl SourceSize {
+    fn set(&self, w: u32, h: u32) {
+        self.0
+            .store((u64::from(w) << 32) | u64::from(h), Ordering::Relaxed);
+    }
+
+    pub fn get(&self) -> (u32, u32) {
+        let v = self.0.load(Ordering::Relaxed);
+        ((v >> 32) as u32, v as u32)
+    }
+}
+
+/// Copies a BGRA image into a `dw`×`dh` buffer. Same size (give or take the odd pixel dropped for
+/// the encoder) is a straight copy; anything else is scaled to fit, with black bars.
+pub fn fit_bgra(
+    src: &[u8],
+    pitch: usize,
+    (sw, sh): (usize, usize),
+    dst: &mut [u8],
+    (dw, dh): (usize, usize),
+) {
+    if sw == 0 || sh == 0 {
+        return;
+    }
+    if sw.abs_diff(dw) <= 1 && sh.abs_diff(dh) <= 1 {
+        let (w, h) = (sw.min(dw), sh.min(dh));
+        for y in 0..h {
+            dst[y * dw * 4..][..w * 4].copy_from_slice(&src[y * pitch..][..w * 4]);
+        }
+        return;
+    }
+
+    dst.fill(0);
+    let scale = (dw as f64 / sw as f64).min(dh as f64 / sh as f64);
+    let w = ((sw as f64 * scale).round() as usize).clamp(1, dw);
+    let h = ((sh as f64 * scale).round() as usize).clamp(1, dh);
+    let (left, top) = ((dw - w) / 2, (dh - h) / 2);
+    // Bilinear with 8-bit weights: (first sample, second sample, weight of the second).
+    let axis = |out: usize, len: usize| -> Vec<(usize, usize, u32)> {
+        (0..out)
+            .map(|i| {
+                let p = ((i as f64 + 0.5) * len as f64 / out as f64 - 0.5).max(0.0);
+                let a = (p as usize).min(len - 1);
+                (a, (a + 1).min(len - 1), ((p - a as f64) * 256.0) as u32)
+            })
+            .collect()
+    };
+    let xs = axis(w, sw);
+    for (y, (y0, y1, fy)) in axis(h, sh).into_iter().enumerate() {
+        let (r0, r1) = (&src[y0 * pitch..][..sw * 4], &src[y1 * pitch..][..sw * 4]);
+        let row = &mut dst[((top + y) * dw + left) * 4..][..w * 4];
+        for (px, &(x0, x1, fx)) in row.chunks_exact_mut(4).zip(&xs) {
+            for c in 0..4 {
+                let at = |r: &[u8], x: usize| u32::from(r[x * 4 + c]);
+                let a = at(r0, x0) * (256 - fx) + at(r0, x1) * fx;
+                let b = at(r1, x0) * (256 - fx) + at(r1, x1) * fx;
+                px[c] = ((a * (256 - fy) + b * fy) >> 16) as u8;
+            }
+        }
+    }
+}
+
+/// Windows Graphics Capture (WGC) of one window or display, at a constant frame rate.
+///
+/// The output size is fixed when capture starts; if the source is resized, its picture is scaled
+/// to fit. Displays fall back to GDI `BitBlt` when WGC is unavailable. Windows never do: GDI copies
+/// the screen, which would record whatever else is on it.
 pub struct WgcCapture {
     target: CaptureTarget,
     width: u32,
     height: u32,
     fps: u32,
     frame_interval: Duration,
-    last_frame: Instant,
-    last_valid_frame: Vec<u8>,
-    has_valid_frame: bool,
+    next_due: Option<Instant>,
+    /// Latest picture; black until the first one arrives.
+    current: Vec<u8>,
+    source_size: SourceSize,
     wgc: Option<WgcPipeline>,
     com_initialized: bool,
 }
@@ -67,46 +142,56 @@ pub type DesktopCapture = WgcCapture;
 unsafe impl Send for WgcCapture {}
 
 impl WgcCapture {
-    pub fn new(fps: u32) -> Self {
+    pub fn new(fps: u32) -> windows::core::Result<Self> {
         Self::for_target(CaptureTarget::PrimaryDisplay, fps)
     }
 
-    pub fn for_target(target: CaptureTarget, fps: u32) -> Self {
+    pub fn for_target(target: CaptureTarget, fps: u32) -> windows::core::Result<Self> {
         let com_initialized = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).is_ok() };
         let fps = fps.clamp(15, 120);
-
         let wgc = match Self::try_init_wgc(target) {
             Ok(p) => {
                 tracing::info!("WGC capture initialized for {target:?}");
                 Some(p)
+            }
+            Err(e) if matches!(target, CaptureTarget::Window(_)) => {
+                tracing::warn!("WGC init failed for {target:?}: {e}");
+                if com_initialized {
+                    unsafe { CoUninitialize() };
+                }
+                return Err(e);
             }
             Err(e) => {
                 tracing::warn!("WGC init failed for {target:?}: {e}; falling back to GDI BitBlt");
                 None
             }
         };
-        let (width, height) = if let Some(ref p) = wgc {
-            if let Ok(sz) = p._item.Size() {
-                ((sz.Width.max(64) as u32) & !1, (sz.Height.max(64) as u32) & !1)
-            } else {
-                Self::screen_dims()
-            }
-        } else {
-            Self::screen_dims()
+        let (width, height) = match wgc.as_ref().and_then(|p| p.item.Size().ok()) {
+            Some(sz) => (
+                (sz.Width.max(64) as u32) & !1,
+                (sz.Height.max(64) as u32) & !1,
+            ),
+            None => Self::screen_dims(),
         };
+        let source_size = SourceSize::default();
+        source_size.set(width, height);
 
-        Self {
+        Ok(Self {
             target,
             width,
             height,
             fps,
             frame_interval: Duration::from_secs_f64(1.0 / f64::from(fps)),
-            last_frame: Instant::now(),
-            last_valid_frame: vec![0u8; (width * height * 4) as usize],
-            has_valid_frame: false,
+            next_due: None,
+            current: vec![0u8; (width * height * 4) as usize],
+            source_size,
             wgc,
             com_initialized,
-        }
+        })
+    }
+
+    pub fn source_size(&self) -> SourceSize {
+        self.source_size.clone()
     }
 
     pub fn is_using_wgc(&self) -> bool {
@@ -178,63 +263,54 @@ impl WgcCapture {
         Ok(WgcPipeline {
             device,
             context,
-            _d3d_device: d3d_device,
-            _item: item,
+            d3d_device,
+            item,
+            pool_size: size,
             frame_pool,
             _session: session,
             staging: None,
         })
     }
 
-    fn capture_wgc_frame(&mut self, out: &mut Vec<u8>) -> bool {
-        if let CaptureTarget::Window(raw_hwnd) = self.target {
-            if unsafe { IsIconic(HWND(raw_hwnd as *mut std::ffi::c_void)).as_bool() } {
-                out.clear();
-                out.extend_from_slice(&self.last_valid_frame);
-                return true;
+    /// Updates `current` if the compositor has produced a new picture.
+    fn poll_wgc(&mut self) -> windows::core::Result<()> {
+        let Some(wgc) = self.wgc.as_mut() else {
+            return Ok(());
+        };
+        let mut newest = None;
+        while let Ok(frame) = wgc.frame_pool.TryGetNextFrame() {
+            newest = Some(frame);
+        }
+        let Some(frame) = newest else {
+            return Ok(());
+        };
+
+        let content = frame.ContentSize()?;
+        if content != wgc.pool_size {
+            // This frame is cropped or padded to the old size. Keep the last good picture and
+            // take the next one at the new size.
+            if content.Width > 0 && content.Height > 0 {
+                drop(frame);
+                wgc.frame_pool.Recreate(
+                    &wgc.d3d_device,
+                    DirectXPixelFormat::B8G8R8A8UIntNormalized,
+                    2,
+                    content,
+                )?;
+                wgc.pool_size = content;
+                self.source_size
+                    .set(content.Width as u32, content.Height as u32);
             }
+            return Ok(());
         }
 
-        let Some(ref mut wgc) = self.wgc else {
-            return false;
-        };
+        let access: IDirect3DDxgiInterfaceAccess = frame.Surface()?.cast()?;
+        let texture: ID3D11Texture2D = unsafe { access.GetInterface()? };
+        let mut desc = D3D11_TEXTURE2D_DESC::default();
+        unsafe { texture.GetDesc(&mut desc) };
+        let (sw, sh) = (desc.Width, desc.Height);
 
-        let Ok(frame) = wgc.frame_pool.TryGetNextFrame() else {
-            if !self.has_valid_frame {
-                return false;
-            }
-            // CFR pacing: reuse last valid frame if compositor hasn't produced a new one yet
-            out.clear();
-            out.extend_from_slice(&self.last_valid_frame);
-            return true;
-        };
-
-        let Ok(surface) = frame.Surface() else {
-            if !self.has_valid_frame {
-                return false;
-            }
-            out.clear();
-            out.extend_from_slice(&self.last_valid_frame);
-            return true;
-        };
-
-        let Ok(access) = surface.cast::<IDirect3DDxgiInterfaceAccess>() else {
-            return false;
-        };
-        let Ok(src_tex) = (unsafe { access.GetInterface::<ID3D11Texture2D>() }) else {
-            return false;
-        };
-
-        let mut src_desc = D3D11_TEXTURE2D_DESC::default();
-        unsafe { src_tex.GetDesc(&mut src_desc) };
-
-        let sw = src_desc.Width;
-        let sh = src_desc.Height;
-        let needs_new = match &wgc.staging {
-            Some((tw, th, _)) => *tw != sw || *th != sh,
-            None => true,
-        };
-        if needs_new {
+        if !matches!(&wgc.staging, Some((w, h, _)) if *w == sw && *h == sh) {
             let desc = D3D11_TEXTURE2D_DESC {
                 Width: sw,
                 Height: sh,
@@ -250,52 +326,35 @@ impl WgcCapture {
                 CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
                 MiscFlags: 0,
             };
-            let mut staging_tex: Option<ID3D11Texture2D> = None;
-            if unsafe { wgc.device.CreateTexture2D(&desc, None, Some(&mut staging_tex)).is_ok() } {
-                if let Some(tex) = staging_tex {
-                    wgc.staging = Some((sw, sh, tex));
-                }
-            }
+            let mut tex: Option<ID3D11Texture2D> = None;
+            unsafe { wgc.device.CreateTexture2D(&desc, None, Some(&mut tex))? };
+            wgc.staging = tex.map(|t| (sw, sh, t));
         }
-
-        if let Some((_, _, ref staging_tex)) = wgc.staging {
-            unsafe {
-                wgc.context.CopyResource(staging_tex, &src_tex);
-                let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-                if wgc
-                    .context
-                    .Map(staging_tex, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
-                    .is_ok()
-                {
-                    let dst_w = self.width as usize;
-                    let dst_h = self.height as usize;
-                    self.last_valid_frame.fill(0);
-
-                    let copy_w = (sw as usize).min(dst_w);
-                    let copy_h = (sh as usize).min(dst_h);
-                    let pitch = mapped.RowPitch as usize;
-                    let src_base = mapped.pData.cast::<u8>();
-
-                    for row in 0..copy_h {
-                        let src_row = std::slice::from_raw_parts(src_base.add(row * pitch), copy_w * 4);
-                        let dst_off = row * dst_w * 4;
-                        self.last_valid_frame[dst_off..dst_off + copy_w * 4]
-                            .copy_from_slice(src_row);
-                    }
-                    wgc.context.Unmap(staging_tex, 0);
-                    self.has_valid_frame = true;
-                }
-            }
+        let Some((_, _, staging)) = &wgc.staging else {
+            return Ok(());
+        };
+        unsafe {
+            wgc.context.CopyResource(staging, &texture);
+            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+            wgc.context
+                .Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
+            let pitch = mapped.RowPitch as usize;
+            let src =
+                std::slice::from_raw_parts(mapped.pData.cast::<u8>(), pitch * sh as usize);
+            fit_bgra(
+                src,
+                pitch,
+                (sw as usize, sh as usize),
+                &mut self.current,
+                (self.width as usize, self.height as usize),
+            );
+            wgc.context.Unmap(staging, 0);
         }
-
-        out.clear();
-        out.extend_from_slice(&self.last_valid_frame);
-        true
+        Ok(())
     }
 
-    fn capture_gdi_fallback(&mut self, out: &mut Vec<u8>) {
-        let byte_len = (self.width * self.height * 4) as usize;
-        out.resize(byte_len, 0);
+    /// Copies the primary display. Only for display targets; see the type docs.
+    fn capture_gdi(&mut self) {
         unsafe {
             let screen_dc = GetDC(None);
             if screen_dc.is_invalid() {
@@ -332,7 +391,7 @@ impl WgcCapture {
                 hbmp,
                 0,
                 self.height,
-                Some(out.as_mut_ptr().cast()),
+                Some(self.current.as_mut_ptr().cast()),
                 &mut bmi,
                 DIB_RGB_COLORS,
             );
@@ -369,16 +428,36 @@ impl CaptureBackend for WgcCapture {
     }
 
     fn next_bgra_frame(&mut self, out: &mut Vec<u8>) -> bool {
-        let elapsed = self.last_frame.elapsed();
-        if elapsed < self.frame_interval {
-            std::thread::sleep(self.frame_interval - elapsed);
+        // Keep to a fixed timetable. Sleeping "one interval from now" each time would run slow,
+        // because every sleep overshoots a little.
+        let now = Instant::now();
+        let mut due = *self.next_due.get_or_insert(now);
+        if due > now {
+            std::thread::sleep(due - now);
+        } else if now - due > MAX_CATCH_UP {
+            due = now;
         }
-        self.last_frame = Instant::now();
+        self.next_due = Some(due + self.frame_interval);
 
-        if self.wgc.is_some() && self.capture_wgc_frame(out) {
-            return true;
+        let mut minimized = false;
+        if let CaptureTarget::Window(raw) = self.target {
+            let hwnd = HWND(raw as *mut std::ffi::c_void);
+            if !unsafe { IsWindow(hwnd).as_bool() } {
+                return false;
+            }
+            minimized = unsafe { IsIconic(hwnd).as_bool() };
         }
-        self.capture_gdi_fallback(out);
+        if minimized {
+            // Hold the last picture; a minimized window has nothing real to show.
+        } else if self.wgc.is_some() {
+            if let Err(e) = self.poll_wgc() {
+                tracing::debug!("WGC frame skipped: {e}");
+            }
+        } else {
+            self.capture_gdi();
+        }
+        out.clear();
+        out.extend_from_slice(&self.current);
         true
     }
 }

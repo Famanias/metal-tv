@@ -73,7 +73,7 @@ impl AudioBackend for SineAudio {
 
 #[test]
 fn ring_buffer_evicts_oldest_and_flushes_atomically() {
-    let mut ring = FragmentRingBuffer::new(4); // 2 fragments max
+    let mut ring = FragmentRingBuffer::new(2); // one fragment per second
     ring.set_init_segment(b"INIT".to_vec());
     ring.push_fragment(b"FRAG1".to_vec());
     ring.push_fragment(b"FRAG2".to_vec());
@@ -89,7 +89,7 @@ fn ring_buffer_evicts_oldest_and_flushes_atomically() {
 
 #[test]
 fn ring_buffer_evicts_by_elapsed_duration_not_just_fragment_count() {
-    // 60s buffer has max_fragments = 30, but if an encoder emits 15s GOPs,
+    // 60s buffer has max_fragments = 60, but if an encoder emits 15s GOPs,
     // pushing 6 fragments (90s span) must evict the oldest so span stays <= 60s.
     let mut ring = FragmentRingBuffer::new(60);
     ring.set_init_segment(b"INIT".to_vec());
@@ -216,6 +216,6 @@ fn evicted_ring_buffer_remux_rebases_timestamps_to_zero() {
 fn wgc_and_wasapi_device_enumeration_succeeds() {
     let (_render_count, _capture_count) =
         metal_daemon::wasapi::enumerate_wasapi_endpoint_counts();
-    let cap = metal_daemon::wgc::WgcCapture::new(30);
+    let cap = metal_daemon::wgc::WgcCapture::new(30).expect("primary display");
     assert!(cap.width() >= 64 && cap.height() >= 64);
 }

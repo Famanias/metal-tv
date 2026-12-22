@@ -7,11 +7,12 @@ use metal_ffmpeg::fmp4::{Fmp4Event, Fmp4Parser};
 use metal_ffmpeg::job_object::JobObject;
 use metal_ffmpeg::pipeline::{build_capture_args, CaptureOutputMode, CapturePipelineConfig};
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -24,10 +25,119 @@ pub enum RecorderError {
     Ring(#[from] RingError),
 }
 
+/// How long a finished recording gets to drain its pipes and close its file.
+const FINISH_TIMEOUT: Duration = Duration::from_secs(10);
+/// A replay save waits for the fragment holding the moment it was requested. Fragments last a
+/// second and reach us a little after they end.
+const FRAGMENT_LATENCY: Duration = Duration::from_millis(300);
+const FRAGMENT_WAIT: Duration = Duration::from_secs(2);
+
+/// Losslessly rewrites a fragmented MP4 as a normal one: timestamps from zero, seek index first.
+fn remux(ffmpeg: &Path, src: &Path, dest: &Path) -> std::io::Result<u64> {
+    let tmp = dest.with_extension("remux.tmp");
+    let ok = JobObject::new().ok().and_then(|job| {
+        let mut cmd = Command::new(ffmpeg);
+        cmd.args(["-hide_banner", "-loglevel", "error", "-y", "-i"])
+            .arg(src)
+            .args(["-map", "0", "-c", "copy", "-avoid_negative_ts", "make_zero"])
+            .args(["-movflags", "+faststart", "-f", "mp4"])
+            .arg(&tmp)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let mut child = job.spawn_hidden(&mut cmd).ok()?;
+        child.wait().ok()?.success().then_some(())
+    });
+    if ok.is_none() {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(std::io::Error::other("ffmpeg could not remux the capture"));
+    }
+    std::fs::rename(&tmp, dest)?;
+    Ok(std::fs::metadata(dest)?.len())
+}
+
+/// Turns a recording's working file into the finished MP4 and removes the working file.
+pub fn finalize_recording(ffmpeg: &Path, raw: &Path, dest: &Path) -> std::io::Result<u64> {
+    if std::fs::metadata(raw)?.len() == 0 {
+        let _ = std::fs::remove_file(raw);
+        return Err(std::io::Error::other("nothing was recorded"));
+    }
+    let size = remux(ffmpeg, raw, dest)?;
+    let _ = std::fs::remove_file(raw);
+    Ok(size)
+}
+
+/// Working-file name for a recording in progress. Not `.mp4`, so the library ignores it.
+pub fn recording_work_path(dest: &Path) -> PathBuf {
+    dest.with_extension("recording")
+}
+
+/// Working files left behind by a crash or shutdown during a recording.
+pub fn find_unfinished_recordings(root: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut dirs = vec![root.to_path_buf()];
+    while let Some(dir) = dirs.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else if path.extension().is_some_and(|e| e == "recording") {
+                found.push(path);
+            }
+        }
+    }
+    found
+}
+
+/// Access to a session's replay buffer that doesn't borrow the session, so saving can happen
+/// without holding up the rest of the daemon.
+#[derive(Clone)]
+pub struct ReplayHandle {
+    ring: Arc<Mutex<FragmentRingBuffer>>,
+    ended: Arc<AtomicBool>,
+    ffmpeg_path: PathBuf,
+}
+
+impl ReplayHandle {
+    /// Saves the buffer up to the moment of this call.
+    pub fn flush_clip(&self, dest: &Path) -> Result<u64, RingError> {
+        let requested = Instant::now();
+        while requested.elapsed() < FRAGMENT_WAIT && !self.ended.load(Ordering::Relaxed) {
+            let newest = self.ring.lock().unwrap().last_arrival();
+            if newest.is_some_and(|at| at >= requested + FRAGMENT_LATENCY) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        let raw = dest.with_extension("fmp4.tmp");
+        self.ring.lock().unwrap().flush_to_file(&raw)?;
+        match remux(&self.ffmpeg_path, &raw, dest) {
+            Ok(size) => {
+                let _ = std::fs::remove_file(&raw);
+                Ok(size)
+            }
+            Err(e) => {
+                // Still playable, just without a seek index.
+                tracing::warn!("{e}; keeping the fragmented clip");
+                std::fs::rename(&raw, dest)?;
+                Ok(std::fs::metadata(dest)?.len())
+            }
+        }
+    }
+}
+
 pub struct CaptureSession {
     stop: Arc<AtomicBool>,
+    /// Set when the video source is gone (its window closed).
+    ended: Arc<AtomicBool>,
     ring: Arc<Mutex<FragmentRingBuffer>>,
-    ffmpeg_path: std::path::PathBuf,
+    ffmpeg_path: PathBuf,
+    pipe_names: Vec<String>,
+    last_log: Arc<Mutex<String>>,
     _job: JobObject,
     child: Mutex<Option<Child>>,
     handles: Vec<JoinHandle<()>>,
@@ -38,7 +148,7 @@ impl CaptureSession {
     pub fn start(
         paths: &FfmpegPaths,
         mut video: Box<dyn CaptureBackend>,
-        mut game_audio: Box<dyn AudioBackend>,
+        game_audio: Box<dyn AudioBackend>,
         mic_audio: Option<Box<dyn AudioBackend>>,
         encoder: EncoderKind,
         resolution: ResolutionPreset,
@@ -60,6 +170,12 @@ impl CaptureSession {
             Some(name) => Some(OutboundNamedPipe::create(name, 64 * 1024)?),
             None => None,
         };
+
+        let pipe_names = [Some(&v_pipe_name), Some(&g_pipe_name), m_pipe_name.as_ref()]
+            .into_iter()
+            .flatten()
+            .cloned()
+            .collect();
 
         let is_ring = matches!(output_mode, CaptureOutputMode::FragmentedStdout);
         let pipe_cfg = CapturePipelineConfig {
@@ -94,8 +210,13 @@ impl CaptureSession {
 
         let stop = Arc::new(AtomicBool::new(false));
         let ring = Arc::new(Mutex::new(FragmentRingBuffer::new(buffer_seconds)));
+        let ended = Arc::new(AtomicBool::new(false));
+        let last_log = Arc::new(Mutex::new(String::new()));
+        // Time zero for every track: the moment FFmpeg starts reading video.
+        let epoch: Arc<OnceLock<Instant>> = Arc::new(OnceLock::new());
         let mut handles = Vec::new();
 
+        let log = Arc::clone(&last_log);
         if let Some(stderr) = stderr {
             handles.push(std::thread::spawn(move || {
                 use std::io::{BufRead, BufReader};
@@ -103,29 +224,46 @@ impl CaptureSession {
                 for line in reader.lines().map_while(Result::ok) {
                     if !line.trim().is_empty() {
                         tracing::warn!(target: "metal_ffmpeg", "{line}");
+                        *log.lock().unwrap() = line;
                     }
                 }
             }));
         }
 
         // Video capture -> drop-oldest queue (cap 4) -> video pipe thread
-        let v_queue: Arc<DropOldestQueue<Vec<u8>>> = DropOldestQueue::new(4);
+        let v_queue: Arc<DropOldestQueue<Arc<Vec<u8>>>> = DropOldestQueue::new(4);
         let stop_vcap = Arc::clone(&stop);
+        let ended_vcap = Arc::clone(&ended);
+        let epoch_vcap = Arc::clone(&epoch);
         let vq_prod = Arc::clone(&v_queue);
         handles.push(std::thread::spawn(move || {
-            let mut frame = Vec::new();
+            while epoch_vcap.get().is_none() && !stop_vcap.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            // FFmpeg times video by counting frames, so a dropped frame must be made up for
+            // with a repeat or the picture runs ahead of the sound.
+            let mut owed = 0u32;
             while !stop_vcap.load(Ordering::Relaxed) {
+                let mut frame = Vec::new();
                 if !video.next_bgra_frame(&mut frame) {
+                    ended_vcap.store(true, Ordering::SeqCst);
                     break;
                 }
-                vq_prod.push(frame.clone());
+                let frame = Arc::new(frame);
+                if vq_prod.push(Arc::clone(&frame)) {
+                    owed += 1;
+                } else if owed > 0 && vq_prod.try_push(frame) {
+                    owed -= 1;
+                }
             }
             vq_prod.close();
         }));
 
         let stop_vpipe = Arc::clone(&stop);
+        let epoch_vpipe = Arc::clone(&epoch);
         handles.push(std::thread::spawn(move || {
             if v_pipe.wait_for_client().is_ok() {
+                let _ = epoch_vpipe.set(Instant::now());
                 while !stop_vpipe.load(Ordering::Relaxed) {
                     let Some(frame) = v_queue.pop() else {
                         break;
@@ -138,54 +276,9 @@ impl CaptureSession {
             }
         }));
 
-        // Game audio pipe thread
-        let stop_g = Arc::clone(&stop);
-        handles.push(std::thread::spawn(move || {
-            if g_pipe.wait_for_client().is_ok() {
-                let mut samples = Vec::new();
-                while !stop_g.load(Ordering::Relaxed) {
-                    let n = game_audio.read_samples_f32(&mut samples);
-                    if n == 0 {
-                        break;
-                    }
-                    let bytes = unsafe {
-                        std::slice::from_raw_parts(
-                            samples.as_ptr().cast::<u8>(),
-                            std::mem::size_of_val(samples.as_slice()),
-                        )
-                    };
-                    if g_pipe.write_all(bytes).is_err() {
-                        break;
-                    }
-                }
-                g_pipe.finish();
-            }
-        }));
-
-        // Optional mic audio pipe thread
-        if let (Some(m_pipe), Some(mut mic)) = (m_pipe, mic_audio) {
-            let stop_m = Arc::clone(&stop);
-            handles.push(std::thread::spawn(move || {
-                if m_pipe.wait_for_client().is_ok() {
-                    let mut samples = Vec::new();
-                    while !stop_m.load(Ordering::Relaxed) {
-                        let n = mic.read_samples_f32(&mut samples);
-                        if n == 0 {
-                            break;
-                        }
-                        let bytes = unsafe {
-                            std::slice::from_raw_parts(
-                                samples.as_ptr().cast::<u8>(),
-                                std::mem::size_of_val(samples.as_slice()),
-                            )
-                        };
-                        if m_pipe.write_all(bytes).is_err() {
-                            break;
-                        }
-                    }
-                    m_pipe.finish();
-                }
-            }));
+        handles.push(spawn_audio_feeder(g_pipe, game_audio, &stop, &ended, &epoch));
+        if let (Some(m_pipe), Some(mic)) = (m_pipe, mic_audio) {
+            handles.push(spawn_audio_feeder(m_pipe, mic, &stop, &ended, &epoch));
         }
 
         // fMP4 stdout reader -> FragmentRingBuffer
@@ -214,8 +307,11 @@ impl CaptureSession {
 
         Ok(Self {
             stop,
+            ended,
             ring,
             ffmpeg_path: paths.ffmpeg.clone(),
+            pipe_names,
+            last_log,
             _job: job,
             child: Mutex::new(Some(child)),
             handles,
@@ -226,63 +322,108 @@ impl CaptureSession {
         self.ring.lock().unwrap().fragment_count()
     }
 
-    /// Flushes the ring buffer and runs a fast lossless FFmpeg remux (`-map 0 -c copy
-    /// -avoid_negative_ts make_zero -movflags +faststart`) so evicted fragments always
-    /// start at PTS 0.0s with a full seek index.
-    pub fn flush_clip(&self, dest: &Path) -> Result<u64, RingError> {
-        let raw_tmp = dest.with_extension("tmp.fmp4");
-        self.ring.lock().unwrap().flush_to_file(&raw_tmp)?;
-
-        let remux_tmp = dest.with_extension("remux.mp4");
-        let remux_ok = JobObject::new().ok().and_then(|job| {
-            let mut cmd = Command::new(&self.ffmpeg_path);
-            cmd.args([
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-y",
-                "-i",
-                &raw_tmp.to_string_lossy(),
-                "-map",
-                "0",
-                "-c",
-                "copy",
-                "-avoid_negative_ts",
-                "make_zero",
-                "-movflags",
-                "+faststart",
-                &remux_tmp.to_string_lossy(),
-            ])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-            let mut child = job.spawn_hidden(&mut cmd).ok()?;
-            let status = child.wait().ok()?;
-            status.success().then_some(())
-        });
-
-        let _ = std::fs::remove_file(&raw_tmp);
-
-        if remux_ok.is_some() && remux_tmp.exists() {
-            std::fs::rename(&remux_tmp, dest)?;
-            Ok(std::fs::metadata(dest)?.len())
-        } else {
-            let _ = std::fs::remove_file(&remux_tmp);
-            // Fallback to direct fMP4 flush if remux failed
-            self.ring.lock().unwrap().flush_to_file(dest)
+    pub fn replay_handle(&self) -> ReplayHandle {
+        ReplayHandle {
+            ring: Arc::clone(&self.ring),
+            ended: Arc::clone(&self.ended),
+            ffmpeg_path: self.ffmpeg_path.clone(),
         }
     }
 
+    pub fn flush_clip(&self, dest: &Path) -> Result<u64, RingError> {
+        self.replay_handle().flush_clip(dest)
+    }
+
+    /// The captured window was closed.
+    pub fn source_closed(&self) -> bool {
+        self.ended.load(Ordering::Relaxed)
+    }
+
+    /// FFmpeg exited by itself. Returns the last thing it logged.
+    pub fn encoder_failure(&self) -> Option<String> {
+        let mut guard = self.child.lock().unwrap();
+        let exited = matches!(guard.as_mut()?.try_wait(), Ok(Some(_)));
+        exited.then(|| self.last_log.lock().unwrap().clone())
+    }
+
+    /// Ends the capture and lets FFmpeg write out everything it was given.
+    pub fn finish(mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        let deadline = Instant::now() + FINISH_TIMEOUT;
+        while Instant::now() < deadline {
+            let done = match self.child.lock().unwrap().as_mut() {
+                Some(child) => !matches!(child.try_wait(), Ok(None)),
+                None => true,
+            };
+            if done {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        self.shut_down();
+    }
+
+    /// Ends the capture immediately, discarding whatever is still being encoded.
     pub fn stop(mut self) {
+        self.shut_down();
+    }
+
+    fn shut_down(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
         if let Some(mut child) = self.child.lock().unwrap().take() {
             let _ = child.kill();
             let _ = child.wait();
         }
+        // A pipe FFmpeg never opened still has a thread waiting on it; connect to let it go.
+        for name in &self.pipe_names {
+            let _ = std::fs::File::open(name);
+        }
         for h in self.handles.drain(..) {
             let _ = h.join();
         }
     }
+}
+
+fn spawn_audio_feeder(
+    pipe: OutboundNamedPipe,
+    mut source: Box<dyn AudioBackend>,
+    stop: &Arc<AtomicBool>,
+    ended: &Arc<AtomicBool>,
+    epoch: &Arc<OnceLock<Instant>>,
+) -> JoinHandle<()> {
+    let (stop, ended, epoch) = (Arc::clone(stop), Arc::clone(ended), Arc::clone(epoch));
+    let running = move || !stop.load(Ordering::Relaxed) && !ended.load(Ordering::Relaxed);
+    std::thread::spawn(move || {
+        if pipe.wait_for_client().is_err() {
+            return;
+        }
+        let write = |samples: &[f32]| {
+            let bytes = unsafe {
+                std::slice::from_raw_parts(
+                    samples.as_ptr().cast::<u8>(),
+                    std::mem::size_of_val(samples),
+                )
+            };
+            pipe.write_all(bytes).is_ok()
+        };
+        while epoch.get().is_none() && running() {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        // FFmpeg opens its inputs one after another. Fill the gap since video started, so the
+        // tracks line up.
+        let late = epoch.get().map_or(Duration::ZERO, Instant::elapsed);
+        let frames = (late.as_secs_f64() * f64::from(source.sample_rate())) as usize;
+        let mut ok = write(&vec![0.0; frames * source.channels() as usize]);
+
+        let mut samples = Vec::new();
+        while ok && running() {
+            if source.read_samples_f32(&mut samples) == 0 {
+                break;
+            }
+            ok = write(&samples);
+        }
+        pipe.finish();
+    })
 }
 
 impl Drop for CaptureSession {

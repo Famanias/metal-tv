@@ -29,7 +29,8 @@ impl FragmentRingBuffer {
     /// Creates a ring buffer bounded to `buffer_seconds`.
     pub fn new(buffer_seconds: u32) -> Self {
         let secs = buffer_seconds.max(2);
-        let max_fragments = ((secs / 2).max(1)) as usize;
+        // The capture pipeline emits one fragment per second.
+        let max_fragments = secs as usize;
         Self {
             init_segment: None,
             fragments: VecDeque::with_capacity(max_fragments),
@@ -65,6 +66,11 @@ impl FragmentRingBuffer {
 
     pub fn fragment_count(&self) -> usize {
         self.fragments.len()
+    }
+
+    /// When the newest fragment arrived.
+    pub fn last_arrival(&self) -> Option<Instant> {
+        self.fragments.back().map(|(at, _)| *at)
     }
 
     pub fn total_bytes(&self) -> usize {

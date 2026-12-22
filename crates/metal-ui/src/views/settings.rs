@@ -1,13 +1,19 @@
-use crate::icons::{icon_button, paint_icon, paint_level_meter, paint_status_dot, VectorIcon};
+use crate::icons::{icon_button, paint_icon, VectorIcon};
 use crate::theme::{
-    ACCENT_AMBER, BG_CANVAS, BG_CONTROL, BG_SURFACE, BORDER_SUBTLE, TEXT_MUTED, TEXT_PRIMARY,
-    TEXT_SECONDARY,
+    mono, semibold, ACCENT_AMBER, BG_CONTROL, BG_HOVER, TEXT_MUTED,
+    TEXT_PRIMARY, TEXT_SECONDARY,
 };
 use crate::views::titlebar::format_status_pill;
-use egui::{CornerRadius, Frame, Margin, RichText, Stroke, Ui};
+use crate::widgets::{
+    combo, fit_text, form_row, hint, paint_text_left, panel_frame, primary_button,
+    secondary_button, section_label, segmented, status_pill, toggle_row, CONTROL_H,
+};
+use egui::{vec2, Align, FontId, Layout, Margin, Pos2, Rect, RichText, Sense, Stroke, Ui};
+use metal_core::brand::APP_NAME;
 use metal_core::config::AppConfig;
 use metal_core::models::{
     CaptureSource, CaptureStatus, CaptureTargets, EncoderKind, ResolutionPreset,
+    WindowTarget,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,8 +49,6 @@ pub struct SettingsUiState {
     pub targets: CaptureTargets,
     pub targets_version: u64,
     pub refreshing_targets: bool,
-    pub game_audio_device: String,
-    pub mic_device_label: String,
     pub feedback_message: Option<String>,
 }
 
@@ -55,8 +59,6 @@ impl Default for SettingsUiState {
             targets: CaptureTargets::default(),
             targets_version: 0,
             refreshing_targets: false,
-            game_audio_device: "System Default — Headphones (WASAPI Loopback)".to_string(),
-            mic_device_label: "Default Microphone (48 kHz)".to_string(),
             feedback_message: None,
         }
     }
@@ -66,7 +68,10 @@ pub fn selected_source_label(source: &CaptureSource, targets: &CaptureTargets) -
     match source {
         CaptureSource::Auto => AUTO_DETECT_LABEL.to_string(),
         CaptureSource::Window { hwnd, title, exe } => {
-            if let Some(w) = targets.windows.iter().find(|w| w.hwnd == *hwnd) {
+            // The daemon follows the app to a new window after a restart, so show that one.
+            let same_app = |w: &&WindowTarget| w.exe.eq_ignore_ascii_case(exe);
+            let open = targets.windows.iter().find(|w| w.hwnd == *hwnd && same_app(w));
+            if let Some(w) = open.or_else(|| targets.windows.iter().find(same_app)) {
                 w.display_label.clone()
             } else {
                 format!("{title} — {exe}")
@@ -103,6 +108,72 @@ pub enum SettingsAction {
     RefreshTargets,
 }
 
+pub const RAIL_W: f32 = 208.0;
+const CONTENT_MAX_W: f32 = 820.0;
+
+/// Left navigation. Drawn in its own side panel so it runs the full height of the window.
+pub fn show_settings_rail(ui: &mut Ui, state: &mut SettingsUiState) {
+    ui.spacing_mut().item_spacing.y = 4.0;
+    for (section, icon, label) in [
+        (SettingsSection::CaptureVideo, VectorIcon::VideoCam, "Capture & Video"),
+        (SettingsSection::AudioTracks, VectorIcon::Sliders, "Audio Tracks"),
+        (SettingsSection::Hotkeys, VectorIcon::Keyboard, "Hotkeys"),
+        (SettingsSection::Storage, VectorIcon::HardDrive, "Storage"),
+    ] {
+        let active = state.active_section == section;
+        let (rect, resp) =
+            ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
+        resp.widget_info(|| {
+            egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, active, label)
+        });
+        if resp.clicked() {
+            state.active_section = section;
+        }
+        let lit = active || resp.hovered();
+        if lit {
+            let fill = if active { BG_CONTROL } else { BG_HOVER };
+            ui.painter().rect_filled(rect, 6.0, fill);
+        }
+        if resp.has_focus() {
+            ui.painter().rect_stroke(
+                rect,
+                6.0,
+                Stroke::new(1.0_f32, ACCENT_AMBER),
+                egui::StrokeKind::Inside,
+            );
+        }
+        if active {
+            let mark = Rect::from_center_size(
+                Pos2::new(rect.left() + 2.5, rect.center().y),
+                vec2(3.0, 18.0),
+            );
+            ui.painter().rect_filled(mark, 1.5, ACCENT_AMBER);
+        }
+        let icon_rect = Rect::from_center_size(
+            Pos2::new(rect.left() + 23.0, rect.center().y),
+            vec2(17.0, 17.0),
+        );
+        let icon_color = if active { ACCENT_AMBER } else { TEXT_SECONDARY };
+        paint_icon(ui.painter(), icon_rect, icon, icon_color);
+        let (font, color) = if active {
+            (semibold(13.0), TEXT_PRIMARY)
+        } else {
+            (FontId::proportional(13.0), TEXT_SECONDARY)
+        };
+        let g = fit_text(ui, label, font, color, rect.width() - 52.0);
+        paint_text_left(ui, g, rect.left() + 42.0, rect.center().y);
+    }
+
+    ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
+        ui.add_space(2.0);
+        ui.label(
+            RichText::new(format!("{APP_NAME} v{} • MIT", env!("CARGO_PKG_VERSION")))
+                .font(mono(11.0))
+                .color(TEXT_MUTED),
+        );
+    });
+}
+
 pub fn show_settings(
     ui: &mut Ui,
     config: &mut AppConfig,
@@ -112,465 +183,257 @@ pub fn show_settings(
 ) -> SettingsAction {
     let mut action = SettingsAction::None;
 
-    ui.horizontal_top(|ui| {
-        // 180px left navigation rail
-        Frame::new()
-            .fill(BG_SURFACE)
-            .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-            .corner_radius(CornerRadius::same(10))
-            .inner_margin(Margin::same(10))
-            .show(ui, |ui| {
-                ui.set_width(160.0);
-                ui.set_min_height(ui.available_height().max(520.0));
-                ui.vertical(|ui| {
-                    for (sec, icon, label) in [
-                        (
-                            SettingsSection::CaptureVideo,
-                            VectorIcon::VideoCam,
-                            "Capture & Video",
-                        ),
-                        (
-                            SettingsSection::AudioTracks,
-                            VectorIcon::Sliders,
-                            "Audio Tracks",
-                        ),
-                        (SettingsSection::Hotkeys, VectorIcon::Keyboard, "Hotkeys"),
-                        (SettingsSection::Storage, VectorIcon::HardDrive, "Storage"),
-                    ] {
-                        let active = state.active_section == sec;
-                        let resp = Frame::new()
-                            .fill(if active {
-                                BG_CONTROL
-                            } else {
-                                egui::Color32::TRANSPARENT
-                            })
-                            .stroke(Stroke::new(
-                                1.0_f32,
-                                if active {
-                                    ACCENT_AMBER
-                                } else {
-                                    egui::Color32::TRANSPARENT
-                                },
-                            ))
-                            .corner_radius(CornerRadius::same(6))
-                            .inner_margin(Margin::symmetric(10, 8))
-                            .show(ui, |ui| {
-                                ui.set_min_width(ui.available_width());
-                                ui.horizontal(|ui| {
-                                    let (r, _) = ui.allocate_exact_size(
-                                        egui::vec2(14.0, 14.0),
-                                        egui::Sense::hover(),
-                                    );
-                                    paint_icon(
-                                        ui.painter(),
-                                        r,
-                                        icon,
-                                        if active {
-                                            ACCENT_AMBER
-                                        } else {
-                                            TEXT_SECONDARY
-                                        },
-                                    );
-                                    ui.label(
-                                        RichText::new(label).size(12.5).color(if active {
-                                            TEXT_PRIMARY
-                                        } else {
-                                            TEXT_SECONDARY
-                                        }),
-                                    );
-                                });
-                            })
-                            .response
-                            .interact(egui::Sense::click());
-                        if resp.clicked() {
-                            state.active_section = sec;
-                        }
-                    }
-
-                    ui.add_space(24.0);
-                    ui.label(
-                        RichText::new("Metal TV v0.1.0 • MIT")
-                            .size(11.0)
-                            .color(TEXT_MUTED),
-                    );
-                });
-            });
-
-        ui.add_space(14.0);
-
-        // Right content column showing ONLY the active section so everything fits inside 1280x760
-        ui.vertical(|ui| {
-            let col_w = ui.available_width().max(560.0);
-            let card_min_w = (col_w - 34.0).max(520.0);
+    egui::ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            // Rows stop being readable when label and control drift apart on a wide window.
+            ui.set_max_width(ui.available_width().min(CONTENT_MAX_W));
+            ui.spacing_mut().item_spacing.y = 6.0;
 
             match state.active_section {
                 SettingsSection::CaptureVideo => {
-                    show_capture_source_card(ui, config, state, card_min_w, &mut action);
-                    ui.add_space(12.0);
-                    show_replay_video_card(ui, config, card_min_w);
+                    show_capture_source_card(ui, config, state, &mut action);
+                    ui.add_space(8.0);
+                    show_replay_video_card(ui, config);
                 }
-                SettingsSection::AudioTracks => {
-                    show_audio_tracks_card(ui, config, state, card_min_w);
-                }
-                SettingsSection::Hotkeys => {
-                    show_hotkeys_card(ui, config, status, daemon_online, card_min_w);
-                }
-                SettingsSection::Storage => {
-                    show_storage_card(ui, config, card_min_w, &mut action);
-                }
+                SettingsSection::AudioTracks => show_audio_tracks_card(ui, config),
+                SettingsSection::Hotkeys => show_hotkeys_card(ui, config, status, daemon_online),
+                SettingsSection::Storage => show_storage_card(ui, config, &mut action),
             }
 
-            ui.add_space(14.0);
+            ui.add_space(10.0);
             ui.horizontal(|ui| {
-                let save_btn =
-                    egui::Button::new(RichText::new("Save Settings").strong().color(BG_CANVAS))
-                        .fill(ACCENT_AMBER);
-                if ui.add(save_btn).clicked() {
+                if primary_button(ui, "Save Settings").clicked() {
                     action = SettingsAction::SaveAndSync;
                 }
                 if let Some(msg) = state.feedback_message.as_deref() {
-                    ui.add_space(12.0);
-                    ui.label(RichText::new(msg).size(12.0).color(TEXT_SECONDARY));
+                    ui.add_space(6.0);
+                    ui.add(
+                        egui::Label::new(RichText::new(msg).color(TEXT_SECONDARY)).truncate(),
+                    );
                 }
             });
         });
-    });
 
     action
+}
+
+fn card(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
+    panel_frame().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        section_label(ui, title);
+        ui.add_space(4.0);
+        add(ui);
+    });
+}
+
+fn text_field(ui: &mut Ui, value: &mut String, width: f32) -> egui::Response {
+    ui.scope(|ui| {
+        ui.visuals_mut().extreme_bg_color = BG_CONTROL;
+        ui.add_sized(
+            [width, CONTROL_H],
+            egui::TextEdit::singleline(value)
+                .font(mono(12.0))
+                .margin(Margin::symmetric(10, 6))
+                .vertical_align(Align::Center),
+        )
+    })
+    .inner
 }
 
 fn show_capture_source_card(
     ui: &mut Ui,
     config: &mut AppConfig,
     state: &mut SettingsUiState,
-    card_min_w: f32,
     action: &mut SettingsAction,
 ) {
-    let source_mode = CaptureSourceMode::from(&config.capture_source);
-
-    Frame::new()
-        .fill(BG_SURFACE)
-        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin::same(16))
-        .show(ui, |ui| {
-            ui.set_min_width(card_min_w);
-            ui.label(
-                RichText::new("CAPTURE SOURCE")
-                    .size(11.0)
-                    .strong()
-                    .color(TEXT_MUTED),
-            );
-            ui.add_space(8.0);
-
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Mode").size(12.5).color(TEXT_SECONDARY));
-                ui.add_space(12.0);
-                for (m, lbl) in [
-                    (CaptureSourceMode::AutoDetect, "Auto-Detect"),
-                    (CaptureSourceMode::Window, "Open Windows"),
-                    (CaptureSourceMode::Display, "Displays / Monitors"),
-                ] {
-                    let active = source_mode == m;
-                    let btn = egui::Button::new(
-                        RichText::new(lbl)
-                            .size(12.0)
-                            .color(if active { ACCENT_AMBER } else { TEXT_SECONDARY }),
-                    )
-                    .fill(if active { BG_CANVAS } else { BG_CONTROL })
-                    .stroke(Stroke::new(
-                        1.0_f32,
-                        if active { ACCENT_AMBER } else { BORDER_SUBTLE },
-                    ));
-                    if ui.add(btn).clicked() {
-                        match m {
-                            CaptureSourceMode::AutoDetect => {
-                                config.capture_source = CaptureSource::Auto;
-                            }
-                            CaptureSourceMode::Window => {
-                                if let Some(first) = state.targets.windows.first() {
-                                    config.capture_source = CaptureSource::Window {
-                                        hwnd: first.hwnd,
-                                        title: first.title.clone(),
-                                        exe: first.exe.clone(),
-                                    };
-                                }
-                            }
-                            CaptureSourceMode::Display => {
-                                if let Some(first) = state.targets.displays.first() {
-                                    config.capture_source = CaptureSource::Display {
-                                        device_name: first.device_name.clone(),
-                                        friendly_name: first.friendly_name.clone(),
-                                        width: first.width,
-                                        height: first.height,
-                                        is_primary: first.is_primary,
-                                    };
-                                }
-                            }
-                        }
+    let mode = CaptureSourceMode::from(&config.capture_source);
+    card(ui, "CAPTURE SOURCE", |ui| {
+        let modes = [
+            (CaptureSourceMode::AutoDetect, "Auto-Detect Game"),
+            (CaptureSourceMode::Window, "Window"),
+            (CaptureSourceMode::Display, "Display"),
+        ];
+        let picked = form_row(ui, "Mode", |ui| segmented(ui, &modes, Some(mode)));
+        match picked {
+            Some(CaptureSourceMode::AutoDetect) => config.capture_source = CaptureSource::Auto,
+            Some(CaptureSourceMode::Window) if mode != CaptureSourceMode::Window => {
+                match state.targets.windows.first() {
+                    Some(first) => {
+                        config.capture_source = CaptureSource::Window {
+                            hwnd: first.hwnd,
+                            title: first.title.clone(),
+                            exe: first.exe.clone(),
+                        };
+                    }
+                    None => {
+                        state.feedback_message =
+                            Some("No open windows found. Refresh the target list.".into());
                     }
                 }
-            });
-
-            ui.add_space(8.0);
-            let selected_text = selected_source_label(&config.capture_source, &state.targets);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Target").size(12.5).color(TEXT_SECONDARY));
-                ui.add_space(6.0);
-                egui::ComboBox::from_id_salt("capture_target_combo")
-                    .width(460.0)
-                    .selected_text(selected_text)
-                    .show_ui(ui, |ui| {
-                        ui.label(
-                            RichText::new("AUTO-DETECT")
-                                .size(10.5)
-                                .strong()
-                                .color(TEXT_MUTED),
-                        );
-                        if ui
-                            .selectable_label(
-                                matches!(config.capture_source, CaptureSource::Auto),
-                                AUTO_DETECT_LABEL,
-                            )
-                            .clicked()
-                        {
-                            config.capture_source = CaptureSource::Auto;
-                        }
-
-                        ui.separator();
-                        ui.label(
-                            RichText::new("OPEN WINDOWS")
-                                .size(10.5)
-                                .strong()
-                                .color(TEXT_MUTED),
-                        );
-                        if state.targets.windows.is_empty() {
-                            ui.label(
-                                RichText::new("No open windows reported — click Refresh")
-                                    .size(11.5)
-                                    .color(TEXT_MUTED),
-                            );
-                        } else {
-                            for win in &state.targets.windows {
-                                let is_selected = matches!(
-                                    &config.capture_source,
-                                    CaptureSource::Window { hwnd, .. } if *hwnd == win.hwnd
-                                );
-                                if ui.selectable_label(is_selected, &win.display_label).clicked() {
-                                    config.capture_source = CaptureSource::Window {
-                                        hwnd: win.hwnd,
-                                        title: win.title.clone(),
-                                        exe: win.exe.clone(),
-                                    };
-                                }
-                            }
-                        }
-
-                        ui.separator();
-                        ui.label(
-                            RichText::new("DISPLAYS / MONITORS")
-                                .size(10.5)
-                                .strong()
-                                .color(TEXT_MUTED),
-                        );
-                        if state.targets.displays.is_empty() {
-                            ui.label(
-                                RichText::new("No monitors reported — click Refresh")
-                                    .size(11.5)
-                                    .color(TEXT_MUTED),
-                            );
-                        } else {
-                            for disp in &state.targets.displays {
-                                let is_selected = matches!(
-                                    &config.capture_source,
-                                    CaptureSource::Display { device_name, .. }
-                                        if *device_name == disp.device_name
-                                );
-                                if ui.selectable_label(is_selected, &disp.display_label).clicked() {
-                                    config.capture_source = CaptureSource::Display {
-                                        device_name: disp.device_name.clone(),
-                                        friendly_name: disp.friendly_name.clone(),
-                                        width: disp.width,
-                                        height: disp.height,
-                                        is_primary: disp.is_primary,
-                                    };
-                                }
-                            }
-                        }
-                    });
-                if icon_button(ui, VectorIcon::Refresh, 26.0, false, "Refresh targets").clicked() {
-                    state.refreshing_targets = true;
-                    *action = SettingsAction::RefreshTargets;
+            }
+            Some(CaptureSourceMode::Display) if mode != CaptureSourceMode::Display => {
+                match state.targets.displays.first() {
+                    Some(first) => {
+                        config.capture_source = CaptureSource::Display {
+                            device_name: first.device_name.clone(),
+                            friendly_name: first.friendly_name.clone(),
+                            width: first.width,
+                            height: first.height,
+                            is_primary: first.is_primary,
+                        };
+                    }
+                    None => {
+                        state.feedback_message =
+                            Some("No displays found. Refresh the target list.".into());
+                    }
                 }
-                if state.refreshing_targets {
-                    ui.label(RichText::new("Refreshing...").size(11.5).color(TEXT_MUTED));
-                }
+            }
+            _ => {}
+        }
+
+        form_row(ui, "Target", |ui| {
+            let selected = selected_source_label(&config.capture_source, &state.targets);
+            let width = (ui.available_width() - CONTROL_H - 8.0).max(160.0);
+            combo("capture_target_combo", width, &selected).show_ui(ui, |ui| {
+                target_menu(ui, config, &state.targets);
             });
+            let tip = if state.refreshing_targets { "Refreshing..." } else { "Refresh targets" };
+            if icon_button(ui, VectorIcon::Refresh, CONTROL_H, state.refreshing_targets, tip)
+                .clicked()
+            {
+                state.refreshing_targets = true;
+                *action = SettingsAction::RefreshTargets;
+            }
         });
+    });
 }
 
-fn show_replay_video_card(ui: &mut Ui, config: &mut AppConfig, card_min_w: f32) {
-    Frame::new()
-        .fill(BG_SURFACE)
-        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin::same(16))
-        .show(ui, |ui| {
-            ui.set_min_width(card_min_w);
-            ui.label(
-                RichText::new("INSTANT REPLAY & VIDEO")
-                    .size(11.0)
-                    .strong()
-                    .color(TEXT_MUTED),
-            );
-            ui.add_space(8.0);
+fn target_menu(ui: &mut Ui, config: &mut AppConfig, targets: &CaptureTargets) {
+    section_label(ui, "AUTO-DETECT");
+    let auto = matches!(config.capture_source, CaptureSource::Auto);
+    if ui.selectable_label(auto, AUTO_DETECT_LABEL).clicked() {
+        config.capture_source = CaptureSource::Auto;
+    }
 
-            ui.horizontal(|ui| {
-                ui.label("Auto-Capture Detected Games");
-                ui.checkbox(&mut config.auto_capture_games, "");
-            });
+    ui.separator();
+    section_label(ui, "OPEN WINDOWS");
+    if targets.windows.is_empty() {
+        hint(ui, "No open windows found. Use Refresh to look again.");
+    }
+    for win in &targets.windows {
+        let selected = matches!(
+            &config.capture_source,
+            CaptureSource::Window { hwnd, .. } if *hwnd == win.hwnd
+        );
+        if ui.selectable_label(selected, &win.display_label).clicked() {
+            config.capture_source = CaptureSource::Window {
+                hwnd: win.hwnd,
+                title: win.title.clone(),
+                exe: win.exe.clone(),
+            };
+        }
+    }
 
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.label("Buffer Length");
-                for (secs, lbl) in [(30, "30s"), (60, "1m"), (120, "2m"), (300, "5m")] {
-                    let active = config.buffer_seconds == secs;
-                    let btn = egui::Button::new(
-                        RichText::new(lbl)
-                            .size(12.0)
-                            .color(if active { BG_CANVAS } else { TEXT_SECONDARY }),
-                    )
-                    .fill(if active { ACCENT_AMBER } else { BG_CONTROL });
-                    if ui.add(btn).clicked() {
-                        config.buffer_seconds = secs;
-                    }
-                }
-            });
-
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.label("Resolution");
-                for preset in [
-                    ResolutionPreset::P720,
-                    ResolutionPreset::P1080,
-                    ResolutionPreset::P1440,
-                    ResolutionPreset::Native,
-                ] {
-                    if ui
-                        .selectable_label(config.resolution == preset, preset.label())
-                        .clicked()
-                    {
-                        config.resolution = preset;
-                    }
-                }
-                ui.add_space(16.0);
-                ui.label("FPS");
-                for fps in [30u32, 60u32] {
-                    if ui
-                        .selectable_label(config.fps == fps, format!("{fps} fps"))
-                        .clicked()
-                    {
-                        config.fps = fps;
-                    }
-                }
-            });
-
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.label("Hardware Encoder");
-                let current = config
-                    .encoder_override
-                    .map_or("Auto (NVENC / AMF / QSV / CPU)", EncoderKind::display_name);
-                egui::ComboBox::from_id_salt("encoder_combo")
-                    .selected_text(current)
-                    .show_ui(ui, |ui| {
-                        if ui
-                            .selectable_label(config.encoder_override.is_none(), "Auto")
-                            .clicked()
-                        {
-                            config.encoder_override = None;
-                        }
-                        for kind in [
-                            EncoderKind::Nvenc,
-                            EncoderKind::Amf,
-                            EncoderKind::Qsv,
-                            EncoderKind::CpuX264,
-                        ] {
-                            if ui
-                                .selectable_label(
-                                    config.encoder_override == Some(kind),
-                                    kind.display_name(),
-                                )
-                                .clicked()
-                            {
-                                config.encoder_override = Some(kind);
-                            }
-                        }
-                    });
-            });
-        });
+    ui.separator();
+    section_label(ui, "DISPLAYS");
+    if targets.displays.is_empty() {
+        hint(ui, "No displays found. Use Refresh to look again.");
+    }
+    for disp in &targets.displays {
+        let selected = matches!(
+            &config.capture_source,
+            CaptureSource::Display { device_name, .. } if *device_name == disp.device_name
+        );
+        if ui.selectable_label(selected, &disp.display_label).clicked() {
+            config.capture_source = CaptureSource::Display {
+                device_name: disp.device_name.clone(),
+                friendly_name: disp.friendly_name.clone(),
+                width: disp.width,
+                height: disp.height,
+                is_primary: disp.is_primary,
+            };
+        }
+    }
 }
 
-fn show_audio_tracks_card(
-    ui: &mut Ui,
-    config: &mut AppConfig,
-    state: &mut SettingsUiState,
-    card_min_w: f32,
-) {
-    Frame::new()
-        .fill(BG_SURFACE)
-        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin::same(16))
-        .show(ui, |ui| {
-            ui.set_min_width(card_min_w);
-            ui.label(
-                RichText::new("AUDIO DEVICES (SEPARATE TRACKS)")
-                    .size(11.0)
-                    .strong()
-                    .color(TEXT_MUTED),
-            );
-            ui.add_space(10.0);
+fn show_replay_video_card(ui: &mut Ui, config: &mut AppConfig) {
+    card(ui, "INSTANT REPLAY & VIDEO", |ui| {
+        toggle_row(ui, "Auto-Capture Detected Games", &mut config.auto_capture_games);
 
-            ui.horizontal(|ui| {
-                ui.label("Game Audio");
-                egui::ComboBox::from_id_salt("game_audio_dev_combo")
-                    .width(300.0)
-                    .selected_text(&state.game_audio_device)
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(
-                            &mut state.game_audio_device,
-                            "System Default — Headphones (WASAPI Loopback)".to_string(),
-                            "System Default — Headphones (WASAPI Loopback)",
-                        );
-                    });
-                paint_level_meter(ui, 0.42, 110.0, 10.0);
-            });
-
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.label("Microphone");
-                egui::ComboBox::from_id_salt("mic_audio_dev_combo")
-                    .width(300.0)
-                    .selected_text(&state.mic_device_label)
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(
-                            &mut state.mic_device_label,
-                            "Default Microphone (48 kHz)".to_string(),
-                            "Default Microphone (48 kHz)",
-                        );
-                    });
-                paint_level_meter(ui, 0.28, 110.0, 10.0);
-            });
-
-            ui.add_space(10.0);
-            ui.checkbox(&mut config.mic_enabled, "Record Microphone on Track 2");
-            ui.add_space(4.0);
-            ui.checkbox(
-                &mut config.toast_enabled,
-                "Show In-Game Corner Toast on Clip Save",
-            );
+        let lengths = [(30, "30s"), (60, "1m"), (120, "2m"), (300, "5m")];
+        let picked = form_row(ui, "Buffer Length", |ui| {
+            segmented(ui, &lengths, Some(config.buffer_seconds))
         });
+        if let Some(secs) = picked {
+            config.buffer_seconds = secs;
+        }
+
+        let presets = [
+            ResolutionPreset::P720,
+            ResolutionPreset::P1080,
+            ResolutionPreset::P1440,
+            ResolutionPreset::Native,
+        ]
+        .map(|p| (p, p.label()));
+        let picked = form_row(ui, "Resolution", |ui| {
+            segmented(ui, &presets, Some(config.resolution))
+        });
+        if let Some(preset) = picked {
+            config.resolution = preset;
+        }
+
+        let rates = [(30, "30 fps"), (60, "60 fps")];
+        let picked = form_row(ui, "Frame Rate", |ui| segmented(ui, &rates, Some(config.fps)));
+        if let Some(fps) = picked {
+            config.fps = fps;
+        }
+
+        form_row(ui, "Hardware Encoder", |ui| {
+            let current = config
+                .encoder_override
+                .map_or("Auto (NVENC / AMF / QSV / CPU)", EncoderKind::display_name);
+            combo("encoder_combo", 270.0, current).show_ui(ui, |ui| {
+                if ui
+                    .selectable_label(config.encoder_override.is_none(), "Auto")
+                    .clicked()
+                {
+                    config.encoder_override = None;
+                }
+                for kind in [
+                    EncoderKind::Nvenc,
+                    EncoderKind::Amf,
+                    EncoderKind::Qsv,
+                    EncoderKind::CpuX264,
+                ] {
+                    let selected = config.encoder_override == Some(kind);
+                    if ui.selectable_label(selected, kind.display_name()).clicked() {
+                        config.encoder_override = Some(kind);
+                    }
+                }
+            });
+        });
+    });
+}
+
+fn show_audio_tracks_card(ui: &mut Ui, config: &mut AppConfig) {
+    card(ui, "AUDIO TRACKS", |ui| {
+        // The daemon always records the Windows default devices, so there's nothing to pick here.
+        for (label, device) in [
+            ("Track 1: Game Audio", "Windows default output"),
+            ("Track 2: Microphone", "Windows default input"),
+        ] {
+            form_row(ui, label, |ui| {
+                ui.label(RichText::new(device).color(TEXT_SECONDARY));
+            });
+        }
+        toggle_row(ui, "Record Microphone", &mut config.mic_enabled);
+        hint(ui, "Each track keeps its own volume and mute when you edit a clip.");
+    });
+    ui.add_space(8.0);
+    card(ui, "NOTIFICATIONS", |ui| {
+        toggle_row(ui, "In-Game Toast on Clip Save", &mut config.toast_enabled);
+    });
 }
 
 fn show_hotkeys_card(
@@ -578,106 +441,40 @@ fn show_hotkeys_card(
     config: &mut AppConfig,
     status: &CaptureStatus,
     daemon_online: bool,
-    card_min_w: f32,
 ) {
-    Frame::new()
-        .fill(BG_SURFACE)
-        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin::same(16))
-        .show(ui, |ui| {
-            ui.set_min_width(card_min_w);
-            ui.label(
-                RichText::new("HOTKEYS")
-                    .size(11.0)
-                    .strong()
-                    .color(TEXT_MUTED),
-            );
-            ui.add_space(10.0);
-
-            let (dot_color, status_text) =
-                format_status_pill(status, daemon_online, &config.clip_hotkey);
-            Frame::new()
-                .fill(BG_CONTROL)
-                .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-                .corner_radius(CornerRadius::same(8))
-                .inner_margin(Margin::symmetric(10, 6))
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        paint_status_dot(ui, dot_color, 4.0);
-                        ui.label(RichText::new(status_text).size(12.0).color(TEXT_PRIMARY));
-                    });
-                });
-
-            ui.add_space(12.0);
-            ui.horizontal(|ui| {
-                ui.label("Save Instant Replay");
-                ui.add_sized(
-                    [100.0, 26.0],
-                    egui::TextEdit::singleline(&mut config.clip_hotkey),
-                );
-                ui.add_space(20.0);
-                ui.label("Start / Stop Recording");
-                ui.add_sized(
-                    [100.0, 26.0],
-                    egui::TextEdit::singleline(&mut config.record_hotkey),
-                );
-            });
-            ui.add_space(6.0);
-            ui.label(
-                RichText::new(
-                    "Press Save Settings to apply hotkey changes to the background daemon.",
-                )
-                .size(11.5)
-                .color(TEXT_MUTED),
-            );
+    card(ui, "HOTKEYS", |ui| {
+        form_row(ui, "Status", |ui| {
+            let (color, text) = format_status_pill(status, daemon_online, &config.clip_hotkey);
+            let max_w = ui.available_width();
+            status_pill(ui, color, &text, max_w);
         });
+        form_row(ui, "Save Instant Replay", |ui| {
+            text_field(ui, &mut config.clip_hotkey, 120.0)
+        });
+        form_row(ui, "Start / Stop Recording", |ui| {
+            text_field(ui, &mut config.record_hotkey, 120.0)
+        });
+        hint(ui, "Hotkey changes take effect after you save settings.");
+    });
 }
 
-fn show_storage_card(
-    ui: &mut Ui,
-    config: &mut AppConfig,
-    card_min_w: f32,
-    action: &mut SettingsAction,
-) {
-    Frame::new()
-        .fill(BG_SURFACE)
-        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin::same(16))
-        .show(ui, |ui| {
-            ui.set_min_width(card_min_w);
-            ui.label(
-                RichText::new("STORAGE")
-                    .size(11.0)
-                    .strong()
-                    .color(TEXT_MUTED),
-            );
-            ui.add_space(10.0);
-
-            ui.horizontal(|ui| {
-                ui.label("Save Folder");
-                let mut dir_str = config.clips_dir.to_string_lossy().into_owned();
-                if ui
-                    .add_sized([360.0, 26.0], egui::TextEdit::singleline(&mut dir_str))
-                    .changed()
-                {
-                    config.clips_dir = std::path::PathBuf::from(dir_str);
-                }
-                if ui.button("Browse").clicked() {
-                    *action = SettingsAction::BrowseFolder;
-                }
-                if ui.button("Manage Disk Usage").clicked() {
-                    *action = SettingsAction::OpenStorageModal;
-                }
-            });
-            ui.add_space(6.0);
-            ui.label(
-                RichText::new(
-                    "Clips and recordings are saved directly to this folder as MP4 files.",
-                )
-                .size(11.5)
-                .color(TEXT_MUTED),
-            );
+fn show_storage_card(ui: &mut Ui, config: &mut AppConfig, action: &mut SettingsAction) {
+    card(ui, "STORAGE", |ui| {
+        form_row(ui, "Save Folder", |ui| {
+            let mut dir = config.clips_dir.to_string_lossy().into_owned();
+            let width = (ui.available_width() - 90.0).max(160.0);
+            if text_field(ui, &mut dir, width).changed() {
+                config.clips_dir = std::path::PathBuf::from(dir);
+            }
+            if secondary_button(ui, "Browse").clicked() {
+                *action = SettingsAction::BrowseFolder;
+            }
         });
+        form_row(ui, "Disk Usage", |ui| {
+            if secondary_button(ui, "Manage Storage").clicked() {
+                *action = SettingsAction::OpenStorageModal;
+            }
+        });
+        hint(ui, "Clips and recordings are saved to this folder as MP4 files.");
+    });
 }

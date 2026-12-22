@@ -75,9 +75,14 @@
 
 ## 4. Known Issues / Caveats to Watch First
 
-1. **`config.toml` `capture_source` is currently pinned to Discord:**
-   `C:\Users\PC\AppData\Roaming\MetalTV\config.toml` still has `[capture_source] kind = "window", hwnd = 132320, exe = "Discord.exe"`. Reset it to `kind = "auto"` (or switch in **Settings → Capture & Video**).
-2. **Stale `hwnd` handling on restart:** Because `capture_source` stores a raw `hwnd`, after a reboot or app restart that `hwnd` becomes invalid. Good next improvement: match saved `CaptureSource::Window` by `exe` + `title` (or fall back to `Auto` with a toast/status notice) instead of holding a dead `hwnd`.
+1. **Capture source (fixed 2026-12-22):** A saved window is matched by handle + exe, then exe + title, then exe (`targets.rs::match_saved_window`). If it isn't open, the replay waits (`CaptureStatus.waiting_for`) and starts when it appears. It never falls back to the whole screen. The saved `hwnd` in `config.toml` may be stale; that no longer matters.
+2. **Recorder behaviour to know about (2026-12-22):**
+   - F9 records to a fragmented `<clip>.recording` file and remuxes it to `.mp4` on stop. Leftovers from a crash are recovered when the daemon starts.
+   - Fragments are one second long. A replay save waits up to 2 s for the fragment holding the moment F8 was pressed.
+   - Clips are filed under the game, or the app's name (`Discord`), not the window title. Displays use the game in front, else `Desktop`.
+   - Auto-Detect records only games listed in `assets/games.json` (or `custom_game_exes`). With none open it waits; it never records the display. Turning off Auto-Capture stops it entirely.
+   - A resized window is scaled to fit; after 3 s at a new size the replay restarts at that size.
+   - Minimised windows hold their last frame.
 3. **Live interactive verification of the latest 2 fixes (`22c8ab5` & `7c9a44a`):**
    - Both passed `clippy`, `cargo test`, and code audit, and the release binaries were rebuilt at `05:20 AM`, but the owner has not yet confirmed hands-on after launch:
      - Full 60s playback + smooth click/drag scrubbing + real audio volume/mute on the 3 Valorant clips in the Clip Viewer.
@@ -133,7 +138,7 @@ cargo test --workspace
 cargo build --workspace --release
 
 # Deterministic UI QA harness (isolated; no tray icon, no daemon IPC, no real config.toml)
-.\target\release\metal-ui.exe --clips-dir <dir> --qa-screen <empty|library|viewer|prep-share|settings>
+.\target\release\metal-ui.exe --clips-dir <dir> --qa-screen <empty|library|library-list|viewer|prep-share|storage|delete|settings|settings-audio|settings-hotkeys|settings-storage>
 .\target\release\metal-toast.exe --dump-png <out.png>
 
 # Enumerate live windows & monitors without launching UI

@@ -1,16 +1,21 @@
 use crate::audio_player::DualTrackMixer;
 use crate::ipc_client::BackgroundDaemonClient;
 use crate::player::ClipPlayer;
-use crate::theme::BG_CANVAS;
+use crate::theme::{
+    format_bytes, format_duration, BG_CANVAS, BG_TITLEBAR,
+};
 use crate::tray::{TrayCommand, TrayHandle};
+use crate::views::delete_modal::{show_delete_modal, DeleteModalAction};
 use crate::views::empty_state::{show_empty_state, EmptyStateAction};
 use crate::views::library::{
     filter_clips, show_library_grid, show_library_toolbar, LibraryAction, LibraryFilterState,
 };
 use crate::views::prep_share::{show_prep_share_modal, PrepShareAction, SharePlatform};
-use crate::views::settings::{show_settings, SettingsAction, SettingsUiState};
+use crate::views::settings::{
+    show_settings, show_settings_rail, SettingsAction, SettingsUiState, RAIL_W,
+};
 use crate::views::storage_modal::{show_storage_modal, StorageModalAction};
-use crate::views::titlebar::{show_titlebar, TitlebarAction};
+use crate::views::titlebar::{show_titlebar, TitlebarAction, TitlebarPage};
 use crate::views::viewer::{show_viewer, ViewerAction, ViewerState};
 use crate::win_shell::{
     copy_file_to_clipboard_hdrop, open_url, pick_folder_dialog, reveal_in_explorer,
@@ -18,7 +23,7 @@ use crate::win_shell::{
 use metal_core::config::{default_config_path, AppConfig};
 use metal_core::ipc::IpcRequest;
 use metal_core::library::FsLibraryStore;
-use metal_core::models::{CaptureStatus, ClipMetadata, ExportRequest};
+use metal_core::models::{AudioMix, CaptureStatus, ClipMetadata, ExportRequest};
 use metal_core::sanitize::resolve_unique_path;
 use metal_core::traits::LibraryStore;
 use metal_ffmpeg::discovery::discover_ffmpeg;
@@ -56,6 +61,10 @@ pub struct MetalApp {
     pub share_status: Option<String>,
     pub show_storage_modal: bool,
     pub show_prep_share: bool,
+    /// Clip waiting on the delete confirmation.
+    pub pending_delete: Option<String>,
+    /// The daemon's `library_version` this list of clips reflects.
+    pub library_version: u64,
     pub thumbs: HashMap<PathBuf, egui::TextureHandle>,
     pub player: Option<ClipPlayer>,
     pub enrich_rx: Option<std::sync::mpsc::Receiver<ClipMetadata>>,
@@ -107,6 +116,8 @@ impl MetalApp {
             share_status: None,
             show_storage_modal: false,
             show_prep_share: false,
+            pending_delete: None,
+            library_version: 0,
             thumbs: HashMap::new(),
             player: None,
             enrich_rx: None,
@@ -181,7 +192,15 @@ impl MetalApp {
 
     pub fn refresh_library(&mut self) {
         self.store = FsLibraryStore::new(self.config.clips_dir.clone());
-        self.clips = self.store.list_clips().unwrap_or_default();
+        let mut clips = self.store.list_clips().unwrap_or_default();
+        // A clip without saved details gets a new id on every scan. Keep the known one, or an
+        // open viewer would lose its clip.
+        for clip in &mut clips {
+            if let Some(known) = self.clips.iter().find(|c| c.file_path == clip.file_path) {
+                clip.id.clone_from(&known.id);
+            }
+        }
+        self.clips = clips;
         self.used_bytes = self.clips.iter().map(|c| c.size_bytes).sum();
         self.start_library_enrichment();
     }
@@ -221,7 +240,7 @@ impl MetalApp {
         let Some(clip) = self.clips.iter().find(|c| c.id == v.clip_id).cloned() else {
             return;
         };
-        let exports_dir = self.config.clips_dir.join("exports");
+        let exports_dir = self.config.clips_dir.join(FsLibraryStore::EXPORTS_DIR);
         let _ = std::fs::create_dir_all(&exports_dir);
         let out_path = resolve_unique_path(&exports_dir, &format!("{}_export", clip.title), "mp4");
 
@@ -234,6 +253,20 @@ impl MetalApp {
             audio_mix: v.audio_mix,
             has_mic_track: clip.has_mic_track,
             encoder: self.status.encoder,
+        };
+        let store = FsLibraryStore::new(self.config.clips_dir.clone());
+        let exported = ClipMetadata {
+            id: uuid::Uuid::new_v4().to_string(),
+            title: format!("{} (export)", clip.title),
+            created_at: chrono::Utc::now(),
+            duration_secs: v.trimmed_duration(),
+            file_path: out_path.clone(),
+            thumbnail_path: None,
+            // Exports mix both tracks into one.
+            has_mic_track: false,
+            is_full_recording: false,
+            audio_mix: AudioMix::default(),
+            ..clip.clone()
         };
 
         let (tx, rx) = std::sync::mpsc::channel();
@@ -248,6 +281,7 @@ impl MetalApp {
             let msg = match (discover_ffmpeg(), JobObject::new()) {
                 (Ok(paths), Ok(job)) => match run_export(&paths, &job, &req, |_| {}) {
                     Ok(()) => {
+                        let _ = store.save_sidecar(&exported);
                         if copy_to_clipboard {
                             match copy_file_to_clipboard_hdrop(&out_path) {
                                 Ok(()) => format!(
@@ -315,6 +349,10 @@ impl MetalApp {
         let (online, status) = self.ipc.snapshot();
         self.daemon_online = online;
         self.status = status;
+        if online && self.status.library_version != self.library_version {
+            self.library_version = self.status.library_version;
+            self.refresh_library();
+        }
 
         let (targets, targets_version) = self.ipc.targets_snapshot();
         if targets_version != self.settings_ui.targets_version {
@@ -360,6 +398,7 @@ impl MetalApp {
                     vs.status_message = Some(msg);
                 }
                 self.export_rx = None;
+                self.refresh_library();
             }
         }
     }
@@ -396,10 +435,26 @@ impl MetalApp {
             }
         }
 
-        let (back_label, page_sub) = match &self.route {
-            ActiveRoute::Library => (None, None),
-            ActiveRoute::Viewer(_) => (Some("Library"), Some("Clip Viewer")),
-            ActiveRoute::Settings => (Some("Library"), Some("Settings")),
+        let open_clip = match &self.route {
+            ActiveRoute::Viewer(id) => self.clips.iter().find(|c| c.id == *id).cloned(),
+            _ => None,
+        };
+        let clip_meta = open_clip.as_ref().map(|c| {
+            format!(
+                "{}p{} • {} • {}",
+                c.height,
+                c.fps,
+                format_bytes(c.size_bytes),
+                format_duration(c.duration_secs)
+            )
+        });
+        let page = match (&self.route, &open_clip) {
+            (ActiveRoute::Settings, _) => TitlebarPage::Settings,
+            (ActiveRoute::Viewer(_), Some(clip)) => TitlebarPage::Clip {
+                game: &clip.game,
+                meta: clip_meta.as_deref().unwrap_or_default(),
+            },
+            _ => TitlebarPage::Library,
         };
 
         egui::TopBottomPanel::top("metal_titlebar")
@@ -411,8 +466,7 @@ impl MetalApp {
                     &self.status,
                     self.daemon_online,
                     &self.config.clip_hotkey,
-                    back_label,
-                    page_sub,
+                    page,
                 ) {
                     TitlebarAction::BackToLibrary => {
                         self.player = None;
@@ -424,6 +478,9 @@ impl MetalApp {
                         self.route = ActiveRoute::Settings;
                         self.show_prep_share = false;
                         self.ipc.send_async(IpcRequest::ListTargets);
+                    }
+                    TitlebarAction::DeleteClip => {
+                        self.pending_delete = open_clip.as_ref().map(|c| c.id.clone());
                     }
                     TitlebarAction::Minimize => {
                         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
@@ -445,6 +502,41 @@ impl MetalApp {
                 }
             });
 
+        let band = egui::Frame::new().fill(BG_TITLEBAR);
+        match self.route {
+            ActiveRoute::Library => {
+                let dir_label = self
+                    .config
+                    .clips_dir
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("Metal TV")
+                    .to_string();
+                egui::TopBottomPanel::top("library_toolbar")
+                    .frame(band.inner_margin(egui::Margin::symmetric(16, 11)))
+                    .show(ctx, |ui| {
+                        if let LibraryAction::OpenStorageModal = show_library_toolbar(
+                            ui,
+                            &self.clips,
+                            &mut self.filter,
+                            &dir_label,
+                            self.used_bytes,
+                            self.config.storage_cap_gb,
+                        ) {
+                            self.show_storage_modal = true;
+                        }
+                    });
+            }
+            ActiveRoute::Settings => {
+                egui::SidePanel::left("settings_rail")
+                    .resizable(false)
+                    .exact_width(RAIL_W)
+                    .frame(band.inner_margin(egui::Margin::same(12)))
+                    .show(ctx, |ui| show_settings_rail(ui, &mut self.settings_ui));
+            }
+            ActiveRoute::Viewer(_) => {}
+        }
+
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
@@ -453,25 +545,6 @@ impl MetalApp {
             )
             .show(ctx, |ui| match self.route.clone() {
                 ActiveRoute::Library => {
-                    let dir_label = self
-                        .config
-                        .clips_dir
-                        .file_name()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or("Metal TV")
-                        .to_string();
-                    if let LibraryAction::OpenStorageModal = show_library_toolbar(
-                        ui,
-                        &self.clips,
-                        &mut self.filter,
-                        &dir_label,
-                        self.used_bytes,
-                        self.config.storage_cap_gb,
-                    ) {
-                        self.show_storage_modal = true;
-                    }
-                    ui.add_space(12.0);
-
                     if self.clips.is_empty() {
                         match show_empty_state(
                             ui,
@@ -480,13 +553,14 @@ impl MetalApp {
                         ) {
                             EmptyStateAction::PickSource | EmptyStateAction::OpenSettings => {
                                 self.route = ActiveRoute::Settings;
+                                self.ipc.send_async(IpcRequest::ListTargets);
                             }
                             EmptyStateAction::None => {}
                         }
                     } else {
                         let visible = filter_clips(&self.clips, &self.filter);
                         if let LibraryAction::OpenClip(id) =
-                            show_library_grid(ui, ctx, &visible, &mut self.filter, &mut self.thumbs)
+                            show_library_grid(ui, &visible, &mut self.filter, &mut self.thumbs)
                         {
                             self.open_clip_viewer(&id);
                         }
@@ -538,6 +612,7 @@ impl MetalApp {
                             &clip,
                             vs,
                             self.status.encoder,
+                            self.export_rx.is_some(),
                             self.mixer.game_peak(),
                             self.mixer.mic_peak(),
                             live_tex,
@@ -573,12 +648,6 @@ impl MetalApp {
                             ViewerAction::OpenPrepShare => {
                                 self.show_prep_share = true;
                                 self.share_status = None;
-                            }
-                            ViewerAction::DeleteClip => {
-                                self.player = None;
-                                let _ = self.store.delete_clip(&clip);
-                                self.refresh_library();
-                                self.route = ActiveRoute::Library;
                             }
                             ViewerAction::None => {}
                         }
@@ -630,6 +699,7 @@ impl MetalApp {
                         &clip,
                         trimmed,
                         self.status.encoder,
+                        self.export_rx.is_some(),
                         &mut self.share_platform,
                         &mut vs.target,
                         self.share_status.as_deref(),
@@ -648,6 +718,32 @@ impl MetalApp {
                         PrepShareAction::None => {}
                     }
                 }
+            }
+        }
+
+        if let Some(id) = self.pending_delete.clone() {
+            match self.clips.iter().find(|c| c.id == id).cloned() {
+                Some(clip) => match show_delete_modal(ctx, &clip) {
+                    DeleteModalAction::Confirm => {
+                        self.pending_delete = None;
+                        // Release the file before removing it.
+                        self.player = None;
+                        let result = self.store.delete_clip(&clip);
+                        match (result, self.viewer.as_mut()) {
+                            (Err(e), Some(vs)) => {
+                                vs.status_message = Some(format!("Couldn't delete clip: {e}"));
+                            }
+                            _ => {
+                                self.refresh_library();
+                                self.show_prep_share = false;
+                                self.route = ActiveRoute::Library;
+                            }
+                        }
+                    }
+                    DeleteModalAction::Cancel => self.pending_delete = None,
+                    DeleteModalAction::None => {}
+                },
+                None => self.pending_delete = None,
             }
         }
 
@@ -684,5 +780,7 @@ impl MetalApp {
 impl eframe::App for MetalApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.render_ui(ctx);
+        // Without input egui stops repainting, and new clips or status changes wouldn't show.
+        ctx.request_repaint_after(std::time::Duration::from_secs(1));
     }
 }

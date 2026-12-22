@@ -26,6 +26,31 @@ impl FsLibraryStore {
         PathBuf::from(s)
     }
 
+    /// Exported copies live in this folder inside the library.
+    pub const EXPORTS_DIR: &'static str = "exports";
+
+    pub fn is_export(video_path: &Path) -> bool {
+        video_path
+            .parent()
+            .and_then(Path::file_name)
+            .is_some_and(|dir| dir.eq_ignore_ascii_case(Self::EXPORTS_DIR))
+    }
+
+    /// Game an export came from, read from its `<Game>_YYYY-MM-DD_HH-MM-SS_export` file name.
+    fn game_from_export_name(stem: &str) -> Option<&str> {
+        let is_date = |s: &str| {
+            s.len() == 10
+                && s.bytes().enumerate().all(|(i, b)| match i {
+                    4 | 7 => b == b'-',
+                    _ => b.is_ascii_digit(),
+                })
+        };
+        stem.match_indices('_')
+            .find(|(i, _)| stem.get(i + 1..i + 11).is_some_and(is_date))
+            .map(|(i, _)| &stem[..i])
+            .filter(|game| !game.is_empty())
+    }
+
     fn collect_mp4s(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), StoreError> {
         if !dir.exists() {
             return Ok(());
@@ -68,6 +93,11 @@ impl FsLibraryStore {
             })
             .unwrap_or("Desktop")
             .to_string();
+        let game = if Self::is_export(video_path) {
+            Self::game_from_export_name(&stem).map_or(game, str::to_string)
+        } else {
+            game
+        };
         let thumb = Self::thumbnail_path_for(video_path);
         Ok(ClipMetadata {
             id: uuid::Uuid::new_v4().to_string(),

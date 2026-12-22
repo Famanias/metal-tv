@@ -1,14 +1,29 @@
-use crate::icons::{icon_button, paint_level_meter, VectorIcon};
+use crate::icons::{ghost_icon_button, paint_level_meter, VectorIcon};
 use crate::theme::{
-    format_bytes, format_duration, ACCENT_AMBER, BG_CANVAS, BG_CONTROL, BG_SURFACE, BORDER_SUBTLE,
-    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+    format_bytes, mono, ACCENT_AMBER, BG_CANVAS, BG_CONTROL, BG_HOVER, BG_SURFACE,
+    BORDER_ACTIVE, BORDER_SUBTLE, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
 use crate::views::library::get_or_load_thumbnail;
-use egui::{Color32, CornerRadius, Frame, Margin, Pos2, Rect, RichText, Stroke, TextureHandle, Ui};
-use metal_core::bitrate::{compute_target_bitrate_kbps, estimate_size_mb};
+use crate::widgets::{
+    fit_text, paint_image_contain, paint_image_cover, paint_text_left, primary_button,
+    secondary_button, section_label, segmented,
+};
+use egui::{
+    vec2, Align, Color32, CornerRadius, FontId, Layout, Pos2, Rect, Sense, Stroke, StrokeKind,
+    TextureHandle, Ui, UiBuilder,
+};
 use metal_core::models::{AudioMix, ClipMetadata, EncoderKind, ExportTarget};
 use std::collections::HashMap;
 use std::path::PathBuf;
+
+/// What a press on the timeline grabbed. Held for the whole drag, so a fast pointer can't
+/// slip off a trim handle and a scrub can't pick one up on the way past.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimelineDrag {
+    TrimStart,
+    TrimEnd,
+    Playhead,
+}
 
 #[derive(Debug, Clone)]
 pub struct ViewerState {
@@ -22,6 +37,7 @@ pub struct ViewerState {
     pub audio_mix: AudioMix,
     pub target: ExportTarget,
     pub status_message: Option<String>,
+    pub drag: Option<TimelineDrag>,
 }
 
 impl ViewerState {
@@ -38,6 +54,7 @@ impl ViewerState {
             audio_mix: clip.audio_mix,
             target: ExportTarget::Discord25Mb,
             status_message: None,
+            drag: None,
         }
     }
 
@@ -53,7 +70,6 @@ pub enum ViewerAction {
     Seek(f64),
     SaveTrim,
     OpenPrepShare,
-    DeleteClip,
 }
 
 fn format_timestamp_precise(secs: f64) -> String {
@@ -63,6 +79,35 @@ fn format_timestamp_precise(secs: f64) -> String {
     format!("{mins:02}:{rem:05.2}")
 }
 
+/// Export sizes offered in the viewer and in Prep & Share.
+pub const TARGET_OPTIONS: [(ExportTarget, &str); 5] = [
+    (ExportTarget::Discord10Mb, "10 MB"),
+    (ExportTarget::Discord25Mb, "25 MB"),
+    (ExportTarget::Discord50Mb, "50 MB"),
+    (ExportTarget::CustomMb(100), "100 MB"),
+    (ExportTarget::Original, "Original"),
+];
+
+const GAP: f32 = 12.0;
+const TRANSPORT_H: f32 = 40.0;
+const TIMELINE_H: f32 = 64.0;
+const CARDS_H: f32 = 112.0;
+const HANDLE_W: f32 = 10.0;
+
+fn paint_panel(ui: &Ui, rect: Rect) {
+    ui.painter().rect(
+        rect,
+        8.0,
+        BG_SURFACE,
+        Stroke::new(1.0_f32, BORDER_SUBTLE),
+        StrokeKind::Inside,
+    );
+}
+
+fn child(ui: &mut Ui, rect: Rect, layout: Layout) -> Ui {
+    ui.new_child(UiBuilder::new().max_rect(rect).layout(layout))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn show_viewer(
     ui: &mut Ui,
@@ -70,6 +115,7 @@ pub fn show_viewer(
     clip: &ClipMetadata,
     state: &mut ViewerState,
     encoder: EncoderKind,
+    exporting: bool,
     game_level: f32,
     mic_level: f32,
     live_video: Option<&TextureHandle>,
@@ -77,416 +123,451 @@ pub fn show_viewer(
     thumbs: &mut HashMap<PathBuf, TextureHandle>,
 ) -> ViewerAction {
     let mut action = ViewerAction::None;
-    let total_dur = clip.duration_secs.max(0.2);
-    let frame_step = 1.0 / f64::from(clip.fps.max(30));
 
-    // Clip metadata header row
-    ui.horizontal(|ui| {
-        ui.label(
-            RichText::new(&clip.game)
-                .strong()
-                .size(16.0)
-                .color(TEXT_PRIMARY),
-        );
-        ui.label(
-            RichText::new(format!(
-                "{}p{} • {} • {}",
-                clip.height,
-                clip.fps,
-                format_bytes(clip.size_bytes),
-                format_duration(clip.duration_secs)
-            ))
-            .size(12.5)
-            .color(TEXT_SECONDARY),
-        );
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if icon_button(ui, VectorIcon::Trash, 28.0, false, "Delete clip").clicked() {
-                action = ViewerAction::DeleteClip;
-            }
-        });
-    });
-
-    ui.add_space(6.0);
-
-    // Live 16:9 video preview stage (fills available height cleanly)
-    let stage_h = (ui.available_height() * 0.56).clamp(240.0, 480.0);
-    let stage_w = (stage_h * 16.0 / 9.0).min(ui.available_width());
-    ui.vertical_centered(|ui| {
-        let (rect, stage_resp) =
-            ui.allocate_exact_size(egui::vec2(stage_w, stage_h), egui::Sense::click());
-        ui.painter().rect_filled(rect, 8.0, BG_SURFACE);
-
-        let uv = Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0));
-        if let Some(tex) = live_video {
-            ui.painter().image(tex.id(), rect, uv, Color32::WHITE);
-        } else if let Some(tp) = &clip.thumbnail_path {
-            if let Some(tex) = get_or_load_thumbnail(ctx, thumbs, tp) {
-                ui.painter().image(tex.id(), rect, uv, Color32::WHITE);
-            }
-        }
-        ui.painter().rect_stroke(
-            rect,
-            8.0,
-            Stroke::new(1.0_f32, BORDER_SUBTLE),
-            egui::StrokeKind::Inside,
-        );
-        if stage_resp.clicked() {
-            state.playing = !state.playing;
-            action = ViewerAction::TogglePlay;
-        }
-    });
-
-    ui.add_space(8.0);
-
-    // Transport bar (Play/Pause, Frame Back, Frame Forward, Loop)
-    ui.horizontal(|ui| {
-        let play_icon = if state.playing {
-            VectorIcon::Pause
-        } else {
-            VectorIcon::Play
-        };
-        if icon_button(ui, play_icon, 28.0, state.playing, "Play / Pause").clicked() {
-            state.playing = !state.playing;
-            action = ViewerAction::TogglePlay;
-        }
-        if icon_button(ui, VectorIcon::StepBack, 28.0, false, "Frame Back (-1 frame)").clicked() {
-            state.playing = false;
-            state.playhead_secs = (state.playhead_secs - frame_step).max(state.trim_start_secs);
-            action = ViewerAction::Seek(state.playhead_secs);
-        }
-        if icon_button(ui, VectorIcon::StepForward, 28.0, false, "Frame Forward (+1 frame)").clicked()
-        {
-            state.playing = false;
-            state.playhead_secs = (state.playhead_secs + frame_step).min(state.trim_end_secs);
-            action = ViewerAction::Seek(state.playhead_secs);
-        }
-        if icon_button(ui, VectorIcon::Loop, 28.0, state.looping, "Loop Trim Range").clicked() {
-            state.looping = !state.looping;
-        }
-
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.label(
-                RichText::new(format!(
-                    "{} / {} ({:.1}s trimmed)",
-                    format_timestamp_precise(state.playhead_secs),
-                    format_duration(total_dur),
-                    state.trimmed_duration()
-                ))
-                .monospace()
-                .size(12.0)
-                .color(TEXT_SECONDARY),
-            );
-        });
-    });
-
-    ui.add_space(8.0);
-
-    // Interactive filmstrip + trim timeline with click/drag seek & hover hairline tooltip
-    let timeline_h = 56.0_f32;
-    let (tl_rect, tl_resp) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), timeline_h),
-        egui::Sense::click_and_drag(),
+    // The panels under the video have fixed heights; the video takes everything that's left.
+    let area = ui.available_rect_before_wrap();
+    ui.allocate_rect(area, Sense::hover());
+    let cards = Rect::from_min_max(Pos2::new(area.left(), area.bottom() - CARDS_H), area.max);
+    let timeline = Rect::from_min_size(
+        Pos2::new(area.left(), cards.top() - GAP - TIMELINE_H),
+        vec2(area.width(), TIMELINE_H),
     );
-    let p = ui.painter();
-    p.rect_filled(tl_rect, 6.0, BG_SURFACE);
+    let max_video_h = (timeline.top() - GAP - TRANSPORT_H - area.top()).max(120.0);
+    let video_w = (max_video_h * 16.0 / 9.0).min(area.width()).round();
+    let video_h = (video_w * 9.0 / 16.0).round();
+    let player = Rect::from_min_size(
+        Pos2::new((area.center().x - video_w * 0.5).round(), area.top()),
+        vec2(video_w, video_h + TRANSPORT_H),
+    );
+    let video = Rect::from_min_size(player.min, vec2(video_w, video_h));
 
-    // Draw real filmstrip thumbnails edge-to-edge (or subtle dark slots while loading)
-    if !filmstrip.is_empty() {
-        let count = filmstrip.len();
-        let cell_w = tl_rect.width() / count as f32;
-        let uv = Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0));
-        for (i, tex) in filmstrip.iter().enumerate() {
-            let x = tl_rect.left() + i as f32 * cell_w;
-            let cell_r = Rect::from_min_size(
-                Pos2::new(x, tl_rect.top() + 2.0),
-                egui::vec2(cell_w, timeline_h - 4.0),
-            );
-            p.image(tex.id(), cell_r, uv, Color32::WHITE);
-        }
-    } else {
-        let cells = 9usize;
-        let cell_w = tl_rect.width() / cells as f32;
-        for i in 0..cells {
-            let cx = tl_rect.left() + i as f32 * cell_w;
-            let cell_r = Rect::from_min_size(
-                Pos2::new(cx + 1.0, tl_rect.top() + 3.0),
-                egui::vec2(cell_w - 2.0, timeline_h - 6.0),
-            );
-            p.rect_filled(cell_r, 2.0, Color32::from_rgb(0x1B, 0x1E, 0x26));
-        }
+    // Video
+    paint_panel(ui, player);
+    let top = CornerRadius { nw: 8, ne: 8, sw: 0, se: 0 };
+    ui.painter().rect_filled(video, top, Color32::BLACK);
+    let still = match (live_video, &clip.thumbnail_path) {
+        (None, Some(path)) => get_or_load_thumbnail(ctx, thumbs, path),
+        _ => None,
+    };
+    if let Some(tex) = live_video.or(still) {
+        paint_image_contain(ui, tex, video, top);
     }
-
-    p.rect_stroke(
-        tl_rect,
-        6.0,
+    ui.painter().rect_stroke(
+        player,
+        8.0,
         Stroke::new(1.0_f32, BORDER_SUBTLE),
-        egui::StrokeKind::Inside,
+        StrokeKind::Inside,
     );
-
-    let in_frac = (state.trim_start_secs / total_dur).clamp(0.0, 1.0) as f32;
-    let out_frac = (state.trim_end_secs / total_dur).clamp(0.0, 1.0) as f32;
-    let ph_frac = (state.playhead_secs / total_dur).clamp(0.0, 1.0) as f32;
-
-    let in_x = tl_rect.left() + in_frac * tl_rect.width();
-    let out_x = tl_rect.left() + out_frac * tl_rect.width();
-    let ph_x = tl_rect.left() + ph_frac * tl_rect.width();
-
-    // Dimmed regions outside trim range
-    if in_x > tl_rect.left() {
-        p.rect_filled(
-            Rect::from_min_max(tl_rect.min, Pos2::new(in_x, tl_rect.bottom())),
-            0.0,
-            Color32::from_rgba_unmultiplied(0x0E, 0x0F, 0x12, 175),
-        );
-    }
-    if out_x < tl_rect.right() {
-        p.rect_filled(
-            Rect::from_min_max(Pos2::new(out_x, tl_rect.top()), tl_rect.max),
-            0.0,
-            Color32::from_rgba_unmultiplied(0x0E, 0x0F, 0x12, 175),
-        );
+    if ui
+        .interact(video, ui.id().with("video_stage"), Sense::click())
+        .clicked()
+    {
+        state.playing = !state.playing;
+        action = ViewerAction::TogglePlay;
     }
 
-    // Active trim border + amber handles
-    let active_r = Rect::from_min_max(
-        Pos2::new(in_x, tl_rect.top()),
-        Pos2::new(out_x, tl_rect.bottom()),
-    );
-    p.rect_stroke(
-        active_r,
-        2.0,
-        Stroke::new(2.0_f32, ACCENT_AMBER),
-        egui::StrokeKind::Inside,
-    );
+    // Transport
+    let bar = Rect::from_min_max(video.left_bottom(), player.max).shrink2(vec2(8.0, 0.0));
+    let mut bar_ui = child(ui, bar, Layout::left_to_right(Align::Center));
+    transport(&mut bar_ui, clip, state, &mut action);
 
-    let left_handle =
-        Rect::from_center_size(Pos2::new(in_x, tl_rect.center().y), egui::vec2(10.0, timeline_h));
-    let right_handle =
-        Rect::from_center_size(Pos2::new(out_x, tl_rect.center().y), egui::vec2(10.0, timeline_h));
-    p.rect_filled(left_handle, 3.0, ACCENT_AMBER);
-    p.rect_filled(right_handle, 3.0, ACCENT_AMBER);
+    show_timeline(ui, timeline, clip, state, filmstrip, &mut action);
 
-    // Playhead line
-    p.line_segment(
-        [
-            Pos2::new(ph_x, tl_rect.top()),
-            Pos2::new(ph_x, tl_rect.bottom()),
-        ],
-        Stroke::new(2.0_f32, TEXT_PRIMARY),
-    );
-
-    // Hover vertical hairline + floating timestamp pill (does NOT mutate playhead_secs)
-    state.hover_secs = None;
-    if tl_resp.hovered() && tl_rect.width() > 1.0 {
-        if let Some(pos) = tl_resp.hover_pos() {
-            let frac = ((pos.x - tl_rect.left()) / tl_rect.width()).clamp(0.0, 1.0) as f64;
-            let h_secs = frac * total_dur;
-            state.hover_secs = Some(h_secs);
-
-            p.line_segment(
-                [
-                    Pos2::new(pos.x, tl_rect.top()),
-                    Pos2::new(pos.x, tl_rect.bottom()),
-                ],
-                Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(0xF1, 0xF3, 0xF5, 160)),
-            );
-
-            let tip_text = format_timestamp_precise(h_secs);
-            let tip_w = 64.0_f32;
-            let tip_x = (pos.x - tip_w * 0.5).clamp(tl_rect.left(), tl_rect.right() - tip_w);
-            let tip_r = Rect::from_min_size(
-                Pos2::new(tip_x, tl_rect.top() - 22.0),
-                egui::vec2(tip_w, 18.0),
-            );
-            p.rect_filled(tip_r, 4.0, Color32::from_rgba_unmultiplied(0x12, 0x14, 0x19, 240));
-            p.rect_stroke(
-                tip_r,
-                4.0,
-                Stroke::new(1.0_f32, BORDER_SUBTLE),
-                egui::StrokeKind::Inside,
-            );
-            p.text(
-                tip_r.center(),
-                egui::Align2::CENTER_CENTER,
-                tip_text,
-                egui::FontId::monospace(10.5),
-                TEXT_PRIMARY,
-            );
-        }
-    }
-
-    // Click or drag to seek / adjust trim handles
-    if (tl_resp.dragged() || tl_resp.clicked()) && tl_rect.width() > 1.0 {
-        if let Some(pos) = tl_resp.interact_pointer_pos() {
-            let frac = ((pos.x - tl_rect.left()) / tl_rect.width()).clamp(0.0, 1.0) as f64;
-            let secs = frac * total_dur;
-            let dist_in = (pos.x - in_x).abs();
-            let dist_out = (pos.x - out_x).abs();
-            if tl_resp.dragged() && dist_in < 14.0 && dist_in <= dist_out {
-                state.trim_start_secs = secs.min(state.trim_end_secs - 0.2).max(0.0);
-                if state.playhead_secs < state.trim_start_secs {
-                    state.playhead_secs = state.trim_start_secs;
-                    action = ViewerAction::Seek(state.playhead_secs);
-                }
-            } else if tl_resp.dragged() && dist_out < 14.0 {
-                state.trim_end_secs = secs.max(state.trim_start_secs + 0.2).min(total_dur);
-                if state.playhead_secs > state.trim_end_secs {
-                    state.playhead_secs = state.trim_end_secs;
-                    action = ViewerAction::Seek(state.playhead_secs);
-                }
-            } else {
-                state.playhead_secs = secs.clamp(0.0, total_dur);
-                action = ViewerAction::Seek(state.playhead_secs);
-            }
-        }
-    }
-
-    ui.add_space(10.0);
-
-    // Bottom 2-column strip: Audio Tracks (left) + Compress & Export (right)
-    ui.columns(2, |cols| {
-        Frame::new()
-            .fill(BG_SURFACE)
-            .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-            .corner_radius(CornerRadius::same(8))
-            .inner_margin(Margin::same(12))
-            .show(&mut cols[0], |ui| {
-                ui.set_min_width(ui.available_width());
-                ui.label(
-                    RichText::new("AUDIO TRACKS")
-                        .size(11.0)
-                        .strong()
-                        .color(TEXT_MUTED),
-                );
-                ui.add_space(6.0);
-
-                ui.horizontal(|ui| {
-                    let g_icon = if state.audio_mix.game_muted {
-                        VectorIcon::SpeakerMuted
-                    } else {
-                        VectorIcon::Speaker
-                    };
-                    if icon_button(ui, g_icon, 24.0, false, "Mute Game Audio").clicked() {
-                        state.audio_mix.game_muted = !state.audio_mix.game_muted;
-                    }
-                    ui.label(RichText::new("Game Audio").size(12.5).color(TEXT_PRIMARY));
-                    ui.add(
-                        egui::Slider::new(&mut state.audio_mix.game_gain, 0.0..=1.5)
-                            .show_value(false),
-                    );
-                    ui.label(
-                        RichText::new(format!("{:.0}%", state.audio_mix.game_gain * 100.0))
-                            .monospace()
-                            .size(11.5)
-                            .color(TEXT_SECONDARY),
-                    );
-                    paint_level_meter(ui, game_level, 110.0, 10.0);
-                });
-
-                ui.horizontal(|ui| {
-                    let m_icon = if state.audio_mix.mic_muted {
-                        VectorIcon::MicMuted
-                    } else {
-                        VectorIcon::Mic
-                    };
-                    if icon_button(ui, m_icon, 24.0, false, "Mute Microphone").clicked() {
-                        state.audio_mix.mic_muted = !state.audio_mix.mic_muted;
-                    }
-                    ui.label(RichText::new("Microphone").size(12.5).color(TEXT_PRIMARY));
-                    ui.add(
-                        egui::Slider::new(&mut state.audio_mix.mic_gain, 0.0..=1.5)
-                            .show_value(false),
-                    );
-                    ui.label(
-                        RichText::new(format!("{:.0}%", state.audio_mix.mic_gain * 100.0))
-                            .monospace()
-                            .size(11.5)
-                            .color(TEXT_SECONDARY),
-                    );
-                    paint_level_meter(ui, mic_level, 110.0, 10.0);
-                });
-            });
-
-        Frame::new()
-            .fill(BG_SURFACE)
-            .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-            .corner_radius(CornerRadius::same(8))
-            .inner_margin(Margin::same(12))
-            .show(&mut cols[1], |ui| {
-                ui.set_min_width(ui.available_width());
-                ui.label(
-                    RichText::new("COMPRESS & EXPORT")
-                        .size(11.0)
-                        .strong()
-                        .color(TEXT_MUTED),
-                );
-                ui.add_space(6.0);
-
-                ui.horizontal(|ui| {
-                    for (t, lbl) in [
-                        (ExportTarget::Discord10Mb, "10 MB"),
-                        (ExportTarget::Discord25Mb, "25 MB"),
-                        (ExportTarget::Discord50Mb, "50 MB"),
-                        (ExportTarget::CustomMb(100), "100 MB"),
-                        (ExportTarget::Original, "Orig"),
-                    ] {
-                        let active = state.target == t;
-                        let btn = egui::Button::new(
-                            RichText::new(lbl)
-                                .size(12.0)
-                                .color(if active { ACCENT_AMBER } else { TEXT_SECONDARY }),
-                        )
-                        .fill(if active { BG_CANVAS } else { BG_CONTROL })
-                        .stroke(Stroke::new(
-                            1.0_f32,
-                            if active { ACCENT_AMBER } else { BORDER_SUBTLE },
-                        ));
-                        if ui.add(btn).clicked() {
-                            state.target = t;
-                        }
-                    }
-                });
-
-                ui.add_space(6.0);
-                let est_mb = state
-                    .target
-                    .target_mb()
-                    .and_then(|mb| compute_target_bitrate_kbps(state.trimmed_duration(), mb, 128))
-                    .map(|kbps| estimate_size_mb(state.trimmed_duration(), kbps, 128))
-                    .unwrap_or(clip.size_bytes as f64 / (1024.0 * 1024.0));
-
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(format!(
-                            "Est. {:.1} MB • {} • {}p{}",
-                            est_mb,
-                            encoder.display_name(),
-                            clip.height,
-                            clip.fps
-                        ))
-                        .size(11.5)
-                        .color(TEXT_SECONDARY),
-                    );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let share_btn = egui::Button::new(
-                            RichText::new("Prep & Share").strong().color(BG_CANVAS),
-                        )
-                        .fill(ACCENT_AMBER);
-                        if ui.add(share_btn).clicked() {
-                            action = ViewerAction::OpenPrepShare;
-                        }
-                        if ui.button("Save Trim").clicked() {
-                            action = ViewerAction::SaveTrim;
-                        }
-                    });
-                });
-            });
-    });
-
-    if let Some(msg) = &state.status_message {
-        ui.add_space(6.0);
-        ui.label(RichText::new(msg).size(12.0).color(ACCENT_AMBER));
-    }
+    // Audio and export
+    let half = ((cards.width() - GAP) * 0.5).floor();
+    let left = Rect::from_min_size(cards.min, vec2(half, CARDS_H));
+    let right = Rect::from_min_max(Pos2::new(left.right() + GAP, cards.top()), cards.max);
+    paint_panel(ui, left);
+    paint_panel(ui, right);
+    let column = Layout::top_down(Align::Min);
+    let mut audio_ui = child(ui, left.shrink2(vec2(14.0, 12.0)), column);
+    audio_card(&mut audio_ui, clip, state, game_level, mic_level);
+    let mut export_ui = child(ui, right.shrink2(vec2(14.0, 12.0)), column);
+    export_card(&mut export_ui, clip, state, encoder, exporting, &mut action);
 
     action
+}
+
+fn transport(ui: &mut Ui, clip: &ClipMetadata, state: &mut ViewerState, action: &mut ViewerAction) {
+    let frame_step = 1.0 / f64::from(clip.fps.max(30));
+    ui.spacing_mut().item_spacing.x = 4.0;
+
+    let (icon, tip) = if state.playing {
+        (VectorIcon::Pause, "Pause")
+    } else {
+        (VectorIcon::Play, "Play")
+    };
+    if ghost_icon_button(ui, icon, 28.0, TEXT_PRIMARY, BG_HOVER, tip).clicked() {
+        state.playing = !state.playing;
+        *action = ViewerAction::TogglePlay;
+    }
+    if ghost_icon_button(ui, VectorIcon::StepBack, 28.0, TEXT_SECONDARY, BG_HOVER, "Back one frame")
+        .clicked()
+    {
+        state.playing = false;
+        state.playhead_secs = (state.playhead_secs - frame_step).max(state.trim_start_secs);
+        *action = ViewerAction::Seek(state.playhead_secs);
+    }
+    if ghost_icon_button(
+        ui,
+        VectorIcon::StepForward,
+        28.0,
+        TEXT_SECONDARY,
+        BG_HOVER,
+        "Forward one frame",
+    )
+    .clicked()
+    {
+        state.playing = false;
+        state.playhead_secs = (state.playhead_secs + frame_step).min(state.trim_end_secs);
+        *action = ViewerAction::Seek(state.playhead_secs);
+    }
+    let (loop_color, loop_tip) = if state.looping {
+        (ACCENT_AMBER, "Loop trimmed range: on")
+    } else {
+        (TEXT_SECONDARY, "Loop trimmed range: off")
+    };
+    if ghost_icon_button(ui, VectorIcon::Loop, 28.0, loop_color, BG_HOVER, loop_tip).clicked() {
+        state.looping = !state.looping;
+    }
+
+    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        ui.add_space(6.0);
+        ui.spacing_mut().item_spacing.x = 8.0;
+        let total = clip.duration_secs.max(0.2);
+        let mut readout = |text: String, color| {
+            let g = fit_text(ui, &text, mono(12.0), color, ui.available_width());
+            let (r, _) = ui.allocate_exact_size(vec2(g.size().x, 20.0), Sense::hover());
+            paint_text_left(ui, g, r.left(), r.center().y);
+        };
+        if state.trimmed_duration() < total - 0.05 {
+            readout(format!("({:.1}s trimmed)", state.trimmed_duration()), TEXT_MUTED);
+        }
+        readout(format!("/ {}", format_timestamp_precise(total)), TEXT_SECONDARY);
+        readout(format_timestamp_precise(state.playhead_secs), TEXT_PRIMARY);
+    });
+}
+
+fn show_timeline(
+    ui: &mut Ui,
+    panel: Rect,
+    clip: &ClipMetadata,
+    state: &mut ViewerState,
+    filmstrip: &[TextureHandle],
+    action: &mut ViewerAction,
+) {
+    let total = clip.duration_secs.max(0.2);
+    paint_panel(ui, panel);
+    // Handles sit outside the kept range, so leave them room at both ends of the strip.
+    let strip = panel.shrink2(vec2(8.0 + HANDLE_W, 8.0));
+    let resp = ui.interact(
+        strip.expand2(vec2(HANDLE_W, 4.0)),
+        ui.id().with("trim_timeline"),
+        Sense::click_and_drag(),
+    );
+    let x_of = |secs: f64| strip.left() + (secs / total).clamp(0.0, 1.0) as f32 * strip.width();
+    let secs_at =
+        |x: f32| f64::from(((x - strip.left()) / strip.width().max(1.0)).clamp(0.0, 1.0)) * total;
+
+    // Input first, so what's painted below is never a frame behind the pointer.
+    let near = |x: f32| {
+        let (from_in, from_out) = (
+            (x - (x_of(state.trim_start_secs) - HANDLE_W * 0.5)).abs(),
+            (x - (x_of(state.trim_end_secs) + HANDLE_W * 0.5)).abs(),
+        );
+        if from_in.min(from_out) > 12.0 {
+            TimelineDrag::Playhead
+        } else if from_in <= from_out {
+            TimelineDrag::TrimStart
+        } else {
+            TimelineDrag::TrimEnd
+        }
+    };
+    if resp.drag_started() {
+        let origin = ui.input(|i| i.pointer.press_origin());
+        state.drag = origin.map(|p| near(p.x));
+    }
+    let hover_target = resp.hover_pos().map(|p| near(p.x));
+    if (resp.dragged() || resp.clicked()) && strip.width() > 1.0 {
+        if let Some(pos) = resp.interact_pointer_pos() {
+            let secs = secs_at(pos.x);
+            let target = if resp.clicked() {
+                TimelineDrag::Playhead
+            } else {
+                state.drag.unwrap_or(TimelineDrag::Playhead)
+            };
+            match target {
+                TimelineDrag::TrimStart => {
+                    state.trim_start_secs = secs.min(state.trim_end_secs - 0.2).max(0.0);
+                    if state.playhead_secs < state.trim_start_secs {
+                        state.playhead_secs = state.trim_start_secs;
+                        *action = ViewerAction::Seek(state.playhead_secs);
+                    }
+                }
+                TimelineDrag::TrimEnd => {
+                    state.trim_end_secs = secs.max(state.trim_start_secs + 0.2).min(total);
+                    if state.playhead_secs > state.trim_end_secs {
+                        state.playhead_secs = state.trim_end_secs;
+                        *action = ViewerAction::Seek(state.playhead_secs);
+                    }
+                }
+                TimelineDrag::Playhead => {
+                    state.playhead_secs = secs;
+                    *action = ViewerAction::Seek(secs);
+                }
+            }
+        }
+    }
+    if resp.drag_stopped() {
+        state.drag = None;
+    }
+    let grabbed = state.drag.or(hover_target);
+    if matches!(grabbed, Some(TimelineDrag::TrimStart | TimelineDrag::TrimEnd)) {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+    }
+
+    // Frames
+    let cells = if filmstrip.is_empty() { 9 } else { filmstrip.len() };
+    let cell_w = strip.width() / cells as f32;
+    for i in 0..cells {
+        let cell = Rect::from_min_max(
+            Pos2::new(strip.left() + i as f32 * cell_w, strip.top()),
+            Pos2::new(strip.left() + (i + 1) as f32 * cell_w, strip.bottom()),
+        );
+        match filmstrip.get(i) {
+            Some(tex) => paint_image_cover(ui, tex, cell, CornerRadius::ZERO),
+            None => {
+                ui.painter()
+                    .rect_filled(cell.shrink2(vec2(1.0, 0.0)), 2.0, BG_CONTROL);
+            }
+        }
+    }
+
+    let (in_x, out_x) = (x_of(state.trim_start_secs), x_of(state.trim_end_secs));
+    let p = ui.painter();
+    let shade = Color32::from_rgba_unmultiplied(0x0E, 0x0F, 0x12, 185);
+    if in_x > strip.left() {
+        let r = Rect::from_min_max(strip.min, Pos2::new(in_x, strip.bottom()));
+        p.rect_filled(r, 0.0, shade);
+    }
+    if out_x < strip.right() {
+        let r = Rect::from_min_max(Pos2::new(out_x, strip.top()), strip.max);
+        p.rect_filled(r, 0.0, shade);
+    }
+
+    // Kept range: bars above and below joined to a grip at each end.
+    for y in [strip.top() - 2.0, strip.bottom()] {
+        let r = Rect::from_min_max(Pos2::new(in_x, y), Pos2::new(out_x, y + 2.0));
+        p.rect_filled(r, 0.0, ACCENT_AMBER);
+    }
+    let start_grip = Rect::from_min_max(
+        Pos2::new(in_x - HANDLE_W, strip.top() - 2.0),
+        Pos2::new(in_x, strip.bottom() + 2.0),
+    );
+    let end_grip = Rect::from_min_max(
+        Pos2::new(out_x, strip.top() - 2.0),
+        Pos2::new(out_x + HANDLE_W, strip.bottom() + 2.0),
+    );
+    p.rect_filled(start_grip, CornerRadius { nw: 4, sw: 4, ne: 0, se: 0 }, ACCENT_AMBER);
+    p.rect_filled(end_grip, CornerRadius { nw: 0, sw: 0, ne: 4, se: 4 }, ACCENT_AMBER);
+    for grip in [start_grip, end_grip] {
+        for dx in [-1.5, 1.5] {
+            let x = grip.center().x + dx;
+            let y = grip.center().y;
+            p.vline(x, (y - 6.0)..=(y + 6.0), Stroke::new(1.0_f32, BG_CANVAS));
+        }
+    }
+
+    // Playhead
+    let x = x_of(state.playhead_secs);
+    p.vline(
+        x,
+        (strip.top() - 2.0)..=(strip.bottom() + 2.0),
+        Stroke::new(2.0_f32, TEXT_PRIMARY),
+    );
+    p.add(egui::Shape::convex_polygon(
+        vec![
+            Pos2::new(x - 5.0, strip.top() - 6.0),
+            Pos2::new(x + 5.0, strip.top() - 6.0),
+            Pos2::new(x, strip.top() + 1.0),
+        ],
+        TEXT_PRIMARY,
+        Stroke::NONE,
+    ));
+
+    // Time under the pointer. Hovering never moves the playhead.
+    state.hover_secs = None;
+    if let Some(pos) = resp.hover_pos() {
+        let secs = secs_at(pos.x);
+        state.hover_secs = Some(secs);
+        let x = pos.x.clamp(strip.left(), strip.right());
+        p.vline(
+            x,
+            strip.y_range(),
+            Stroke::new(1.0_f32, Color32::from_white_alpha(140)),
+        );
+        let tip = Rect::from_center_size(
+            Pos2::new(
+                x.clamp(panel.left() + 36.0, panel.right() - 36.0),
+                panel.top() - 13.0,
+            ),
+            vec2(72.0, 20.0),
+        );
+        p.rect(
+            tip,
+            4.0,
+            BG_CANVAS,
+            Stroke::new(1.0_f32, BORDER_ACTIVE),
+            StrokeKind::Inside,
+        );
+        p.text(
+            tip.center(),
+            egui::Align2::CENTER_CENTER,
+            format_timestamp_precise(secs),
+            mono(11.0),
+            TEXT_PRIMARY,
+        );
+    }
+}
+
+fn track_row(
+    ui: &mut Ui,
+    label: &str,
+    icons: (VectorIcon, VectorIcon),
+    muted: &mut bool,
+    gain: &mut f32,
+    level: f32,
+) {
+    ui.horizontal(|ui| {
+        ui.set_height(28.0);
+        let (icon, tip) = if *muted {
+            (icons.1, format!("Unmute {label}"))
+        } else {
+            (icons.0, format!("Mute {label}"))
+        };
+        if ghost_icon_button(ui, icon, 28.0, TEXT_SECONDARY, BG_HOVER, &tip).clicked() {
+            *muted = !*muted;
+        }
+        let color = if *muted { TEXT_MUTED } else { TEXT_PRIMARY };
+        let (r, _) = ui.allocate_exact_size(vec2(82.0, 28.0), Sense::hover());
+        let g = fit_text(ui, label, FontId::proportional(13.0), color, r.width());
+        paint_text_left(ui, g, r.left(), r.center().y);
+
+        // Slider and meter share whatever the fixed columns leave.
+        let rest = (ui.available_width() - 44.0 - 3.0 * 8.0).max(120.0);
+        ui.scope(|ui| {
+            ui.spacing_mut().slider_width = (rest * 0.5).min(220.0);
+            ui.visuals_mut().selection.bg_fill = if *muted { BORDER_ACTIVE } else { ACCENT_AMBER };
+            ui.spacing_mut().interact_size.y = 18.0;
+            let slider = ui.add(
+                egui::Slider::new(gain, 0.0..=1.5)
+                    .show_value(false)
+                    .trailing_fill(true),
+            );
+            // egui fills the knob with the rail colour; cover it with a solid one.
+            let knob_r = slider.rect.height() / 2.5;
+            let range = slider.rect.x_range().shrink(knob_r);
+            let x = egui::lerp(range.min..=range.max, (*gain / 1.5).clamp(0.0, 1.0));
+            let knob = if ui.is_enabled() && !*muted { TEXT_PRIMARY } else { TEXT_MUTED };
+            let r = if slider.hovered() || slider.dragged() || slider.has_focus() { 8.5 } else { 7.5 };
+            ui.painter()
+                .circle_filled(Pos2::new(x, slider.rect.center().y), r, knob);
+        });
+        let (r, _) = ui.allocate_exact_size(vec2(40.0, 28.0), Sense::hover());
+        let value = if *muted { "Muted".to_owned() } else { format!("{:.0}%", *gain * 100.0) };
+        let g = fit_text(ui, &value, mono(11.5), TEXT_SECONDARY, r.width());
+        paint_text_left(ui, g, r.left(), r.center().y);
+        let meter_w = ui.available_width().min(260.0);
+        paint_level_meter(ui, if *muted { 0.0 } else { level }, meter_w, 10.0);
+    });
+}
+
+fn audio_card(
+    ui: &mut Ui,
+    clip: &ClipMetadata,
+    state: &mut ViewerState,
+    game_level: f32,
+    mic_level: f32,
+) {
+    section_label(ui, "AUDIO TRACKS");
+    ui.spacing_mut().item_spacing.y = 2.0;
+    let mix = &mut state.audio_mix;
+    track_row(
+        ui,
+        "Game Audio",
+        (VectorIcon::Speaker, VectorIcon::SpeakerMuted),
+        &mut mix.game_muted,
+        &mut mix.game_gain,
+        game_level,
+    );
+    ui.add_enabled_ui(clip.has_mic_track, |ui| {
+        track_row(
+            ui,
+            "Microphone",
+            (VectorIcon::Mic, VectorIcon::MicMuted),
+            &mut mix.mic_muted,
+            &mut mix.mic_gain,
+            mic_level,
+        );
+    });
+}
+
+fn export_card(
+    ui: &mut Ui,
+    clip: &ClipMetadata,
+    state: &mut ViewerState,
+    encoder: EncoderKind,
+    exporting: bool,
+    action: &mut ViewerAction,
+) {
+    section_label(ui, "COMPRESS & EXPORT");
+    ui.spacing_mut().item_spacing.y = 6.0;
+    if let Some(target) = segmented(ui, &TARGET_OPTIONS, Some(state.target)) {
+        state.target = target;
+    }
+
+    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        if primary_button(ui, "Prep & Share").clicked() {
+            *action = ViewerAction::OpenPrepShare;
+        }
+        ui.add_enabled_ui(!exporting, |ui| {
+            let label = if exporting { "Saving..." } else { "Save Trim" };
+            if secondary_button(ui, label).clicked() {
+                *action = ViewerAction::SaveTrim;
+            }
+        });
+
+        // The left side reports the last export, or the estimate when there's nothing to report.
+        let (text, color) = match &state.status_message {
+            Some(msg) => (msg.clone(), ACCENT_AMBER),
+            None => {
+                let secs = state.trimmed_duration();
+                let est = size_estimate(clip, secs, state.target);
+                let name = encoder.display_name();
+                let text = format!("{est} • {name} • {}p{}", clip.height, clip.fps);
+                (text, TEXT_SECONDARY)
+            }
+        };
+        let (r, resp) =
+            ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
+        let g = fit_text(ui, &text, mono(11.0), color, r.width() - 8.0);
+        let elided = g.elided;
+        paint_text_left(ui, g, r.left(), r.center().y);
+        if elided {
+            resp.on_hover_text(text);
+        }
+    });
+}
+
+/// Expected export size. A size target is a ceiling, not a prediction: simple footage comes out
+/// far smaller.
+pub fn size_estimate(clip: &ClipMetadata, secs: f64, target: ExportTarget) -> String {
+    match target.target_mb() {
+        Some(mb) => format!("Up to {mb} MB"),
+        None => {
+            let share = (secs / clip.duration_secs.max(0.1)).clamp(0.0, 1.0);
+            let bytes = (clip.size_bytes as f64 * share) as u64;
+            format!("About {}", format_bytes(bytes))
+        }
+    }
 }

@@ -1,3 +1,4 @@
+use crate::wgc::CaptureTarget;
 use metal_core::games::GameDetector;
 use metal_core::models::{CaptureSource, CaptureTargets, DisplayTarget, WindowTarget};
 use std::path::Path;
@@ -281,23 +282,97 @@ pub fn enumerate_targets(detector: &GameDetector) -> CaptureTargets {
     }
 }
 
-/// Resolves a configured `CaptureSource` into a live `wgc::CaptureTarget` + display label + detected game name.
-pub fn resolve_capture_source(
-    source: &CaptureSource,
-    detector: &GameDetector,
-    active_game: Option<&str>,
-) -> (crate::wgc::CaptureTarget, String, String) {
+/// A capture source that's on screen and ready to record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedSource {
+    pub target: CaptureTarget,
+    pub label: String,
+    /// What clips are filed under. `None` for a display, which can show anything.
+    pub game: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Resolution {
+    Ready(ResolvedSource),
+    /// The chosen source isn't available. Completes "Waiting for …": `Discord to open`.
+    Waiting(String),
+}
+
+/// Readable app name from an executable: `Discord.exe` → `Discord`, `brave.exe` → `Brave`.
+pub fn app_name(exe: &str, title: &str) -> String {
+    let base = exe_basename(exe);
+    let stem = base
+        .strip_suffix(".exe")
+        .or_else(|| base.strip_suffix(".EXE"))
+        .unwrap_or(&base);
+    let mut chars = stem.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => title.to_string(),
+    }
+}
+
+/// Finds a saved window among the open ones. Window handles don't survive an app restart and are
+/// eventually reused, so the handle only counts together with the program. After that comes the
+/// same title, then any window of the same program that `usable` accepts.
+pub fn match_saved_window<'a>(
+    (hwnd, title, exe): (isize, &str, &str),
+    windows: &'a [WindowTarget],
+    usable: impl Fn(&WindowTarget) -> bool,
+) -> Option<&'a WindowTarget> {
+    let same_app: Vec<&WindowTarget> = windows
+        .iter()
+        .filter(|w| w.exe.eq_ignore_ascii_case(exe))
+        .collect();
+    let exact = same_app
+        .iter()
+        .find(|w| w.hwnd == hwnd)
+        .or_else(|| same_app.iter().find(|w| w.title == title));
+    match exact {
+        Some(w) => Some(w),
+        // Without a program name there's nothing left to tell windows apart by.
+        None if exe.is_empty() => None,
+        None => same_app.into_iter().find(|w| usable(w)),
+    }
+}
+
+fn is_minimized(w: &WindowTarget) -> bool {
+    is_window_minimized(w.hwnd)
+}
+
+pub fn is_window_minimized(hwnd: isize) -> bool {
+    unsafe { IsIconic(HWND(hwnd as *mut std::ffi::c_void)).as_bool() }
+}
+
+fn window_source(w: &WindowTarget, detector: &GameDetector, prefix: &str) -> ResolvedSource {
+    let game = detector
+        .lookup_exe(&w.exe)
+        .map_or_else(|| app_name(&w.exe, &w.title), str::to_string);
+    ResolvedSource {
+        target: CaptureTarget::Window(w.hwnd),
+        label: format!("{prefix}{}", w.display_label),
+        game: Some(game),
+    }
+}
+
+/// Finds what to record for a configured `CaptureSource`. A missing window or game is reported as
+/// such; it's never replaced with the whole screen.
+pub fn resolve_capture_source(source: &CaptureSource, detector: &GameDetector) -> Resolution {
     match source {
         CaptureSource::Window { hwnd, title, exe } => {
-            let game = detector
-                .lookup_exe(exe)
-                .map(str::to_string)
-                .unwrap_or_else(|| title.clone());
-            (
-                crate::wgc::CaptureTarget::Window(*hwnd),
-                format_window_label(title, exe),
-                game,
-            )
+            let windows = enumerate_windows(detector);
+            match match_saved_window((*hwnd, title, exe), &windows, |w| !is_minimized(w)) {
+                Some(w) if !is_minimized(w) => {
+                    Resolution::Ready(window_source(w, detector, ""))
+                }
+                found => {
+                    let name = detector
+                        .lookup_exe(exe)
+                        .map_or_else(|| app_name(exe, title), str::to_string);
+                    let what = if found.is_some() { "to be restored" } else { "to open" };
+                    Resolution::Waiting(format!("{name} {what}"))
+                }
+            }
         }
         CaptureSource::Display {
             device_name,
@@ -306,46 +381,33 @@ pub fn resolve_capture_source(
             height,
             is_primary,
         } => {
-            let displays = enumerate_displays();
-            let hmon = displays
+            let target = enumerate_displays()
                 .iter()
                 .find(|d| d.device_name == *device_name)
-                .map(|d| d.hmonitor);
-            let target = hmon
-                .map(crate::wgc::CaptureTarget::Display)
-                .unwrap_or(crate::wgc::CaptureTarget::PrimaryDisplay);
+                .map(|d| CaptureTarget::Display(d.hmonitor));
+            // Another display could be showing anything, so don't stand in with the primary one.
+            let Some(target) = target else {
+                return Resolution::Waiting(format!("{friendly_name} to be connected"));
+            };
             let primary_tag = if *is_primary { " • Primary" } else { "" };
-            let label = format!("{friendly_name} ({width}×{height}){primary_tag}");
-            let game = active_game.unwrap_or("Desktop").to_string();
-            (target, label, game)
+            Resolution::Ready(ResolvedSource {
+                target,
+                label: format!("{friendly_name} ({width}×{height}){primary_tag}"),
+                game: None,
+            })
         }
-        CaptureSource::Auto => {
-            let windows = enumerate_windows(detector);
-            if let Some(game_win) = windows.iter().find(|w| w.is_known_game) {
-                let game = detector
-                    .lookup_exe(&game_win.exe)
-                    .map(str::to_string)
-                    .unwrap_or_else(|| game_win.title.clone());
-                return (
-                    crate::wgc::CaptureTarget::Window(game_win.hwnd),
-                    format!("Auto • {}", game_win.display_label),
-                    game,
-                );
-            }
-            let displays = enumerate_displays();
-            if let Some(primary) = displays.iter().find(|d| d.is_primary).or_else(|| displays.first())
-            {
-                return (
-                    crate::wgc::CaptureTarget::Display(primary.hmonitor),
-                    format!("Auto • {}", primary.display_label),
-                    active_game.unwrap_or("Desktop").to_string(),
-                );
-            }
-            (
-                crate::wgc::CaptureTarget::PrimaryDisplay,
-                "Auto • Primary Display".to_string(),
-                active_game.unwrap_or("Desktop").to_string(),
-            )
-        }
+        // Only ever a game. With none open there's nothing the user asked to record.
+        CaptureSource::Auto => find_running_game(detector).map_or_else(
+            || Resolution::Waiting("a game to open".into()),
+            Resolution::Ready,
+        ),
     }
+}
+
+/// The first known game with a window on screen, if any.
+pub fn find_running_game(detector: &GameDetector) -> Option<ResolvedSource> {
+    enumerate_windows(detector)
+        .iter()
+        .find(|w| w.is_known_game && !is_minimized(w))
+        .map(|w| window_source(w, detector, "Auto • "))
 }

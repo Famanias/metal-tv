@@ -1,10 +1,17 @@
-use crate::icons::{icon_button, paint_icon, VectorIcon};
+use crate::icons::{ghost_icon_button, VectorIcon};
 use crate::theme::{
-    ACCENT_AMBER, BG_CANVAS, BG_CONTROL, BG_SURFACE, BORDER_SUBTLE, TEXT_MUTED, TEXT_PRIMARY,
-    TEXT_SECONDARY,
+    mono, semibold, ACCENT_AMBER, ACCENT_TINT, BG_CANVAS, BG_CONTROL, BG_HOVER, BORDER_ACTIVE,
+    BORDER_SUBTLE, TEXT_PRIMARY, TEXT_SECONDARY,
 };
-use egui::{CornerRadius, Frame, Margin, RichText, Stroke};
-use metal_core::bitrate::{compute_target_bitrate_kbps, estimate_size_mb};
+use crate::views::viewer::{size_estimate, TARGET_OPTIONS};
+use crate::widgets::{
+    elide_middle, fit_text, hint, modal, paint_text_left, section_label, segmented, Button,
+    ButtonKind,
+};
+use egui::{
+    vec2, Align, CornerRadius, Frame, Layout, Margin, Pos2, RichText, Sense, Stroke, StrokeKind,
+    Ui, WidgetInfo, WidgetType,
+};
 use metal_core::models::{ClipMetadata, EncoderKind, ExportTarget};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,283 +75,189 @@ pub enum PrepShareAction {
     OpenWebUploader,
 }
 
+const MODAL_W: f32 = 560.0;
+
+fn platform_tile(ui: &mut Ui, platform: SharePlatform, width: f32, active: bool) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, 58.0), Sense::click());
+    resp.widget_info(|| {
+        WidgetInfo::selected(WidgetType::RadioButton, true, active, platform.label())
+    });
+    let (fill, border) = if active {
+        (ACCENT_TINT, Stroke::new(1.5_f32, ACCENT_AMBER))
+    } else if resp.hovered() {
+        (BG_HOVER, Stroke::new(1.0_f32, BORDER_ACTIVE))
+    } else {
+        (BG_CONTROL, Stroke::new(1.0_f32, BORDER_SUBTLE))
+    };
+    ui.painter().rect(rect, 6.0, fill, border, StrokeKind::Inside);
+    if resp.has_focus() {
+        ui.painter().rect_stroke(
+            rect.shrink(3.0),
+            4.0,
+            Stroke::new(1.0_f32, TEXT_PRIMARY),
+            StrokeKind::Inside,
+        );
+    }
+    let sub_color = if active { ACCENT_AMBER } else { TEXT_SECONDARY };
+    for (text, font, color, dy) in [
+        (platform.label(), semibold(13.0), TEXT_PRIMARY, -9.0),
+        (platform.sublabel(), mono(11.0), sub_color, 11.0),
+    ] {
+        let g = fit_text(ui, text, font, color, width - 8.0);
+        let pos = Pos2::new(rect.center().x - g.size().x * 0.5, rect.center().y + dy);
+        paint_text_left(ui, g, pos.x, pos.y);
+    }
+    resp.clicked()
+}
+
+fn summary_row(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
+    ui.horizontal(|ui| {
+        ui.set_height(32.0);
+        ui.label(RichText::new(label).color(TEXT_SECONDARY));
+        ui.with_layout(Layout::right_to_left(Align::Center), add);
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn show_prep_share_modal(
     ctx: &egui::Context,
     clip: &ClipMetadata,
     trimmed_secs: f64,
     encoder: EncoderKind,
+    exporting: bool,
     platform: &mut SharePlatform,
     target: &mut ExportTarget,
     status_msg: Option<&str>,
 ) -> PrepShareAction {
-    let mut action = PrepShareAction::None;
+    let (mut action, dismissed) = modal(ctx, "prep_share_modal", MODAL_W, |ui| {
+        let mut action = PrepShareAction::None;
 
-    egui::Window::new("Prep & Share")
-        .collapsible(false)
-        .resizable(false)
-        .title_bar(false)
-        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-        .fixed_size([560.0, 430.0])
-        .frame(
-            Frame::window(&ctx.style())
-                .fill(BG_SURFACE)
-                .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-                .corner_radius(CornerRadius::same(12))
-                .inner_margin(Margin::same(20)),
-        )
-        .show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.label(
-                        RichText::new("Prep & Share")
-                            .strong()
-                            .size(18.0)
-                            .color(TEXT_PRIMARY),
-                    );
-                    ui.label(
-                        RichText::new(format!(
-                            "{} • {:.1}s trimmed • Local export only",
-                            clip.game, trimmed_secs
-                        ))
-                        .size(12.0)
-                        .color(TEXT_SECONDARY),
-                    );
-                });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                    if icon_button(ui, VectorIcon::Close, 26.0, false, "Close").clicked() {
-                        action = PrepShareAction::Close;
-                    }
-                });
-            });
-
-            ui.add_space(14.0);
-            ui.label(
-                RichText::new("TARGET PLATFORM")
-                    .size(11.0)
-                    .strong()
-                    .color(TEXT_MUTED),
-            );
-            ui.add_space(6.0);
-
-            ui.columns(5, |cols| {
-                for (idx, p) in [
-                    SharePlatform::Discord,
-                    SharePlatform::TikTok,
-                    SharePlatform::X,
-                    SharePlatform::Facebook,
-                    SharePlatform::YouTube,
-                ]
-                .into_iter()
-                .enumerate()
-                {
-                    let active = *platform == p;
-                    let resp = Frame::new()
-                        .fill(if active { BG_CANVAS } else { BG_CONTROL })
-                        .stroke(Stroke::new(
-                            if active { 1.5_f32 } else { 1.0_f32 },
-                            if active { ACCENT_AMBER } else { BORDER_SUBTLE },
-                        ))
-                        .corner_radius(CornerRadius::same(8))
-                        .inner_margin(Margin::symmetric(8, 10))
-                        .show(&mut cols[idx], |ui| {
-                            ui.vertical_centered(|ui| {
-                                ui.label(
-                                    RichText::new(p.label())
-                                        .strong()
-                                        .size(12.5)
-                                        .color(if active { ACCENT_AMBER } else { TEXT_PRIMARY }),
-                                );
-                                ui.label(
-                                    RichText::new(p.sublabel())
-                                        .size(11.0)
-                                        .color(TEXT_SECONDARY),
-                                );
-                            });
-                        })
-                        .response
-                        .interact(egui::Sense::click());
-                    if resp.clicked() {
-                        *platform = p;
-                        *target = p.default_target();
-                    }
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Prep & Share").font(semibold(18.0)).color(TEXT_PRIMARY));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let close = ghost_icon_button(
+                    ui,
+                    VectorIcon::Close,
+                    28.0,
+                    TEXT_SECONDARY,
+                    BG_HOVER,
+                    "Close",
+                );
+                if close.clicked() {
+                    action = PrepShareAction::Close;
                 }
             });
+        });
+        ui.label(
+            RichText::new(format!(
+                "{} • {trimmed_secs:.1}s trimmed • Local export only",
+                clip.game
+            ))
+            .color(TEXT_SECONDARY),
+        );
 
-            ui.add_space(14.0);
-            // Spec invariant: heading MUST read "OUTPUT SUMMARY"
-            ui.label(
-                RichText::new("OUTPUT SUMMARY")
-                    .size(11.0)
-                    .strong()
-                    .color(TEXT_MUTED),
-            );
-            ui.add_space(6.0);
-
-            Frame::new()
-                .fill(BG_CANVAS)
-                .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-                .corner_radius(CornerRadius::same(8))
-                .inner_margin(Margin::same(12))
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("Target Limit").size(12.0).color(TEXT_SECONDARY));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            for (t, lbl) in [
-                                (ExportTarget::Original, "Orig"),
-                                (ExportTarget::CustomMb(100), "100 MB"),
-                                (ExportTarget::Discord50Mb, "50 MB"),
-                                (ExportTarget::Discord25Mb, "25 MB"),
-                                (ExportTarget::Discord10Mb, "10 MB"),
-                            ] {
-                                let active = *target == t;
-                                let btn = egui::Button::new(
-                                    RichText::new(lbl)
-                                        .size(11.5)
-                                        .color(if active { BG_CANVAS } else { TEXT_SECONDARY }),
-                                )
-                                .fill(if active { ACCENT_AMBER } else { BG_CONTROL });
-                                if ui.add(btn).clicked() {
-                                    *target = t;
-                                }
-                            }
-                        });
-                    });
-
-                    let est_mb = target
-                        .target_mb()
-                        .and_then(|mb| compute_target_bitrate_kbps(trimmed_secs, mb, 128))
-                        .map(|kbps| estimate_size_mb(trimmed_secs, kbps, 128))
-                        .unwrap_or(clip.size_bytes as f64 / (1024.0 * 1024.0));
-
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new("Estimated Output")
-                                .size(12.0)
-                                .color(TEXT_SECONDARY),
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(
-                                RichText::new(format!(
-                                    "{:.1} MB • {}p{} ({})",
-                                    est_mb,
-                                    clip.height,
-                                    clip.fps,
-                                    encoder.display_name()
-                                ))
-                                .monospace()
-                                .size(12.0)
-                                .color(TEXT_PRIMARY),
-                            );
-                        });
-                    });
-
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("Local File").size(12.0).color(TEXT_SECONDARY));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(
-                                RichText::new(clip.file_path.to_string_lossy())
-                                    .monospace()
-                                    .size(11.0)
-                                    .color(TEXT_MUTED),
-                            );
-                        });
-                    });
-                });
-
-            ui.add_space(14.0);
-            ui.label(
-                RichText::new("ONE-CLICK LOCAL ACTIONS")
-                    .size(11.0)
-                    .strong()
-                    .color(TEXT_MUTED),
-            );
-            ui.add_space(6.0);
-
-            // Primary action button with crisp vector clipboard icon
-            let primary_resp = Frame::new()
-                .fill(ACCENT_AMBER)
-                .corner_radius(CornerRadius::same(6))
-                .inner_margin(Margin::symmetric(12, 9))
-                .show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        let (r, _) =
-                            ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
-                        paint_icon(ui.painter(), r, VectorIcon::Clipboard, BG_CANVAS);
-                        ui.label(
-                            RichText::new("Compress & Copy Video")
-                                .strong()
-                                .size(13.5)
-                                .color(BG_CANVAS),
-                        );
-                    });
-                })
-                .response
-                .interact(egui::Sense::click());
-            if primary_resp.clicked() {
-                action = PrepShareAction::CompressAndCopy;
-            }
-
-            ui.add_space(8.0);
-            ui.columns(2, |cols| {
-                let rev = Frame::new()
-                    .fill(BG_CONTROL)
-                    .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-                    .corner_radius(CornerRadius::same(6))
-                    .inner_margin(Margin::symmetric(10, 7))
-                    .show(&mut cols[0], |ui| {
-                        ui.set_min_width(ui.available_width());
-                        ui.horizontal(|ui| {
-                            let (r, _) = ui.allocate_exact_size(
-                                egui::vec2(14.0, 14.0),
-                                egui::Sense::hover(),
-                            );
-                            paint_icon(ui.painter(), r, VectorIcon::Folder, TEXT_PRIMARY);
-                            ui.label(
-                                RichText::new("Reveal in Explorer")
-                                    .size(12.5)
-                                    .color(TEXT_PRIMARY),
-                            );
-                        });
-                    })
-                    .response
-                    .interact(egui::Sense::click());
-                if rev.clicked() {
-                    action = PrepShareAction::RevealInExplorer;
+        ui.add_space(12.0);
+        section_label(ui, "TARGET PLATFORM");
+        let platforms = [
+            SharePlatform::Discord,
+            SharePlatform::TikTok,
+            SharePlatform::X,
+            SharePlatform::Facebook,
+            SharePlatform::YouTube,
+        ];
+        ui.horizontal(|ui| {
+            let gap = 8.0;
+            ui.spacing_mut().item_spacing.x = gap;
+            let w = (MODAL_W - gap * 4.0) / 5.0;
+            for p in platforms {
+                if platform_tile(ui, p, w, *platform == p) {
+                    *platform = p;
+                    *target = p.default_target();
                 }
-
-                let web = Frame::new()
-                    .fill(BG_CONTROL)
-                    .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-                    .corner_radius(CornerRadius::same(6))
-                    .inner_margin(Margin::symmetric(10, 7))
-                    .show(&mut cols[1], |ui| {
-                        ui.set_min_width(ui.available_width());
-                        ui.horizontal(|ui| {
-                            let (r, _) = ui.allocate_exact_size(
-                                egui::vec2(14.0, 14.0),
-                                egui::Sense::hover(),
-                            );
-                            paint_icon(ui.painter(), r, VectorIcon::ExternalLink, TEXT_PRIMARY);
-                            ui.label(
-                                RichText::new("Open Web Uploader")
-                                    .size(12.5)
-                                    .color(TEXT_PRIMARY),
-                            );
-                        });
-                    })
-                    .response
-                    .interact(egui::Sense::click());
-                if web.clicked() {
-                    action = PrepShareAction::OpenWebUploader;
-                }
-            });
-
-            if let Some(msg) = status_msg {
-                ui.add_space(8.0);
-                ui.label(RichText::new(msg).size(12.0).color(ACCENT_AMBER));
             }
         });
 
+        ui.add_space(12.0);
+        // Spec invariant: heading MUST read "OUTPUT SUMMARY"
+        section_label(ui, "OUTPUT SUMMARY");
+        Frame::new()
+            .fill(BG_CANVAS)
+            .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+            .corner_radius(CornerRadius::same(6))
+            .inner_margin(Margin::symmetric(14, 8))
+            .show(ui, |ui| {
+                ui.set_width(MODAL_W - 30.0);
+                ui.spacing_mut().item_spacing.y = 4.0;
+                summary_row(ui, "Target Limit", |ui| {
+                    if let Some(t) = segmented(ui, &TARGET_OPTIONS, Some(*target)) {
+                        *target = t;
+                    }
+                });
+                summary_row(ui, "Output Size", |ui| {
+                    ui.label(
+                        RichText::new(format!(
+                            "{} • {}p{} ({})",
+                            size_estimate(clip, trimmed_secs, *target),
+                            clip.height,
+                            clip.fps,
+                            encoder.display_name()
+                        ))
+                        .font(mono(12.0))
+                        .color(TEXT_PRIMARY),
+                    );
+                });
+                summary_row(ui, "Local File", |ui| {
+                    let path = clip.file_path.to_string_lossy();
+                    ui.label(
+                        RichText::new(elide_middle(&path, 56))
+                            .font(mono(11.0))
+                            .color(TEXT_SECONDARY),
+                    )
+                    .on_hover_text(path.as_ref());
+                });
+            });
+
+        ui.add_space(12.0);
+        section_label(ui, "ONE-CLICK LOCAL ACTIONS");
+        ui.add_enabled_ui(!exporting, |ui| {
+            let label = if exporting { "Exporting..." } else { "Compress & Copy Video" };
+            let copy = Button::new(ButtonKind::Primary, label)
+                .icon(VectorIcon::Clipboard)
+                .width(MODAL_W)
+                .height(38.0);
+            if ui.add(copy).clicked() {
+                action = PrepShareAction::CompressAndCopy;
+            }
+        });
+        ui.horizontal(|ui| {
+            let w = (MODAL_W - 8.0) / 2.0;
+            let reveal = Button::new(ButtonKind::Secondary, "Reveal in Explorer")
+                .icon(VectorIcon::Folder)
+                .width(w)
+                .height(34.0);
+            if ui.add(reveal).clicked() {
+                action = PrepShareAction::RevealInExplorer;
+            }
+            let web = Button::new(ButtonKind::Secondary, "Open Web Uploader")
+                .icon(VectorIcon::ExternalLink)
+                .width(w)
+                .height(34.0);
+            if ui.add(web).clicked() {
+                action = PrepShareAction::OpenWebUploader;
+            }
+        });
+
+        ui.add_space(2.0);
+        match status_msg {
+            Some(msg) => {
+                ui.label(RichText::new(msg).size(12.0).color(ACCENT_AMBER));
+            }
+            None => hint(ui, "Copies the encoded MP4 to your clipboard, ready to paste."),
+        }
+        action
+    });
+    if dismissed && action == PrepShareAction::None {
+        action = PrepShareAction::Close;
+    }
     action
 }

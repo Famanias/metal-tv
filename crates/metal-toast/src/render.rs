@@ -12,6 +12,8 @@ pub struct ToastContent {
     pub title: String,
     pub subtitle: String,
     pub hotkey: String,
+    /// Shows a red cross instead of the tick.
+    pub failed: bool,
 }
 
 impl Default for ToastContent {
@@ -20,11 +22,12 @@ impl Default for ToastContent {
             title: "Clip Saved".to_string(),
             subtitle: "1:00 • VALORANT".to_string(),
             hotkey: "F8".to_string(),
+            failed: false,
         }
     }
 }
 
-fn load_system_font(bold: bool) -> Option<Font> {
+pub fn load_system_font(bold: bool) -> Option<Font> {
     let candidates: &[&str] = if bold {
         &[
             r"C:\Windows\Fonts\segoeuib.ttf",
@@ -115,6 +118,34 @@ fn draw_text(
         cursor_x += metrics.advance_width;
     }
     cursor_x - start_x
+}
+
+fn text_width(font: &Font, text: &str, size_px: f32) -> f32 {
+    text.chars()
+        .map(|ch| font.metrics(ch, size_px).advance_width)
+        .sum()
+}
+
+/// Drops characters the font can't draw (they'd show as boxes) and shortens with `…` to fit.
+pub fn fit_text(font: &Font, text: &str, size_px: f32, max_width: f32) -> String {
+    let drawable: String = text
+        .chars()
+        .filter(|&ch| ch.is_whitespace() || font.lookup_glyph_index(ch) != 0)
+        .collect();
+    let clean = drawable.split_whitespace().collect::<Vec<_>>().join(" ");
+    if text_width(font, &clean, size_px) <= max_width {
+        return clean;
+    }
+    let room = max_width - text_width(font, "…", size_px);
+    let mut width = 0.0;
+    let kept: String = clean
+        .chars()
+        .take_while(|&ch| {
+            width += font.metrics(ch, size_px).advance_width;
+            width <= room
+        })
+        .collect();
+    format!("{}…", kept.trim_end())
 }
 
 /// Renders the corner toast into a premultiplied RGBA `Pixmap` (340x72).
@@ -215,17 +246,28 @@ pub fn render_toast(content: &ToastContent) -> Pixmap {
         }
     }
 
-    // Amber check dot on bottom-right of icon
+    // Outcome dot on bottom-right of icon: amber tick, or red cross if it failed
     if let Some(dot) = PathBuilder::from_circle(48.0, 46.0, 6.5) {
         let mut paint = Paint::default();
-        paint.set_color(Color::from_rgba8(0xF5, 0x9E, 0x0B, 0xFF));
+        paint.set_color(if content.failed {
+            Color::from_rgba8(0xEF, 0x44, 0x44, 0xFF)
+        } else {
+            Color::from_rgba8(0xF5, 0x9E, 0x0B, 0xFF)
+        });
         paint.anti_alias = true;
         pixmap.fill_path(&dot, &paint, FillRule::Winding, Transform::identity(), None);
 
         let mut pb = PathBuilder::new();
-        pb.move_to(45.0, 46.2);
-        pb.line_to(47.2, 48.4);
-        pb.line_to(51.2, 43.8);
+        if content.failed {
+            pb.move_to(45.6, 43.6);
+            pb.line_to(50.4, 48.4);
+            pb.move_to(50.4, 43.6);
+            pb.line_to(45.6, 48.4);
+        } else {
+            pb.move_to(45.0, 46.2);
+            pb.line_to(47.2, 48.4);
+            pb.line_to(51.2, 43.8);
+        }
         if let Some(check) = pb.finish() {
             let mut cp = Paint::default();
             cp.set_color(Color::from_rgba8(0x0E, 0x0F, 0x12, 0xFF));
@@ -245,7 +287,14 @@ pub fn render_toast(content: &ToastContent) -> Pixmap {
     }
 
     // Hotkey badge on right
-    let badge_w = (content.hotkey.len() as f32 * 7.5 + 16.0).clamp(34.0, 74.0);
+    let reg_font = load_system_font(false);
+    let hotkey = reg_font
+        .as_ref()
+        .map_or_else(String::new, |f| fit_text(f, &content.hotkey, 11.5, 78.0));
+    let hotkey_w = reg_font
+        .as_ref()
+        .map_or(0.0, |f| text_width(f, &hotkey, 11.5));
+    let badge_w = (hotkey_w + 18.0).max(34.0);
     let badge_x = w - badge_w - 14.0;
     if let Some(badge) = rounded_rect_path(badge_x, 23.0, badge_w, 26.0, 6.0) {
         let mut fill = Paint::default();
@@ -269,22 +318,23 @@ pub fn render_toast(content: &ToastContent) -> Pixmap {
     }
 
     // Text rendering
+    let text_room = badge_x - 72.0 - 10.0;
     if let Some(bold_font) = load_system_font(true) {
         draw_text(
             &mut pixmap,
             &bold_font,
-            &content.title,
+            &fit_text(&bold_font, &content.title, 15.5, text_room),
             15.5,
             72.0,
             32.0,
             [0xF1, 0xF3, 0xF5, 0xFF],
         );
     }
-    if let Some(reg_font) = load_system_font(false) {
+    if let Some(reg_font) = reg_font {
         draw_text(
             &mut pixmap,
             &reg_font,
-            &content.subtitle,
+            &fit_text(&reg_font, &content.subtitle, 12.0, text_room),
             12.0,
             72.0,
             51.0,
@@ -293,9 +343,9 @@ pub fn render_toast(content: &ToastContent) -> Pixmap {
         draw_text(
             &mut pixmap,
             &reg_font,
-            &content.hotkey,
+            &hotkey,
             11.5,
-            badge_x + 8.0,
+            badge_x + (badge_w - hotkey_w) * 0.5,
             40.0,
             [0x93, 0x9B, 0xA8, 0xFF],
         );

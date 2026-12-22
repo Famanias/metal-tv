@@ -181,6 +181,12 @@ pub struct CaptureStatus {
     #[serde(default)]
     pub record_hotkey_error: Option<String>,
     pub last_error: Option<String>,
+    /// What has to happen before capture can start, completing "Waiting for …".
+    #[serde(default)]
+    pub waiting_for: Option<String>,
+    /// Goes up whenever a clip or recording is added, so the library knows to reload.
+    #[serde(default)]
+    pub library_version: u64,
 }
 
 impl Default for CaptureStatus {
@@ -201,6 +207,8 @@ impl Default for CaptureStatus {
             record_hotkey_ok: false,
             record_hotkey_error: None,
             last_error: None,
+            waiting_for: None,
+            library_version: 0,
         }
     }
 }

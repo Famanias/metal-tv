@@ -4,6 +4,7 @@ use metal_core::brand::APP_NAME;
 use metal_ui::app::{ActiveRoute, MetalApp};
 use metal_ui::ipc_client::daemon_is_reachable;
 use metal_ui::qa_seed::seed_qa_clips;
+use metal_ui::views::settings::SettingsSection;
 use metal_ui::win_shell::spawn_sibling_daemon;
 use std::path::PathBuf;
 
@@ -31,6 +32,12 @@ fn main() -> eframe::Result<()> {
             .with_min_inner_size([1024.0, 640.0])
             .with_decorations(false)
             .with_transparent(false),
+        // QA captures need a predictable size and must not read or overwrite the real window state.
+        persist_window: qa_screen.is_none(),
+        persistence_path: qa_screen
+            .as_ref()
+            .and(clips_dir.as_ref())
+            .map(|dir| dir.join("qa-window.ron")),
         ..Default::default()
     };
 
@@ -76,8 +83,25 @@ fn main() -> eframe::Result<()> {
                             app.show_prep_share = true;
                         }
                     }
-                    "settings" => {
+                    "settings" | "settings-audio" | "settings-hotkeys" | "settings-storage" => {
                         app.route = ActiveRoute::Settings;
+                        app.settings_ui.active_section = match screen {
+                            "settings-audio" => SettingsSection::AudioTracks,
+                            "settings-hotkeys" => SettingsSection::Hotkeys,
+                            "settings-storage" => SettingsSection::Storage,
+                            _ => SettingsSection::CaptureVideo,
+                        };
+                    }
+                    "library-list" | "storage" | "delete" => {
+                        if app.clips.is_empty() {
+                            let _ = seed_qa_clips(&app.config.clips_dir);
+                            app.refresh_library();
+                        }
+                        app.filter.grid_mode = screen != "library-list";
+                        app.show_storage_modal = screen == "storage";
+                        if screen == "delete" {
+                            app.pending_delete = app.clips.first().map(|c| c.id.clone());
+                        }
                     }
                     _ => {}
                 }

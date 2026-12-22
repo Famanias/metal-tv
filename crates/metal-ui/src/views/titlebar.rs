@@ -1,9 +1,10 @@
-use crate::icons::{icon_button, paint_brand_mark, paint_icon, paint_status_dot, VectorIcon};
+use crate::icons::{ghost_icon_button, icon_button, paint_brand_mark, VectorIcon};
 use crate::theme::{
-    ACCENT_AMBER, BG_CONTROL, BG_TITLEBAR, BORDER_SUBTLE, STATUS_DANGER, STATUS_LIVE, TEXT_MUTED,
-    TEXT_PRIMARY, TEXT_SECONDARY,
+    mono, semibold, ACCENT_AMBER, BG_HOVER, BG_TITLEBAR, BORDER_ACTIVE, STATUS_DANGER, STATUS_LIVE,
+    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
-use egui::{CornerRadius, Frame, Margin, RichText, Stroke, Ui};
+use crate::widgets::{fit_text, paint_text_left, status_pill, Button, ButtonKind};
+use egui::{Frame, Margin, RichText, Stroke, Ui};
 use metal_core::brand::APP_NAME;
 use metal_core::models::{CaptureState, CaptureStatus};
 
@@ -12,6 +13,7 @@ pub enum TitlebarAction {
     None,
     BackToLibrary,
     OpenSettings,
+    DeleteClip,
     Minimize,
     ToggleMaximize,
     Close,
@@ -80,6 +82,13 @@ pub fn format_status_pill(
             let msg = status.last_error.as_deref().unwrap_or("Capture Error");
             (STATUS_DANGER, msg.to_string())
         }
+        CaptureState::Idle if status.waiting_for.is_some() => (
+            ACCENT_AMBER,
+            format!(
+                "Waiting for {}",
+                status.waiting_for.as_deref().unwrap_or("the app")
+            ),
+        ),
         CaptureState::Idle => (
             ACCENT_AMBER,
             format!(
@@ -90,107 +99,148 @@ pub fn format_status_pill(
     }
 }
 
+/// What the titlebar shows to the left of its drag area.
+pub enum TitlebarPage<'a> {
+    Library,
+    Clip { game: &'a str, meta: &'a str },
+    Settings,
+}
+
 pub fn show_titlebar(
     ui: &mut Ui,
     ctx: &egui::Context,
     status: &CaptureStatus,
     daemon_online: bool,
     clip_hotkey: &str,
-    back_label: Option<&str>,
-    page_subtitle: Option<&str>,
+    page: TitlebarPage<'_>,
 ) -> TitlebarAction {
     let mut action = TitlebarAction::None;
+    // Gear, optional trash, window controls and a little room to drag.
+    let reserved_right = 230.0;
 
-    let frame = Frame::new()
+    Frame::new()
         .fill(BG_TITLEBAR)
         .inner_margin(Margin::symmetric(14, 10))
-        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE));
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.set_height(28.0);
 
-    frame.show(ui, |ui| {
-        ui.horizontal(|ui| {
-            ui.set_height(28.0);
-
-            if let Some(label) = back_label {
-                let back_resp = Frame::new()
-                    .fill(BG_CONTROL)
-                    .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-                    .corner_radius(CornerRadius::same(6))
-                    .inner_margin(Margin::symmetric(8, 4))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            let (icon_r, _) =
-                                ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
-                            paint_icon(ui.painter(), icon_r, VectorIcon::BackArrow, TEXT_PRIMARY);
-                            ui.label(RichText::new(label).size(12.5).color(TEXT_PRIMARY));
-                        });
-                    })
-                    .response
-                    .interact(egui::Sense::click());
-                if back_resp.clicked() {
-                    action = TitlebarAction::BackToLibrary;
-                }
-
-                ui.separator();
-                if let Some(sub) = page_subtitle {
+                if matches!(page, TitlebarPage::Library) {
+                    paint_brand_mark(ui, 22.0);
                     ui.label(
-                        RichText::new(sub)
-                            .strong()
-                            .size(14.0)
+                        RichText::new(APP_NAME.to_uppercase())
+                            .font(semibold(14.0))
                             .color(TEXT_PRIMARY),
                     );
-                }
-            } else {
-                let _ = paint_brand_mark(ui, 22.0);
-                ui.label(
-                    RichText::new(APP_NAME.to_uppercase())
-                        .strong()
-                        .size(14.0)
-                        .color(TEXT_PRIMARY),
-                );
-                ui.add_space(10.0);
-
-                let (dot_color, pill_text) = format_status_pill(status, daemon_online, clip_hotkey);
-
-                Frame::new()
-                    .fill(BG_CONTROL)
-                    .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-                    .corner_radius(CornerRadius::same(14))
-                    .inner_margin(Margin::symmetric(10, 4))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            paint_status_dot(ui, dot_color, 4.0);
-                            ui.label(RichText::new(pill_text).size(12.0).color(TEXT_SECONDARY));
-                        });
-                    });
-            }
-
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if icon_button(ui, VectorIcon::Close, 26.0, false, "Close").clicked() {
-                    action = TitlebarAction::Close;
-                }
-                if icon_button(ui, VectorIcon::Maximize, 26.0, false, "Maximize").clicked() {
-                    action = TitlebarAction::ToggleMaximize;
-                }
-                if icon_button(ui, VectorIcon::Minimize, 26.0, false, "Minimize").clicked() {
-                    action = TitlebarAction::Minimize;
-                }
-                ui.add_space(6.0);
-                if icon_button(ui, VectorIcon::SettingsGear, 26.0, false, "Settings").clicked() {
-                    action = TitlebarAction::OpenSettings;
+                    ui.add_space(8.0);
+                } else {
+                    let back = Button::new(ButtonKind::Secondary, "Library")
+                        .icon(VectorIcon::BackArrow)
+                        .height(28.0);
+                    if ui.add(back).clicked() {
+                        action = TitlebarAction::BackToLibrary;
+                    }
+                    ui.add_space(4.0);
                 }
 
-                // Only the empty spacer between left items and right controls drags the window
-                let drag_w = ui.available_width().max(0.0);
-                if drag_w > 4.0 {
-                    let (_, drag_resp) =
-                        ui.allocate_exact_size(egui::vec2(drag_w, 28.0), egui::Sense::drag());
-                    if drag_resp.drag_started() {
-                        ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                let room = |ui: &Ui| (ui.available_width() - reserved_right).max(60.0);
+                match page {
+                    TitlebarPage::Clip { game, meta } => {
+                        let g = fit_text(ui, game, semibold(15.0), TEXT_PRIMARY, room(ui) * 0.6);
+                        let (r, _) = ui.allocate_exact_size(
+                            egui::vec2(g.size().x + 6.0, 28.0),
+                            egui::Sense::hover(),
+                        );
+                        paint_text_left(ui, g, r.left(), r.center().y);
+                        let g = fit_text(ui, meta, mono(11.5), TEXT_SECONDARY, room(ui));
+                        let (r, _) = ui.allocate_exact_size(
+                            egui::vec2(g.size().x, 28.0),
+                            egui::Sense::hover(),
+                        );
+                        paint_text_left(ui, g, r.left(), r.center().y + 1.0);
+                    }
+                    TitlebarPage::Settings | TitlebarPage::Library => {
+                        if matches!(page, TitlebarPage::Settings) {
+                            ui.label(
+                                RichText::new("Settings")
+                                    .font(semibold(15.0))
+                                    .color(TEXT_PRIMARY),
+                            );
+                            ui.add_space(8.0);
+                        }
+                        let (color, text) = format_status_pill(status, daemon_online, clip_hotkey);
+                        let max_w = room(ui);
+                        status_pill(ui, color, &text, max_w);
                     }
                 }
+
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let close = ghost_icon_button(
+                        ui,
+                        VectorIcon::Close,
+                        26.0,
+                        TEXT_SECONDARY,
+                        egui::Color32::from_rgb(0xB4, 0x2B, 0x2B),
+                        "Close",
+                    );
+                    if close.clicked() {
+                        action = TitlebarAction::Close;
+                    }
+                    let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+                    let (icon, tip) = if maximized {
+                        (VectorIcon::Restore, "Restore")
+                    } else {
+                        (VectorIcon::Maximize, "Maximize")
+                    };
+                    if ghost_icon_button(ui, icon, 26.0, TEXT_SECONDARY, BG_HOVER, tip).clicked() {
+                        action = TitlebarAction::ToggleMaximize;
+                    }
+                    let min = ghost_icon_button(
+                        ui,
+                        VectorIcon::Minimize,
+                        26.0,
+                        TEXT_SECONDARY,
+                        BG_HOVER,
+                        "Minimize",
+                    );
+                    if min.clicked() {
+                        action = TitlebarAction::Minimize;
+                    }
+                    let divider_x = min.rect.left() - 7.0;
+                    ui.painter().vline(
+                        divider_x,
+                        min.rect.shrink(4.0).y_range(),
+                        Stroke::new(1.0_f32, BORDER_ACTIVE),
+                    );
+                    ui.add_space(6.0);
+                    let on_settings = matches!(page, TitlebarPage::Settings);
+                    if icon_button(ui, VectorIcon::SettingsGear, 28.0, on_settings, "Settings")
+                        .clicked()
+                    {
+                        action = TitlebarAction::OpenSettings;
+                    }
+                    if matches!(page, TitlebarPage::Clip { .. })
+                        && icon_button(ui, VectorIcon::Trash, 28.0, false, "Delete clip").clicked()
+                    {
+                        action = TitlebarAction::DeleteClip;
+                    }
+
+                    // Only the empty space between left and right items moves the window.
+                    let drag_w = ui.available_width().max(0.0);
+                    if drag_w > 4.0 {
+                        let (_, drag) = ui.allocate_exact_size(
+                            egui::vec2(drag_w, 28.0),
+                            egui::Sense::click_and_drag(),
+                        );
+                        if drag.double_clicked() {
+                            action = TitlebarAction::ToggleMaximize;
+                        } else if drag.drag_started() {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                        }
+                    }
+                });
             });
         });
-    });
 
     action
 }

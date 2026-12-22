@@ -30,6 +30,11 @@ pub enum DaemonEvent {
         record_ok: bool,
         record_error: Option<String>,
     },
+    /// A replay save or recording started from a hotkey has finished in the background.
+    SaveFinished {
+        replay: bool,
+        error: Option<String>,
+    },
     Tick,
 }
 

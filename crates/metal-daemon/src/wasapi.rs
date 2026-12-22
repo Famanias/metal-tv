@@ -1,5 +1,6 @@
 use metal_core::traits::AudioBackend;
-use std::time::Duration;
+use std::collections::VecDeque;
+use std::time::{Duration, Instant};
 use windows::Win32::Media::Audio::{
     eCapture, eConsole, eRender, IAudioCaptureClient, IAudioClient, IMMDeviceEnumerator,
     MMDeviceEnumerator, AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED,
@@ -16,11 +17,102 @@ pub enum WasapiMode {
     MicrophoneCapture,
 }
 
+/// Turns bursts of captured stereo audio into a steady stream that keeps wall-clock time.
+///
+/// Packets rarely line up with reads. Anything extra waits here for the next read instead of
+/// being thrown away, and silence is added only once the source has really gone quiet.
+#[derive(Debug)]
+pub struct AudioPacer {
+    rate: u32,
+    pending: VecDeque<f32>,
+    flowing: bool,
+    frames_out: u64,
+}
+
+impl AudioPacer {
+    /// Audio held back when sound starts, to absorb packet jitter.
+    const CUSHION_MS: usize = 10;
+    /// Longest gap (system sleep, debugger) that's filled in rather than skipped.
+    const MAX_CATCH_UP_SECS: u64 = 5;
+
+    pub fn new(rate: u32) -> Self {
+        Self {
+            rate,
+            pending: VecDeque::new(),
+            flowing: false,
+            frames_out: 0,
+        }
+    }
+
+    pub fn push(&mut self, stereo: &[f32]) {
+        self.pending.extend(stereo);
+    }
+
+    /// Appends every frame due by `elapsed` since the stream began.
+    pub fn pull(&mut self, elapsed: Duration, out: &mut Vec<f32>) {
+        let due = (elapsed.as_secs_f64() * f64::from(self.rate)) as u64;
+        let mut frames = due.saturating_sub(self.frames_out);
+        if frames > Self::MAX_CATCH_UP_SECS * u64::from(self.rate) {
+            frames = u64::from(self.rate) / 50;
+            self.pending.clear();
+            self.frames_out = due - frames;
+        }
+        self.frames_out += frames;
+
+        let want = frames as usize * 2;
+        let cushion = self.rate as usize * Self::CUSHION_MS / 1000 * 2;
+        if !self.flowing && self.pending.len() >= want + cushion {
+            self.flowing = true;
+        }
+        let take = if self.flowing { want.min(self.pending.len()) } else { 0 };
+        out.extend(self.pending.drain(..take));
+        if take < want {
+            out.resize(out.len() + want - take, 0.0);
+            self.flowing = false;
+        }
+    }
+}
+
+/// Linear resampler that carries its position across packets.
+#[derive(Debug)]
+struct Resampler {
+    step: f64,
+    pos: f64,
+    input: Vec<f32>,
+}
+
+impl Resampler {
+    fn new(from: u32, to: u32) -> Self {
+        Self {
+            step: f64::from(from) / f64::from(to),
+            pos: 0.0,
+            input: Vec::new(),
+        }
+    }
+
+    fn process(&mut self, stereo: &[f32], out: &mut Vec<f32>) {
+        self.input.extend_from_slice(stereo);
+        let frames = self.input.len() / 2;
+        while (self.pos as usize) + 1 < frames {
+            let i = self.pos as usize;
+            let t = (self.pos - i as f64) as f32;
+            for ch in 0..2 {
+                let (a, b) = (self.input[i * 2 + ch], self.input[i * 2 + 2 + ch]);
+                out.push(a + (b - a) * t);
+            }
+            self.pos += self.step;
+        }
+        let used = (self.pos as usize).min(frames);
+        self.input.drain(..used * 2);
+        self.pos -= used as f64;
+    }
+}
+
 struct WasapiStream {
     _client: IAudioClient,
     capture: IAudioCaptureClient,
     src_channels: u16,
-    src_rate: u32,
+    resampler: Option<Resampler>,
 }
 
 /// Real WASAPI dual-track audio capture (system render loopback for Game Audio +
@@ -29,7 +121,8 @@ struct WasapiStream {
 pub struct WasapiAudioCapture {
     target_rate: u32,
     channels: u16,
-    chunk_frames: usize,
+    pacer: AudioPacer,
+    started: Option<Instant>,
     stream: Option<WasapiStream>,
     com_initialized: bool,
 }
@@ -54,11 +147,12 @@ impl WasapiAudioCapture {
 
     pub fn open(mode: WasapiMode, sample_rate: u32, channels: u16) -> Self {
         let com_initialized = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).is_ok() };
-        let stream = Self::try_init_wasapi(mode).ok();
+        let stream = Self::try_init_wasapi(mode, sample_rate).ok();
         Self {
             target_rate: sample_rate,
             channels,
-            chunk_frames: (sample_rate / 50) as usize, // 20ms chunks
+            pacer: AudioPacer::new(sample_rate),
+            started: None,
             stream,
             com_initialized,
         }
@@ -68,7 +162,7 @@ impl WasapiAudioCapture {
         self.stream.is_some()
     }
 
-    fn try_init_wasapi(mode: WasapiMode) -> windows::core::Result<WasapiStream> {
+    fn try_init_wasapi(mode: WasapiMode, target_rate: u32) -> windows::core::Result<WasapiStream> {
         unsafe {
             let enumerator: IMMDeviceEnumerator =
                 CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
@@ -86,8 +180,8 @@ impl WasapiAudioCapture {
                 WasapiMode::LoopbackRender => AUDCLNT_STREAMFLAGS_LOOPBACK,
                 WasapiMode::MicrophoneCapture => 0,
             };
-            // 100ms buffer duration in 100ns units
-            let hns_buffer_duration = 1_000_000i64;
+            // One second (in 100ns units), so a brief stall doesn't lose audio.
+            let hns_buffer_duration = 10_000_000i64;
             client.Initialize(
                 AUDCLNT_SHAREMODE_SHARED,
                 flags,
@@ -105,7 +199,8 @@ impl WasapiAudioCapture {
                 _client: client,
                 capture,
                 src_channels,
-                src_rate,
+                resampler: (src_rate != target_rate)
+                    .then(|| Resampler::new(src_rate, target_rate)),
             })
         }
     }
@@ -132,78 +227,74 @@ impl AudioBackend for WasapiAudioCapture {
     }
 
     fn read_samples_f32(&mut self, out: &mut Vec<f32>) -> usize {
-        std::thread::sleep(Duration::from_millis(20));
-        let target_samples = self.chunk_frames * self.channels as usize;
+        let started = *self.started.get_or_insert_with(Instant::now);
         out.clear();
-
-        if let Some(ref stream) = self.stream {
-            let mut captured = Vec::new();
-            let mut disconnected = false;
-            unsafe {
-                loop {
-                    let Ok(pkt_len) = stream.capture.GetNextPacketSize() else {
-                        disconnected = true;
-                        break;
-                    };
-                    if pkt_len == 0 {
-                        break;
-                    }
-                    let mut data_ptr = std::ptr::null_mut();
-                    let mut frames_avail = 0u32;
-                    let mut flags = 0u32;
-                    if stream
-                        .capture
-                        .GetBuffer(&mut data_ptr, &mut frames_avail, &mut flags, None, None)
-                        .is_err()
-                    {
-                        disconnected = true;
-                        break;
-                    }
-                    let silent = (flags & (AUDCLNT_BUFFERFLAGS_SILENT.0 as u32)) != 0;
-                    let src_ch = stream.src_channels as usize;
-                    if silent || data_ptr.is_null() {
-                        captured.resize(captured.len() + frames_avail as usize * 2, 0.0);
-                    } else {
-                        let f32_slice = std::slice::from_raw_parts(
-                            data_ptr.cast::<f32>(),
-                            frames_avail as usize * src_ch,
-                        );
-                        for frame in f32_slice.chunks_exact(src_ch) {
-                            let l = frame[0];
-                            let r = if src_ch > 1 { frame[1] } else { l };
-                            captured.push(l);
-                            captured.push(r);
-                        }
-                    }
-                    let _ = stream.capture.ReleaseBuffer(frames_avail);
-                }
-            }
-            if disconnected {
-                // Survive USB disconnect cleanly by falling back to silence pacing
-                self.stream = None;
-            } else if !captured.is_empty() {
-                // Simple linear resample if src_rate != target_rate
-                if stream.src_rate != self.target_rate && captured.len() >= 4 {
-                    let src_frames = captured.len() / 2;
-                    let ratio = stream.src_rate as f64 / self.target_rate as f64;
-                    let dst_frames = ((src_frames as f64) / ratio).round() as usize;
-                    for i in 0..dst_frames.min(self.chunk_frames) {
-                        let pos = (i as f64 * ratio).min((src_frames - 1) as f64);
-                        let idx = (pos as usize) * 2;
-                        out.push(captured[idx]);
-                        out.push(captured[idx + 1]);
-                    }
-                } else {
-                    out.extend_from_slice(&captured[..captured.len().min(target_samples)]);
-                }
-            }
-        }
-
-        // Pad any remainder with silence to keep exact 20ms CFR audio cadence
-        if out.len() < target_samples {
-            out.resize(target_samples, 0.0);
+        while out.is_empty() {
+            std::thread::sleep(Duration::from_millis(20));
+            self.drain_packets();
+            self.pacer.pull(started.elapsed(), out);
         }
         out.len()
+    }
+}
+
+impl WasapiAudioCapture {
+    /// Moves everything the device has captured into the pacer.
+    fn drain_packets(&mut self) {
+        let Some(stream) = self.stream.as_mut() else {
+            return;
+        };
+        let mut captured = Vec::new();
+        let mut disconnected = false;
+        unsafe {
+            loop {
+                let Ok(pkt_len) = stream.capture.GetNextPacketSize() else {
+                    disconnected = true;
+                    break;
+                };
+                if pkt_len == 0 {
+                    break;
+                }
+                let mut data_ptr = std::ptr::null_mut();
+                let mut frames_avail = 0u32;
+                let mut flags = 0u32;
+                if stream
+                    .capture
+                    .GetBuffer(&mut data_ptr, &mut frames_avail, &mut flags, None, None)
+                    .is_err()
+                {
+                    disconnected = true;
+                    break;
+                }
+                let silent = (flags & (AUDCLNT_BUFFERFLAGS_SILENT.0 as u32)) != 0;
+                let src_ch = stream.src_channels as usize;
+                if silent || data_ptr.is_null() {
+                    captured.resize(captured.len() + frames_avail as usize * 2, 0.0);
+                } else {
+                    let samples = std::slice::from_raw_parts(
+                        data_ptr.cast::<f32>(),
+                        frames_avail as usize * src_ch,
+                    );
+                    for frame in samples.chunks_exact(src_ch) {
+                        captured.push(frame[0]);
+                        captured.push(if src_ch > 1 { frame[1] } else { frame[0] });
+                    }
+                }
+                let _ = stream.capture.ReleaseBuffer(frames_avail);
+            }
+        }
+        match stream.resampler.as_mut() {
+            Some(resampler) => {
+                let mut converted = Vec::new();
+                resampler.process(&captured, &mut converted);
+                self.pacer.push(&converted);
+            }
+            None => self.pacer.push(&captured),
+        }
+        if disconnected {
+            // Survive a USB disconnect: the pacer carries on with silence.
+            self.stream = None;
+        }
     }
 }
 

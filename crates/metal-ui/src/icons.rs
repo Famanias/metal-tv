@@ -1,11 +1,16 @@
-use crate::theme::{ACCENT_AMBER, BG_CONTROL, BORDER_SUBTLE, TEXT_PRIMARY, TEXT_SECONDARY};
+use crate::theme::{
+    ACCENT_AMBER, ACCENT_TINT, BG_CONTROL, BG_HOVER, BORDER_SUBTLE, STATUS_DANGER, STATUS_LIVE,
+    TEXT_PRIMARY, TEXT_SECONDARY,
+};
 use egui::{Color32, Pos2, Rect, Stroke, Ui};
+use std::f32::consts::{PI, TAU};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VectorIcon {
     BackArrow,
     Close,
     Maximize,
+    Restore,
     Minimize,
     SettingsGear,
     Grid,
@@ -29,250 +34,248 @@ pub enum VectorIcon {
     Sliders,
     Keyboard,
     HardDrive,
+    Search,
+    ChevronDown,
 }
 
-/// Draws the 6-blade aperture/shutter brand mark for Metal TV.
+/// Draws the 6-blade aperture brand mark: a ring with blade edges running off a hexagonal opening.
 pub fn paint_brand_mark(ui: &mut Ui, size: f32) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
     let p = ui.painter();
     let c = rect.center();
-    let r = size * 0.42;
+    let r = size * 0.46;
+    let stroke = Stroke::new(1.6_f32, TEXT_PRIMARY);
+    p.circle_stroke(c, r, stroke);
 
-    p.circle_stroke(c, r, Stroke::new(1.8_f32, TEXT_PRIMARY));
-    p.circle_filled(c, r * 0.28, ACCENT_AMBER);
-
+    let vertex = |i: i32| c + egui::Vec2::angled(i as f32 * TAU / 6.0) * (r * 0.5);
     for i in 0..6 {
-        let angle = (i as f32) * std::f32::consts::TAU / 6.0;
-        let p1 = Pos2::new(c.x + angle.cos() * (r * 0.42), c.y + angle.sin() * (r * 0.42));
-        let p2 = Pos2::new(
-            c.x + (angle + 0.35).cos() * r,
-            c.y + (angle + 0.35).sin() * r,
-        );
-        p.line_segment([p1, p2], Stroke::new(1.5_f32, TEXT_PRIMARY));
+        let from = vertex(i);
+        let dir = (vertex(i + 1) - from).normalized();
+        // Extend the hexagon edge until it meets the ring.
+        let rel = from - c;
+        let b = rel.dot(dir);
+        let reach = -b + (b * b - rel.length_sq() + r * r).max(0.0).sqrt();
+        p.line_segment([from, from + dir * reach], stroke);
     }
-
     resp
 }
 
-/// Paints a crisp geometric vector icon inside `rect` with `color`.
+/// Paints a line icon inside `rect`. Every icon is authored on one 24-unit grid with one stroke
+/// weight, so mixed icons sit together evenly at any size.
 pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: VectorIcon, color: Color32) {
-    let c = rect.center();
-    let s = rect.width().min(rect.height()) * 0.36;
-    let stroke = Stroke::new(1.5_f32, color);
+    let unit = rect.width().min(rect.height()) / 24.0;
+    let origin = rect.center() - egui::vec2(12.0, 12.0) * unit;
+    let stroke = Stroke::new((2.0 * unit).max(1.35), color);
+    let at = |x: f32, y: f32| Pos2::new(origin.x + x * unit, origin.y + y * unit);
+    let path = |pts: &[(f32, f32)]| {
+        painter.add(egui::Shape::line(
+            pts.iter().map(|&(x, y)| at(x, y)).collect(),
+            stroke,
+        ));
+    };
+    let closed = |pts: &[(f32, f32)]| {
+        painter.add(egui::Shape::closed_line(
+            pts.iter().map(|&(x, y)| at(x, y)).collect(),
+            stroke,
+        ));
+    };
+    let solid = |pts: &[(f32, f32)]| {
+        painter.add(egui::Shape::convex_polygon(
+            pts.iter().map(|&(x, y)| at(x, y)).collect(),
+            color,
+            Stroke::NONE,
+        ));
+    };
+    let boxed = |x0: f32, y0: f32, x1: f32, y1: f32, r: f32| {
+        painter.rect_stroke(
+            Rect::from_min_max(at(x0, y0), at(x1, y1)),
+            r * unit,
+            stroke,
+            egui::StrokeKind::Middle,
+        );
+    };
+    let arc = |cx: f32, cy: f32, r: f32, from: f32, to: f32| {
+        let pts: Vec<(f32, f32)> = (0..=20)
+            .map(|i| from + (to - from) * i as f32 / 20.0)
+            .map(|a| (cx + r * a.cos(), cy + r * a.sin()))
+            .collect();
+        path(&pts);
+    };
+    let dot = |x: f32, y: f32, r: f32| {
+        painter.circle_filled(at(x, y), r * unit, color);
+    };
 
     match icon {
         VectorIcon::BackArrow => {
-            painter.line_segment([Pos2::new(c.x - s, c.y), Pos2::new(c.x + s, c.y)], stroke);
-            painter.line_segment(
-                [Pos2::new(c.x - s, c.y), Pos2::new(c.x - s * 0.25, c.y - s * 0.7)],
-                stroke,
-            );
-            painter.line_segment(
-                [Pos2::new(c.x - s, c.y), Pos2::new(c.x - s * 0.25, c.y + s * 0.7)],
-                stroke,
-            );
+            path(&[(20.0, 12.0), (4.0, 12.0)]);
+            path(&[(11.0, 5.0), (4.0, 12.0), (11.0, 19.0)]);
         }
         VectorIcon::Close => {
-            painter.line_segment(
-                [Pos2::new(c.x - s * 0.75, c.y - s * 0.75), Pos2::new(c.x + s * 0.75, c.y + s * 0.75)],
-                stroke,
-            );
-            painter.line_segment(
-                [Pos2::new(c.x + s * 0.75, c.y - s * 0.75), Pos2::new(c.x - s * 0.75, c.y + s * 0.75)],
-                stroke,
-            );
+            path(&[(5.0, 5.0), (19.0, 19.0)]);
+            path(&[(19.0, 5.0), (5.0, 19.0)]);
         }
-        VectorIcon::Maximize => {
-            let r = Rect::from_center_size(c, egui::vec2(s * 1.5, s * 1.5));
-            painter.rect_stroke(r, 1.5, stroke, egui::StrokeKind::Inside);
+        VectorIcon::Maximize => boxed(5.0, 5.0, 19.0, 19.0, 1.5),
+        VectorIcon::Restore => {
+            boxed(4.0, 8.0, 16.0, 20.0, 1.5);
+            path(&[(8.0, 8.0), (8.0, 4.0), (20.0, 4.0), (20.0, 16.0), (16.0, 16.0)]);
         }
-        VectorIcon::Minimize => {
-            painter.line_segment(
-                [Pos2::new(c.x - s * 0.8, c.y), Pos2::new(c.x + s * 0.8, c.y)],
-                stroke,
-            );
-        }
+        VectorIcon::Minimize => path(&[(5.0, 12.0), (19.0, 12.0)]),
         VectorIcon::SettingsGear => {
-            painter.circle_stroke(c, s * 0.65, stroke);
-            painter.circle_filled(c, s * 0.24, color);
-            for i in 0..6 {
-                let a = (i as f32) * std::f32::consts::TAU / 6.0;
-                let p1 = Pos2::new(c.x + a.cos() * (s * 0.65), c.y + a.sin() * (s * 0.65));
-                let p2 = Pos2::new(c.x + a.cos() * (s * 1.05), c.y + a.sin() * (s * 1.05));
-                painter.line_segment([p1, p2], stroke);
-            }
+            // Eight teeth: alternate between two radii around the hub.
+            let pts: Vec<(f32, f32)> = (0..32)
+                .map(|i| {
+                    let r = if (i / 2) % 2 == 0 { 10.4 } else { 7.6 };
+                    let a = (i as f32 + 0.5) * TAU / 32.0 - TAU / 32.0;
+                    (12.0 + r * a.cos(), 12.0 + r * a.sin())
+                })
+                .collect();
+            closed(&pts);
+            painter.circle_stroke(at(12.0, 12.0), 3.2 * unit, stroke);
         }
         VectorIcon::Grid => {
-            let box_s = s * 0.72;
-            let gap = s * 0.24;
-            for dx in [-1.0_f32, 1.0] {
-                for dy in [-1.0_f32, 1.0] {
-                    let center = Pos2::new(c.x + dx * (box_s * 0.5 + gap * 0.5), c.y + dy * (box_s * 0.5 + gap * 0.5));
-                    let r = Rect::from_center_size(center, egui::vec2(box_s, box_s));
-                    painter.rect_stroke(r, 1.0, stroke, egui::StrokeKind::Inside);
-                }
+            for (x, y) in [(3.5, 3.5), (13.5, 3.5), (3.5, 13.5), (13.5, 13.5)] {
+                boxed(x, y, x + 7.0, y + 7.0, 1.0);
             }
         }
         VectorIcon::List => {
-            for dy in [-0.65_f32, 0.0, 0.65] {
-                let y = c.y + dy * s;
-                painter.line_segment([Pos2::new(c.x - s, y), Pos2::new(c.x + s, y)], stroke);
+            for y in [6.0, 12.0, 18.0] {
+                dot(4.0, y, 1.4);
+                path(&[(9.0, y), (21.0, y)]);
             }
         }
-        VectorIcon::Folder => {
-            let r = Rect::from_center_size(Pos2::new(c.x, c.y + s * 0.12), egui::vec2(s * 1.8, s * 1.3));
-            painter.rect_stroke(r, 1.5, stroke, egui::StrokeKind::Inside);
-            painter.line_segment(
-                [Pos2::new(r.left(), r.top()), Pos2::new(r.left() + s * 0.7, r.top() - s * 0.35)],
-                stroke,
-            );
+        VectorIcon::Folder => closed(&[
+            (3.0, 5.0),
+            (9.0, 5.0),
+            (11.5, 8.0),
+            (21.0, 8.0),
+            (21.0, 19.5),
+            (3.0, 19.5),
+        ]),
+        VectorIcon::Filmstrip => {
+            boxed(3.0, 4.0, 21.0, 20.0, 2.0);
+            path(&[(7.5, 4.0), (7.5, 20.0)]);
+            path(&[(16.5, 4.0), (16.5, 20.0)]);
+            for y in [9.3, 14.7] {
+                path(&[(3.0, y), (7.5, y)]);
+                path(&[(16.5, y), (21.0, y)]);
+            }
         }
-        VectorIcon::Filmstrip | VectorIcon::VideoCam => {
-            let r = Rect::from_center_size(c, egui::vec2(s * 1.9, s * 1.4));
-            painter.rect_stroke(r, 2.0, stroke, egui::StrokeKind::Inside);
-            painter.line_segment([Pos2::new(r.left() + 4.0, r.top()), Pos2::new(r.left() + 4.0, r.bottom())], stroke);
-            painter.line_segment([Pos2::new(r.right() - 4.0, r.top()), Pos2::new(r.right() - 4.0, r.bottom())], stroke);
+        VectorIcon::VideoCam => {
+            boxed(2.5, 6.0, 15.5, 18.0, 2.0);
+            closed(&[(15.5, 11.0), (21.5, 7.5), (21.5, 16.5), (15.5, 13.0)]);
         }
-        VectorIcon::Play => {
-            let pts = vec![
-                Pos2::new(c.x - s * 0.6, c.y - s * 0.8),
-                Pos2::new(c.x + s * 0.85, c.y),
-                Pos2::new(c.x - s * 0.6, c.y + s * 0.8),
-            ];
-            painter.add(egui::Shape::convex_polygon(pts, color, Stroke::NONE));
-        }
+        VectorIcon::Play => solid(&[(7.0, 4.0), (20.0, 12.0), (7.0, 20.0)]),
         VectorIcon::Pause => {
-            let bar_w = s * 0.42;
-            let bar_h = s * 1.5;
-            painter.rect_filled(
-                Rect::from_center_size(Pos2::new(c.x - s * 0.42, c.y), egui::vec2(bar_w, bar_h)),
-                1.0,
-                color,
-            );
-            painter.rect_filled(
-                Rect::from_center_size(Pos2::new(c.x + s * 0.42, c.y), egui::vec2(bar_w, bar_h)),
-                1.0,
-                color,
-            );
+            solid(&[(6.0, 4.5), (10.0, 4.5), (10.0, 19.5), (6.0, 19.5)]);
+            solid(&[(14.0, 4.5), (18.0, 4.5), (18.0, 19.5), (14.0, 19.5)]);
         }
         VectorIcon::StepBack => {
-            painter.line_segment(
-                [Pos2::new(c.x - s * 0.75, c.y - s * 0.75), Pos2::new(c.x - s * 0.75, c.y + s * 0.75)],
-                Stroke::new(1.8_f32, color),
-            );
-            let pts = vec![
-                Pos2::new(c.x + s * 0.75, c.y - s * 0.75),
-                Pos2::new(c.x - s * 0.45, c.y),
-                Pos2::new(c.x + s * 0.75, c.y + s * 0.75),
-            ];
-            painter.add(egui::Shape::convex_polygon(pts, color, Stroke::NONE));
+            path(&[(5.5, 5.0), (5.5, 19.0)]);
+            solid(&[(19.0, 5.0), (19.0, 19.0), (8.5, 12.0)]);
         }
         VectorIcon::StepForward => {
-            painter.line_segment(
-                [Pos2::new(c.x + s * 0.75, c.y - s * 0.75), Pos2::new(c.x + s * 0.75, c.y + s * 0.75)],
-                Stroke::new(1.8_f32, color),
-            );
-            let pts = vec![
-                Pos2::new(c.x - s * 0.75, c.y - s * 0.75),
-                Pos2::new(c.x + s * 0.45, c.y),
-                Pos2::new(c.x - s * 0.75, c.y + s * 0.75),
-            ];
-            painter.add(egui::Shape::convex_polygon(pts, color, Stroke::NONE));
+            path(&[(18.5, 5.0), (18.5, 19.0)]);
+            solid(&[(5.0, 5.0), (15.5, 12.0), (5.0, 19.0)]);
         }
-        VectorIcon::Loop | VectorIcon::Refresh => {
-            painter.circle_stroke(c, s * 0.75, stroke);
-            painter.line_segment(
-                [Pos2::new(c.x + s * 0.4, c.y - s * 0.8), Pos2::new(c.x + s * 0.85, c.y - s * 0.4)],
-                stroke,
-            );
+        VectorIcon::Loop => {
+            path(&[(3.5, 11.5), (3.5, 7.0), (20.5, 7.0)]);
+            path(&[(17.0, 3.5), (20.5, 7.0), (17.0, 10.5)]);
+            path(&[(20.5, 12.5), (20.5, 17.0), (3.5, 17.0)]);
+            path(&[(7.0, 13.5), (3.5, 17.0), (7.0, 20.5)]);
+        }
+        VectorIcon::Refresh => {
+            arc(12.0, 12.0, 8.5, 0.0, 1.75 * PI);
+            path(&[(19.5, 2.0), (19.5, 6.8), (14.7, 6.8)]);
         }
         VectorIcon::Speaker | VectorIcon::SpeakerMuted => {
-            let pts = vec![
-                Pos2::new(c.x - s * 0.85, c.y - s * 0.35),
-                Pos2::new(c.x - s * 0.35, c.y - s * 0.35),
-                Pos2::new(c.x + s * 0.2, c.y - s * 0.8),
-                Pos2::new(c.x + s * 0.2, c.y + s * 0.8),
-                Pos2::new(c.x - s * 0.35, c.y + s * 0.35),
-                Pos2::new(c.x - s * 0.85, c.y + s * 0.35),
-            ];
-            painter.add(egui::Shape::convex_polygon(pts, color, Stroke::NONE));
+            closed(&[
+                (3.0, 9.0),
+                (6.5, 9.0),
+                (11.5, 4.5),
+                (11.5, 19.5),
+                (6.5, 15.0),
+                (3.0, 15.0),
+            ]);
             if icon == VectorIcon::SpeakerMuted {
-                painter.line_segment(
-                    [Pos2::new(c.x + s * 0.4, c.y - s * 0.4), Pos2::new(c.x + s * 0.95, c.y + s * 0.4)],
-                    stroke,
-                );
-                painter.line_segment(
-                    [Pos2::new(c.x + s * 0.95, c.y - s * 0.4), Pos2::new(c.x + s * 0.4, c.y + s * 0.4)],
-                    stroke,
-                );
+                path(&[(16.0, 9.0), (22.0, 15.0)]);
+                path(&[(22.0, 9.0), (16.0, 15.0)]);
             } else {
-                painter.line_segment(
-                    [Pos2::new(c.x + s * 0.55, c.y - s * 0.4), Pos2::new(c.x + s * 0.55, c.y + s * 0.4)],
-                    stroke,
-                );
+                arc(11.5, 12.0, 4.6, -0.27 * PI, 0.27 * PI);
+                arc(11.5, 12.0, 9.0, -0.27 * PI, 0.27 * PI);
             }
         }
         VectorIcon::Mic | VectorIcon::MicMuted => {
-            let cap = Rect::from_center_size(Pos2::new(c.x, c.y - s * 0.25), egui::vec2(s * 0.75, s * 1.15));
-            painter.rect_stroke(cap, 3.0, stroke, egui::StrokeKind::Inside);
-            painter.line_segment(
-                [Pos2::new(c.x, c.y + s * 0.35), Pos2::new(c.x, c.y + s * 0.9)],
-                stroke,
-            );
-            painter.line_segment(
-                [Pos2::new(c.x - s * 0.45, c.y + s * 0.9), Pos2::new(c.x + s * 0.45, c.y + s * 0.9)],
-                stroke,
-            );
+            boxed(9.0, 2.5, 15.0, 14.0, 3.0);
+            arc(12.0, 11.0, 7.0, 0.0, PI);
+            path(&[(12.0, 18.0), (12.0, 21.5)]);
             if icon == VectorIcon::MicMuted {
                 painter.line_segment(
-                    [Pos2::new(c.x - s * 0.85, c.y - s * 0.85), Pos2::new(c.x + s * 0.85, c.y + s * 0.85)],
-                    Stroke::new(1.8_f32, Color32::from_rgb(0xEF, 0x44, 0x44)),
+                    [at(3.0, 3.0), at(21.0, 21.0)],
+                    Stroke::new(stroke.width, STATUS_DANGER),
                 );
             }
         }
         VectorIcon::Trash => {
-            let body = Rect::from_center_size(Pos2::new(c.x, c.y + s * 0.2), egui::vec2(s * 1.2, s * 1.35));
-            painter.rect_stroke(body, 1.5, stroke, egui::StrokeKind::Inside);
-            painter.line_segment(
-                [Pos2::new(c.x - s * 0.85, c.y - s * 0.55), Pos2::new(c.x + s * 0.85, c.y - s * 0.55)],
-                stroke,
-            );
+            path(&[(3.5, 6.5), (20.5, 6.5)]);
+            path(&[(8.5, 6.5), (8.5, 3.0), (15.5, 3.0), (15.5, 6.5)]);
+            path(&[(5.5, 6.5), (6.5, 21.0), (17.5, 21.0), (18.5, 6.5)]);
+            path(&[(10.0, 11.0), (10.0, 16.5)]);
+            path(&[(14.0, 11.0), (14.0, 16.5)]);
         }
         VectorIcon::Clipboard => {
-            let body = Rect::from_center_size(Pos2::new(c.x, c.y + s * 0.1), egui::vec2(s * 1.3, s * 1.6));
-            painter.rect_stroke(body, 1.5, stroke, egui::StrokeKind::Inside);
-            let clip = Rect::from_center_size(Pos2::new(c.x, c.y - s * 0.72), egui::vec2(s * 0.7, s * 0.35));
-            painter.rect_filled(clip, 1.0, color);
+            boxed(5.0, 4.5, 19.0, 21.0, 2.0);
+            solid(&[(8.5, 2.5), (15.5, 2.5), (15.5, 7.0), (8.5, 7.0)]);
         }
         VectorIcon::ExternalLink => {
-            let r = Rect::from_center_size(Pos2::new(c.x - s * 0.12, c.y + s * 0.12), egui::vec2(s * 1.3, s * 1.3));
-            painter.rect_stroke(r, 1.5, stroke, egui::StrokeKind::Inside);
-            painter.line_segment([c, Pos2::new(c.x + s * 0.85, c.y - s * 0.85)], stroke);
-            painter.line_segment(
-                [Pos2::new(c.x + s * 0.25, c.y - s * 0.85), Pos2::new(c.x + s * 0.85, c.y - s * 0.85)],
-                stroke,
-            );
-            painter.line_segment(
-                [Pos2::new(c.x + s * 0.85, c.y - s * 0.25), Pos2::new(c.x + s * 0.85, c.y - s * 0.85)],
-                stroke,
-            );
+            path(&[(11.0, 5.0), (4.0, 5.0), (4.0, 20.0), (19.0, 20.0), (19.0, 13.0)]);
+            path(&[(11.0, 13.0), (20.5, 3.5)]);
+            path(&[(14.5, 3.5), (20.5, 3.5), (20.5, 9.5)]);
         }
         VectorIcon::Sliders => {
-            for (dy, knob_x) in [(-0.55_f32, -0.3_f32), (0.0, 0.35), (0.55, -0.15)] {
-                let y = c.y + dy * s;
-                painter.line_segment([Pos2::new(c.x - s, y), Pos2::new(c.x + s, y)], stroke);
-                painter.circle_filled(Pos2::new(c.x + knob_x * s, y), 2.2, color);
+            for (y, knob) in [(6.0, 9.0), (12.0, 16.0), (18.0, 7.0)] {
+                path(&[(3.0, y), (21.0, y)]);
+                dot(knob, y, 2.8);
             }
         }
-        VectorIcon::Keyboard | VectorIcon::HardDrive => {
-            let r = Rect::from_center_size(c, egui::vec2(s * 1.9, s * 1.2));
-            painter.rect_stroke(r, 1.5, stroke, egui::StrokeKind::Inside);
-            painter.line_segment([Pos2::new(c.x - s * 0.5, c.y + s * 0.2), Pos2::new(c.x + s * 0.5, c.y + s * 0.2)], stroke);
+        VectorIcon::Keyboard => {
+            boxed(2.0, 5.5, 22.0, 18.5, 2.0);
+            for x in [6.0, 10.0, 14.0, 18.0] {
+                dot(x, 10.0, 1.2);
+            }
+            path(&[(7.5, 14.5), (16.5, 14.5)]);
         }
+        VectorIcon::HardDrive => {
+            closed(&[
+                (6.0, 5.0),
+                (18.0, 5.0),
+                (22.0, 13.0),
+                (22.0, 19.0),
+                (2.0, 19.0),
+                (2.0, 13.0),
+            ]);
+            path(&[(2.0, 13.0), (22.0, 13.0)]);
+            dot(17.5, 16.0, 1.3);
+        }
+        VectorIcon::Search => {
+            painter.circle_stroke(at(10.5, 10.5), 6.5 * unit, stroke);
+            path(&[(15.5, 15.5), (21.0, 21.0)]);
+        }
+        VectorIcon::ChevronDown => path(&[(6.0, 9.0), (12.0, 15.0), (18.0, 9.0)]),
     }
 }
 
-/// Renders a clean square icon button using vector strokes (zero missing-glyph tofu boxes).
+/// Allocates space for an inline icon and paints it.
+pub fn inline_icon(ui: &mut Ui, icon: VectorIcon, size: f32, color: Color32) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
+    paint_icon(ui.painter(), rect, icon, color);
+}
+
+fn icon_glyph_rect(rect: Rect) -> Rect {
+    let side = (rect.height() * 0.58).round();
+    Rect::from_center_size(rect.center(), egui::vec2(side, side))
+}
+
+/// Square bordered icon button. `active` marks a toggle that is on.
 pub fn icon_button(
     ui: &mut Ui,
     icon: VectorIcon,
@@ -281,32 +284,62 @@ pub fn icon_button(
     tooltip: &str,
 ) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::click());
-    let bg = if active {
-        ACCENT_AMBER
-    } else if resp.hovered() {
-        Color32::from_rgb(0x25, 0x29, 0x32)
+    let lit = resp.hovered() || resp.has_focus();
+    let (fill, border, fg) = if active {
+        (ACCENT_TINT, ACCENT_AMBER, ACCENT_AMBER)
+    } else if lit {
+        (BG_HOVER, BORDER_SUBTLE, TEXT_PRIMARY)
     } else {
-        BG_CONTROL
+        (BG_CONTROL, BORDER_SUBTLE, TEXT_SECONDARY)
     };
-    let fg = if active {
-        Color32::from_rgb(0x0E, 0x0F, 0x12)
-    } else if resp.hovered() {
-        TEXT_PRIMARY
-    } else {
-        TEXT_SECONDARY
-    };
-    ui.painter().rect_filled(rect, 6.0, bg);
-    ui.painter().rect_stroke(
+    let border = if resp.has_focus() { ACCENT_AMBER } else { border };
+    ui.painter().rect(
         rect,
         6.0,
-        Stroke::new(1.0_f32, if active { ACCENT_AMBER } else { BORDER_SUBTLE }),
+        fill,
+        Stroke::new(1.0_f32, border),
         egui::StrokeKind::Inside,
     );
-    paint_icon(ui.painter(), rect, icon, fg);
-    if !tooltip.is_empty() {
-        resp.on_hover_text(tooltip)
-    } else {
+    paint_icon(ui.painter(), icon_glyph_rect(rect), icon, fg);
+    finish_icon_response(resp, tooltip)
+}
+
+/// Borderless icon button for window controls and transport rows.
+pub fn ghost_icon_button(
+    ui: &mut Ui,
+    icon: VectorIcon,
+    size: f32,
+    color: Color32,
+    hover_fill: Color32,
+    tooltip: &str,
+) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::click());
+    let lit = resp.hovered() || resp.has_focus();
+    if lit {
+        ui.painter().rect_filled(rect, 6.0, hover_fill);
+    }
+    if resp.has_focus() {
+        ui.painter().rect_stroke(
+            rect,
+            6.0,
+            Stroke::new(1.0_f32, ACCENT_AMBER),
+            egui::StrokeKind::Inside,
+        );
+    }
+    let fg = if lit && color == TEXT_SECONDARY { TEXT_PRIMARY } else { color };
+    paint_icon(ui.painter(), icon_glyph_rect(rect), icon, fg);
+    finish_icon_response(resp, tooltip)
+}
+
+fn finish_icon_response(resp: egui::Response, tooltip: &str) -> egui::Response {
+    let enabled = resp.enabled();
+    resp.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, tooltip)
+    });
+    if tooltip.is_empty() {
         resp
+    } else {
+        resp.on_hover_text(tooltip)
     }
 }
 
@@ -331,11 +364,11 @@ pub fn paint_level_meter(ui: &mut Ui, level_0_to_1: f32, width: f32, height: f32
         let seg_rect = Rect::from_min_size(Pos2::new(x, rect.top()), egui::vec2(seg_w, height));
         let color = if i < lit {
             if i >= segments - 4 {
-                Color32::from_rgb(0xEF, 0x44, 0x44)
+                STATUS_DANGER
             } else if i >= segments - 9 {
                 ACCENT_AMBER
             } else {
-                Color32::from_rgb(0x22, 0xC5, 0x5E)
+                STATUS_LIVE
             }
         } else {
             Color32::from_rgb(0x22, 0x26, 0x2F)

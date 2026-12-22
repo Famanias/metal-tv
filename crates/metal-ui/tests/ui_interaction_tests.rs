@@ -94,12 +94,12 @@ fn library_clip_card_and_filters_are_clickable() {
     run_frame(&ctx, &mut app, vec![]);
     assert!(!app.clips.is_empty());
 
-    // Click "Sessions" filter button in toolbar (~x=335, y=80)
-    click_at(&ctx, &mut app, Pos2::new(335.0, 80.0));
+    // Click "Sessions" filter button in toolbar (~x=395, y=77)
+    click_at(&ctx, &mut app, Pos2::new(395.0, 77.0));
     assert_eq!(app.filter.clip_type, ClipTypeFilter::Sessions);
 
-    // Click "All" filter button (~x=250, y=80)
-    click_at(&ctx, &mut app, Pos2::new(250.0, 80.0));
+    // Click "All" filter button (~x=287, y=77)
+    click_at(&ctx, &mut app, Pos2::new(287.0, 77.0));
     assert_eq!(app.filter.clip_type, ClipTypeFilter::All);
 
     // Click first clip card thumbnail (~x=200, y=220)
@@ -241,8 +241,8 @@ fn settings_left_rail_tabs_switch_sections_and_browse_triggers_picker_hook() {
     }
     assert_eq!(app.settings_ui.active_section, SettingsSection::Storage);
 
-    // Click Browse button on Storage card (row near y=126, right of 360px text edit)
-    for x in (620..=760).step_by(20) {
+    // Click Browse button on Storage card (right end of the Save Folder row)
+    for x in (940..=1020).step_by(20) {
         if *hook_called.lock().unwrap() {
             break;
         }
@@ -368,4 +368,92 @@ fn viewer_timeline_hover_and_click_to_seek_work() {
         ph > 45.0 && ph < 75.0,
         "Click-to-seek at center of 120s timeline should seek near 60s, got {ph}"
     );
+}
+
+fn drag(ctx: &egui::Context, app: &mut MetalApp, path: &[Pos2]) {
+    let button = |pos, pressed| Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    run_frame(ctx, app, vec![Event::PointerMoved(path[0])]);
+    run_frame(ctx, app, vec![button(path[0], true)]);
+    for pos in &path[1..] {
+        run_frame(ctx, app, vec![Event::PointerMoved(*pos)]);
+    }
+    run_frame(ctx, app, vec![button(path[path.len() - 1], false)]);
+}
+
+fn open_first_clip(dir: &std::path::Path) -> (egui::Context, MetalApp) {
+    seed_qa_clips(dir).unwrap();
+    let mut app = MetalApp::new(Some(dir.to_path_buf()));
+    let first_id = app.clips[0].id.clone();
+    app.open_clip_viewer(&first_id);
+    app.viewer.as_mut().unwrap().playing = false;
+    let ctx = egui::Context::default();
+    apply_theme(&ctx);
+    run_frame(&ctx, &mut app, vec![]);
+    (ctx, app)
+}
+
+#[test]
+fn deleting_a_clip_requires_confirmation() {
+    let dir = tempdir().unwrap();
+    let (ctx, mut app) = open_first_clip(dir.path());
+    let file = app.clips[0].file_path.clone();
+    let count = app.clips.len();
+    let trash = Pos2::new(1108.0, 24.0);
+
+    click_at(&ctx, &mut app, trash);
+    assert!(app.pending_delete.is_some(), "Trash should ask first");
+    assert!(file.exists(), "Nothing may be deleted before confirming");
+
+    // A click outside the dialog cancels it.
+    click_at(&ctx, &mut app, Pos2::new(60.0, 400.0));
+    assert!(app.pending_delete.is_none());
+    assert!(file.exists());
+
+    click_at(&ctx, &mut app, trash);
+    for y in (400..=460).step_by(10) {
+        if app.pending_delete.is_none() {
+            break;
+        }
+        click_at(&ctx, &mut app, Pos2::new(775.0, y as f32));
+    }
+    assert!(!file.exists(), "Confirming should delete the file");
+    assert_eq!(app.clips.len(), count - 1);
+    assert_eq!(app.route, ActiveRoute::Library);
+}
+
+#[test]
+fn trim_handle_stays_grabbed_through_a_fast_drag() {
+    let dir = tempdir().unwrap();
+    let (ctx, mut app) = open_first_clip(dir.path());
+    let y = 588.0;
+
+    // One large jump per frame: the pointer is nowhere near the handle by the second frame.
+    drag(
+        &ctx,
+        &mut app,
+        &[Pos2::new(29.0, y), Pos2::new(300.0, y), Pos2::new(640.0, y)],
+    );
+    let v = app.viewer.as_ref().unwrap();
+    assert!(
+        v.trim_start_secs > 50.0 && v.trim_start_secs < 70.0,
+        "Start handle should follow to the middle, got {}",
+        v.trim_start_secs
+    );
+    assert!(v.drag.is_none());
+
+    // Scrubbing across that handle must move the playhead and leave the trim alone.
+    let start = v.trim_start_secs;
+    drag(
+        &ctx,
+        &mut app,
+        &[Pos2::new(900.0, y), Pos2::new(636.0, y), Pos2::new(800.0, y)],
+    );
+    let v = app.viewer.as_ref().unwrap();
+    assert!((v.trim_start_secs - start).abs() < 1e-6);
+    assert!(v.playhead_secs > 70.0);
 }

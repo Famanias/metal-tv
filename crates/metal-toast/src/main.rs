@@ -29,6 +29,7 @@ fn main() {
                     content.hotkey = v;
                 }
             }
+            "--failed" => content.failed = true,
             "--corner" => {
                 if let Some(v) = args.next() {
                     corner = match v.as_str() {

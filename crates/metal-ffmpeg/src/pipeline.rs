@@ -106,8 +106,9 @@ pub fn build_capture_args(cfg: &CapturePipelineConfig) -> Vec<String> {
         }
     }
 
-    // Video encoder + 2-second GOP for clean fragment boundaries
-    let gop = (cfg.fps * 2).max(30);
+    // Each GOP becomes one fragment. One second keeps the newest, still-open fragment short, so a
+    // replay save doesn't have to wait long for the moment the hotkey was pressed.
+    let gop = cfg.fps.max(15);
     args.extend([
         "-c:v".into(),
         cfg.encoder.ffmpeg_encoder().into(),
@@ -156,12 +157,15 @@ pub fn build_capture_args(cfg: &CapturePipelineConfig) -> Vec<String> {
                 "pipe:1".into(),
             ]);
         }
+        // Fragmented as well: a recording cut short by a crash or power loss stays readable.
         CaptureOutputMode::DirectFile(path) => {
             args.extend([
                 "-f".into(),
                 "mp4".into(),
                 "-movflags".into(),
-                "+faststart".into(),
+                "frag_keyframe+empty_moov+default_base_moof".into(),
+                "-flush_packets".into(),
+                "1".into(),
                 path.to_string_lossy().into_owned(),
             ]);
         }
