@@ -1,4 +1,4 @@
-# Metal TV (v1)
+# Metal TV
 
 Open-source, local-first, pure-Rust Windows desktop game clipping and recording tool.
 

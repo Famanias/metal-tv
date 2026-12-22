@@ -1,6 +1,6 @@
 # Metal TV v2 plan
 
-Status: approved, 2026-12-22, and revised after an audit the same day. Based on `main` at `7765b23`, which already has the v1 fixes the audit asked for: storage limit, audio drift, settings, library freeze, Discord preset, and a testable recorder (`engine.rs`).
+Status: all six phases are built and merged into `v2`. What still has to be checked is in [HANDOFF.md](HANDOFF.md). The plan was approved on 2026-12-22 and revised after an audit the same day. Based on `main` at `7765b23`, which already has the v1 fixes the audit asked for: storage limit, audio drift, settings, library freeze, Discord preset, and a testable recorder (`engine.rs`).
 
 "Tested" below means tried on the owner's PC (Windows 11 build 26300, NVENC, FFmpeg 8.1.2) while writing this plan.
 
