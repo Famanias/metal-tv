@@ -1,3 +1,4 @@
+use crate::voice_clip::VoiceClip;
 use metal_core::config::AppConfig;
 use metal_core::hotkeys::parse_talk_key;
 use metal_core::traits::AudioBackend;
@@ -126,14 +127,17 @@ pub struct GatedMic<B> {
     inner: B,
     gate: MicGate,
     control: Arc<MicControl>,
+    voice: Option<Arc<VoiceClip>>,
 }
 
 impl<B: AudioBackend> GatedMic<B> {
-    pub fn new(inner: B, control: Arc<MicControl>) -> Self {
+    /// `voice` listens for the voice command in what gets through.
+    pub fn new(inner: B, control: Arc<MicControl>, voice: Option<Arc<VoiceClip>>) -> Self {
         Self {
             gate: MicGate::new(inner.sample_rate()),
             inner,
             control,
+            voice,
         }
     }
 }
@@ -164,6 +168,9 @@ impl<B: AudioBackend> AudioBackend for GatedMic<B> {
         let channels = usize::from(self.inner.channels()).max(1);
         let live = self.gate.process(out, channels, threshold, held);
         c.live.store(live, Ordering::Relaxed);
+        if let Some(voice) = &self.voice {
+            voice.hear(out, channels);
+        }
         read
     }
 }

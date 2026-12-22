@@ -305,6 +305,9 @@ pub struct CaptureStatus {
     /// Microphone level before the noise gate, while something is being captured.
     #[serde(default)]
     pub mic_db: Option<i32>,
+    /// Why the voice command can't listen, if it's on and can't.
+    #[serde(default)]
+    pub voice_clip_error: Option<String>,
     #[serde(default)]
     pub voice: VoiceStatus,
 }
@@ -333,6 +336,7 @@ impl Default for CaptureStatus {
             bookmarks: 0,
             mic: MicState::Off,
             mic_db: None,
+            voice_clip_error: None,
             voice: VoiceStatus::default(),
         }
     }

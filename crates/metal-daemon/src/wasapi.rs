@@ -273,10 +273,10 @@ fn open_device(flow: EDataFlow, flags: u32) -> windows::core::Result<(IAudioClie
     }
 }
 
-struct ComGuard(bool);
+pub(crate) struct ComGuard(bool);
 
 impl ComGuard {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self(unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).is_ok() })
     }
 }

@@ -9,6 +9,7 @@ use crate::targets::{
     is_window_minimized, resolve_capture_source, window_process, Resolution, ResolvedSource,
 };
 use crate::voice_app::{find_voice_app, root_process, running_processes};
+use crate::voice_clip::VoiceClip;
 use crate::wasapi::{AudioSource, WasapiAudioCapture};
 use crate::wgc::{CaptureTarget, SourceSize, WgcCapture};
 use chrono::Utc;
@@ -70,6 +71,7 @@ pub struct Engine {
     pub ffmpeg: Option<FfmpegPaths>,
     pub detector: GameDetector,
     pub mic: Arc<MicControl>,
+    pub voice_clip: Arc<VoiceClip>,
     replay: Option<Replay>,
     recording: Option<Recording>,
     retry_at: Option<Instant>,
@@ -267,6 +269,7 @@ impl Engine {
         let mut engine = Self {
             detector: GameDetector::from_embedded(&config.custom_game_exes),
             mic: MicControl::new(&config),
+            voice_clip: Arc::default(),
             config,
             status,
             ffmpeg,
@@ -584,6 +587,7 @@ impl Engine {
             (true, false) => MicState::Muted,
             (true, true) => MicState::Live,
         };
+        self.status.voice_clip_error = self.voice_clip.error();
         if let Some(replay) = &self.replay {
             self.status.buffer_fragments = replay.session.fragment_count();
         }
@@ -654,13 +658,19 @@ fn open_real_session(
     let video = WgcCapture::for_target(source.target, engine.config.fps)
         .map_err(|e| format!("Couldn't capture {}: {}", source.label, e.message()))?;
     let size = video.source_size();
+    // Only the replay listens. The command saves from it, and a recording may run beside it.
+    let voice_clip = matches!(mode, CaptureOutputMode::FragmentedStdout)
+        .then(|| Arc::clone(&engine.voice_clip));
     let audio = engine
         .audio_sources(source.target)
         .into_iter()
         .map(|(kind, source)| {
             let capture = WasapiAudioCapture::new(source, 48_000);
             let capture: Box<dyn AudioBackend> = match kind {
-                TrackKind::Mic => Box::new(GatedMic::new(capture, Arc::clone(&engine.mic))),
+                TrackKind::Mic => {
+                    let mic = Arc::clone(&engine.mic);
+                    Box::new(GatedMic::new(capture, mic, voice_clip.clone()))
+                }
                 _ => Box::new(capture),
             };
             (kind, capture)

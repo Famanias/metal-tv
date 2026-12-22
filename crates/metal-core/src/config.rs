@@ -82,6 +82,8 @@ pub struct AppConfig {
     pub noise_gate_db: i32,
     pub push_to_talk: bool,
     pub push_to_talk_key: String,
+    /// Save a clip when the player says "Metal, clip that".
+    pub voice_clip: bool,
     pub hud_enabled: bool,
     pub hud_corner: ToastCorner,
     pub share: ShareConfig,
@@ -119,6 +121,7 @@ impl Default for AppConfig {
             noise_gate_db: -50,
             push_to_talk: false,
             push_to_talk_key: String::new(),
+            voice_clip: false,
             hud_enabled: false,
             hud_corner: ToastCorner::TopLeft,
             share: ShareConfig::default(),

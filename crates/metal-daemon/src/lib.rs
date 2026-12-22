@@ -11,6 +11,7 @@ pub mod ring_buffer;
 pub mod screenshot;
 pub mod targets;
 pub mod voice_app;
+pub mod voice_clip;
 pub mod wasapi;
 pub mod wgc;
 pub mod win_events;

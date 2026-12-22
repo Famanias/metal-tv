@@ -22,6 +22,8 @@ const TIMER_ID_POLL: usize = 100;
 pub enum DaemonEvent {
     ForegroundChanged { exe: String },
     Hotkey(HotkeyAction),
+    /// The player said the voice command.
+    VoiceClip,
     /// Hotkeys have been set up; lists the ones that failed and why.
     HotkeyRegistration(Vec<(HotkeyAction, String)>),
     /// A replay save or recording started from a hotkey has finished in the background.

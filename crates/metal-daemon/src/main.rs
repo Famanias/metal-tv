@@ -86,6 +86,13 @@ fn in_background(
     saves.push(save);
 }
 
+fn listen_for_command(engine: &Engine, tx: &std::sync::mpsc::Sender<DaemonEvent>) {
+    let tx = tx.clone();
+    engine.voice_clip.configure(&engine.config, move || {
+        let _ = tx.send(DaemonEvent::VoiceClip);
+    });
+}
+
 fn hotkeys(config: &AppConfig) -> [String; HotkeyAction::ALL.len()] {
     HotkeyAction::ALL.map(|a| a.key(config).to_string())
 }
@@ -190,6 +197,7 @@ fn main() {
     }
 
     let (ev_tx, ev_rx) = std::sync::mpsc::channel();
+    listen_for_command(&state.lock().unwrap(), &ev_tx);
     let event_loop = Arc::new(Mutex::new(WinEventLoopHandle::spawn(
         ev_tx.clone(),
         hotkeys(&config),
@@ -271,8 +279,10 @@ fn main() {
                         }
                     }
                 }
-                DaemonEvent::Hotkey(HotkeyAction::SaveClip) => {
-                    tracing::info!("Clip hotkey pressed ({})", st.config.clip_hotkey);
+                DaemonEvent::Hotkey(HotkeyAction::SaveClip) | DaemonEvent::VoiceClip => {
+                    if let DaemonEvent::Hotkey(_) = ev {
+                        tracing::info!("Clip hotkey pressed ({})", st.config.clip_hotkey);
+                    }
                     if st.is_saving() {
                         continue;
                     }
@@ -382,6 +392,7 @@ fn main() {
                 st.status.resolution = config.resolution;
                 st.config = *config;
                 st.mic.configure(&st.config);
+                listen_for_command(&st, &ev_tx_ipc);
                 hud.sync(&st.config);
 
                 if encoder_changed {

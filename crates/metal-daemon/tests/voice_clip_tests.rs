@@ -1,0 +1,450 @@
+//! Speaks to the voice command with Windows' own computer voices. Everything is in memory: no
+//! microphone and no speakers.
+
+use metal_core::config::AppConfig;
+use metal_core::models::{CaptureStatus, EncoderKind, ResolutionPreset, TrackKind};
+use metal_core::traits::{AudioBackend, CaptureBackend};
+use metal_daemon::engine::Engine;
+use metal_daemon::mic::{GatedMic, MicControl};
+use metal_daemon::recorder::CaptureSession;
+use metal_daemon::targets::{Resolution, ResolvedSource};
+use metal_daemon::voice_clip::VoiceClip;
+use metal_daemon::wgc::{CaptureTarget, SourceSize};
+use metal_ffmpeg::discovery::discover_ffmpeg;
+use metal_ffmpeg::probe::probe_media;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{channel, Receiver};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use windows::core::{w, GUID, HSTRING, PCWSTR};
+use windows::Win32::Media::Audio::{WAVEFORMATEX, WAVE_FORMAT_PCM};
+use windows::Win32::Media::Speech::{
+    ISpObjectTokenCategory, ISpStream, ISpVoice, SpObjectTokenCategory, SpStream, SpVoice,
+    SPCAT_VOICES,
+};
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED, STREAM_SEEK_CUR,
+    STREAM_SEEK_SET,
+};
+use windows::Win32::UI::Shell::SHCreateMemStream;
+
+const RATE: usize = 48_000;
+/// 20 ms in stereo, as the recorder reads it.
+const BLOCK: usize = RATE / 50 * 2;
+const COMMAND: &str = "Metal, clip that";
+
+/// Says something as 48 kHz stereo, with a second of silence after it. `voice` counts from 0.
+fn say(voice: u32, speed: i32, text: &str) -> windows::core::Result<Vec<f32>> {
+    const WAVE_FORMAT: GUID = GUID::from_u128(0xc31adbae_527f_4ff5_a230_f62bb61ff70c);
+    let format = WAVEFORMATEX {
+        wFormatTag: WAVE_FORMAT_PCM as u16,
+        nChannels: 1,
+        nSamplesPerSec: RATE as u32,
+        nAvgBytesPerSec: RATE as u32 * 2,
+        nBlockAlign: 2,
+        wBitsPerSample: 16,
+        cbSize: 0,
+    };
+    // Windows' voices crash when several speak at once.
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    let _speaking = ONE_AT_A_TIME.lock();
+    let mut spoken = Vec::new();
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let voices: ISpObjectTokenCategory =
+            CoCreateInstance(&SpObjectTokenCategory, None, CLSCTX_ALL)?;
+        voices.SetId(SPCAT_VOICES, false)?;
+        let voice = voices.EnumTokens(w!("Language=409"), PCWSTR::null())?.Item(voice)?;
+        let memory = SHCreateMemStream(None).unwrap();
+        let output: ISpStream = CoCreateInstance(&SpStream, None, CLSCTX_ALL)?;
+        output.SetBaseStream(&memory, &WAVE_FORMAT, &format)?;
+        let speaker: ISpVoice = CoCreateInstance(&SpVoice, None, CLSCTX_ALL)?;
+        speaker.SetVoice(&voice)?;
+        speaker.SetOutput(&output, false)?;
+        speaker.SetRate(speed)?;
+        speaker.Speak(&HSTRING::from(text), 0, None)?;
+
+        let mut bytes = 0;
+        memory.Seek(0, STREAM_SEEK_CUR, Some(&mut bytes))?;
+        memory.Seek(0, STREAM_SEEK_SET, None)?;
+        spoken.resize(bytes as usize / 2, 0i16);
+        memory.Read(spoken.as_mut_ptr().cast(), bytes as u32, None).ok()?;
+    }
+    let mut sound: Vec<f32> =
+        spoken.iter().flat_map(|s| [f32::from(*s) / 32768.0; 2]).collect();
+    sound.resize(sound.len().next_multiple_of(BLOCK) + RATE * 2, 0.0);
+    Ok(sound)
+}
+
+fn config(change: impl FnOnce(&mut AppConfig)) -> AppConfig {
+    let mut config = AppConfig {
+        voice_clip: true,
+        toast_enabled: false,
+        ..AppConfig::default()
+    };
+    change(&mut config);
+    config
+}
+
+/// A running voice command that reports when it heard something, or `None` if this PC can't.
+fn listening() -> Option<(Arc<VoiceClip>, Receiver<Instant>)> {
+    if let Err(e) = say(0, 0, COMMAND) {
+        println!("SKIPPED: no English computer voice to test the voice command with ({e})");
+        return None;
+    }
+    let voice = Arc::new(VoiceClip::default());
+    let (tx, heard) = channel();
+    voice.configure(&config(|_| {}), move || {
+        let _ = tx.send(Instant::now());
+    });
+    std::thread::sleep(Duration::from_secs(1));
+    if let Some(error) = voice.error() {
+        println!("SKIPPED: {error}");
+        return None;
+    }
+    Some((voice, heard))
+}
+
+/// Passes sound on faster than it was spoken, but slowly enough that none is dropped.
+fn feed(sound: &[f32], mut hear: impl FnMut(&[f32])) {
+    for (i, block) in sound.chunks(BLOCK).enumerate() {
+        hear(block);
+        if i % 20 == 19 {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+fn count(heard: &Receiver<Instant>) -> usize {
+    std::thread::sleep(Duration::from_millis(500));
+    heard.try_iter().count()
+}
+
+#[test]
+fn hears_the_command_once_and_ignores_other_talk() {
+    let Some((voice, heard)) = listening() else {
+        return;
+    };
+    let talk = "get back to the site and plant it. little clip hat. clip that. the metal door. \
+                he is behind that wall, push now.";
+    for speaker in 0..2 {
+        let (Ok(talk), Ok(command)) = (say(speaker, 0, talk), say(speaker, 0, COMMAND)) else {
+            continue;
+        };
+        feed(&talk, |s| voice.hear(s, 2));
+        assert_eq!(count(&heard), 0, "voice {speaker}, ordinary talk");
+        feed(&command, |s| voice.hear(s, 2));
+        assert_eq!(count(&heard), 1, "voice {speaker}, the command");
+        feed(&say(speaker, 0, "Nice shot! Metal, clip that").unwrap(), |s| voice.hear(s, 2));
+        assert_eq!(count(&heard), 1, "voice {speaker}, straight after other words");
+    }
+
+    voice.configure(&config(|c| c.voice_clip = false), || {});
+    feed(&say(0, 0, COMMAND).unwrap(), |s| voice.hear(s, 2));
+    assert_eq!(count(&heard), 0, "turned off");
+}
+
+/// Plays a recording back at the speed a microphone would deliver it, then silence.
+struct Spoken(std::vec::IntoIter<f32>);
+
+impl AudioBackend for Spoken {
+    fn sample_rate(&self) -> u32 {
+        RATE as u32
+    }
+    fn channels(&self) -> u16 {
+        2
+    }
+    fn read_samples_f32(&mut self, out: &mut Vec<f32>) -> usize {
+        std::thread::sleep(Duration::from_millis(20));
+        out.clear();
+        out.extend(self.0.by_ref().take(BLOCK));
+        out.resize(BLOCK, 0.0);
+        out.len()
+    }
+}
+
+#[test]
+fn hears_nothing_while_the_push_to_talk_key_is_up() {
+    let Some((voice, heard)) = listening() else {
+        return;
+    };
+    // A key no keyboard here has, so nobody can be holding it.
+    let talk = config(|c| {
+        c.push_to_talk = true;
+        c.push_to_talk_key = "F24".into();
+    });
+    let control = MicControl::new(&talk);
+    let command = say(0, 0, COMMAND).unwrap();
+    let blocks = command.len() / BLOCK;
+    let sound = [command.clone(), command].concat().into_iter();
+    let mut mic = GatedMic::new(Spoken(sound), Arc::clone(&control), Some(voice));
+    let mut out = Vec::new();
+    (0..blocks).for_each(|_| assert!(mic.read_samples_f32(&mut out) > 0));
+    assert_eq!(count(&heard), 0);
+
+    control.configure(&config(|_| {}));
+    (0..blocks).for_each(|_| assert!(mic.read_samples_f32(&mut out) > 0));
+    assert_eq!(count(&heard), 1);
+}
+
+#[test]
+fn never_holds_up_the_thread_recording_the_microphone() {
+    let voice = VoiceClip::default();
+    voice.configure(&config(|_| {}), || {});
+    // An hour, far more than the engine keeps up with. The rest has to be dropped.
+    let started = Instant::now();
+    let block = vec![0.1; BLOCK];
+    (0..3600 * 50).for_each(|_| voice.hear(&block, 2));
+    let each = started.elapsed() / (3600 * 50);
+    assert!(each < Duration::from_millis(1), "took {each:?} per 20 ms of sound");
+}
+
+struct Video;
+
+impl CaptureBackend for Video {
+    fn width(&self) -> u32 {
+        160
+    }
+    fn height(&self) -> u32 {
+        90
+    }
+    fn fps(&self) -> u32 {
+        30
+    }
+    fn next_bgra_frame(&mut self, out: &mut Vec<u8>) -> bool {
+        std::thread::sleep(Duration::from_millis(30));
+        out.resize(160 * 90 * 4, 90);
+        true
+    }
+}
+
+/// From speech to a clip on disk, through a replay that was already running when the command was
+/// turned on. Only the recorder's `main` is missing.
+#[test]
+fn saying_it_saves_one_clip_without_restarting_the_replay() {
+    let Ok(command) = say(0, 0, COMMAND) else {
+        println!("SKIPPED: no English computer voice to test the voice command with");
+        return;
+    };
+    // Silence while the replay fills up and the engine loads.
+    let sound = [vec![0.0; RATE * 2 * 4], command].concat();
+    let dir = tempfile::tempdir().unwrap();
+    let started = Arc::new(AtomicUsize::new(0));
+    let captures = Arc::clone(&started);
+    let mut engine = Engine::with_capture(
+        config(|c| c.clips_dir = dir.path().to_path_buf()),
+        CaptureStatus::default(),
+        Some(discover_ffmpeg().expect("ffmpeg.exe required")),
+        Box::new(|_, _| {
+            Resolution::Ready(ResolvedSource {
+                target: CaptureTarget::Window(1),
+                label: "Game window".into(),
+                game: Some("Game".into()),
+            })
+        }),
+        Box::new(move |engine, _, mode| {
+            captures.fetch_add(1, Ordering::SeqCst);
+            let mic = Spoken(sound.clone().into_iter());
+            let voice = Some(Arc::clone(&engine.voice_clip));
+            let mic = GatedMic::new(mic, Arc::clone(&engine.mic), voice);
+            let session = CaptureSession::start(
+                engine.ffmpeg.as_ref().unwrap(),
+                Box::new(Video),
+                vec![(TrackKind::Mic, Box::new(mic))],
+                EncoderKind::CpuX264,
+                ResolutionPreset::Native,
+                800,
+                engine.config.buffer_seconds,
+                mode,
+            )
+            .map_err(|e| e.to_string())?;
+            Ok((session, SourceSize::default()))
+        }),
+    );
+    engine.start_replay();
+    let (tx, heard) = channel();
+    engine.voice_clip.configure(&engine.config, move || {
+        let _ = tx.send(());
+    });
+
+    let result = heard.recv_timeout(Duration::from_secs(20));
+    if let Some(error) = engine.current_status().voice_clip_error {
+        println!("SKIPPED: {error}");
+        return;
+    }
+    result.expect("the command wasn't heard");
+    let clip = engine.begin_save(None).unwrap().run().unwrap();
+    let probe = probe_media(&discover_ffmpeg().unwrap(), &clip.file_path).unwrap();
+    assert!(probe.duration_secs > 3.0, "holds what came before it: {probe:?}");
+    assert!(heard.recv_timeout(Duration::from_secs(2)).is_err(), "heard twice");
+    assert_eq!(started.load(Ordering::SeqCst), 1, "the replay was restarted");
+    engine.stop_replay();
+}
+
+const ORDINARY: [&str; 50] = [
+    "clip that",
+    "the metal door",
+    "get back to the site and plant it",
+    "little clip hat",
+    "there are three of them in the lobby",
+    "I'm low, can you heal me",
+    "reload before you go in",
+    "that was a lucky shot",
+    "he's camping behind the crates",
+    "let's meet at the big tree",
+    "my game froze again",
+    "are you coming or not",
+    "I found a secret room",
+    "swap to the pistol, it's faster",
+    "she got him in the head",
+    "wait until the timer runs out",
+    "we should talk about that later",
+    "the enemy team is really good",
+    "put it back where you found it",
+    "I almost had it",
+    "come back, you forgot the key",
+    "somebody left a rocket launcher here",
+    "watch your step on the ice",
+    "is the server down",
+    "I'll be there in five minutes",
+    "we need metal for the wall",
+    "don't sell that yet",
+    "they broke the window upstairs",
+    "nobody expected that ending",
+    "can you repeat that please",
+    "it's on the other side of the river",
+    "my battery is about to die",
+    "take that off, it looks silly",
+    "he deserves a prize for that",
+    "close the hatch behind you",
+    "one more hit and he's done",
+    "I'm going to get some food",
+    "the final circle is tiny",
+    "that car is about to explode",
+    "you can skip that bit",
+    "he slipped off the edge",
+    "I don't have enough gold",
+    "hold the button to pick it up",
+    "send the healer in first",
+    "they changed the whole map",
+    "turn around, turn around",
+    "that's not how it works",
+    "just one kill left to win",
+    "let me finish this quest",
+    "good game, see you tomorrow",
+];
+
+/// Speech over something like a game: a low rumble, hiss, and three shots a second. The speech is
+/// `ratio` times as strong.
+fn add_noise(sound: &mut [f32], ratio: f32) {
+    let rms = |x: &[f32]| (x.iter().map(|s| s * s).sum::<f32>() / x.len() as f32).sqrt();
+    let (mut seed, mut rumble, mut shot) = (7u64, 0.0f32, 0.0f32);
+    let noise: Vec<f32> = (0..sound.len() / 2)
+        .map(|i| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            let hiss = (seed >> 33) as f32 / (1u64 << 30) as f32 - 1.0;
+            rumble += 0.05 * (hiss - rumble);
+            shot = if i % (RATE / 3) == 0 { 1.0 } else { shot * 0.9997 };
+            rumble * 1.5 + hiss * shot * 0.6 + hiss * 0.1
+        })
+        .collect();
+    // Without the silence that `say` adds.
+    let level = rms(&sound[..sound.len() - RATE * 2]) / rms(&noise) / ratio;
+    for (frame, n) in sound.chunks_exact_mut(2).zip(noise) {
+        frame.iter_mut().for_each(|s| *s = (*s + n * level).clamp(-1.0, 1.0));
+    }
+}
+
+/// For choosing `DECOYS` and `MIN_AFTER_TALK`:
+/// `cargo test -p metal-daemon --test voice_clip_tests -- --ignored --nocapture`
+#[test]
+#[ignore = "a measurement, takes two minutes"]
+fn measure() {
+    let alone = ["Metal, clip that", "Metal clip that", "Metal... clip that", "Metal, clip that!"];
+    let after_talk = [
+        "Oh my god, metal, clip that",
+        "Nice shot! Metal, clip that",
+        "wow metal clip that",
+        "did you see that? Metal, clip that",
+    ];
+    let levels =
+        [("quiet", None), ("noise 10 dB below", Some(3.16)), ("noise 5 dB below", Some(1.78))];
+    for (name, ratio) in levels {
+        let runs: Vec<_> = (0..2)
+            .flat_map(|voice| [-2, 0, 3].map(|speed| (voice, speed)))
+            .map(|(speaker, speed)| {
+                std::thread::spawn(move || {
+                    let (voice, heard) = listening().expect("speech recognition and voices");
+                    let hits = |text: &str| {
+                        let mut sound = say(speaker, speed, text).unwrap();
+                        if let Some(ratio) = ratio {
+                            add_noise(&mut sound, ratio);
+                        }
+                        feed(&sound, |s| voice.hear(s, 2));
+                        std::thread::sleep(Duration::from_millis(100));
+                        heard.try_iter().count()
+                    };
+                    // Before and after the talk: the engine hears better once it knows a voice.
+                    let caught = || {
+                        [alone, after_talk].map(|c| c.iter().filter(|c| hits(c) == 1).count())
+                    };
+                    let before = caught();
+                    let wrong: Vec<_> = ORDINARY.into_iter().filter(|o| hits(o) > 0).collect();
+                    let after = caught();
+                    // Without pauses there's more to mistake for the command.
+                    let nonstop: usize =
+                        ORDINARY.chunks(5).map(|five| hits(&five.join(". "))).sum();
+                    (speaker, speed, [before[0] + after[0], before[1] + after[1]], wrong, nonstop)
+                })
+            })
+            .collect();
+        for run in runs {
+            let (speaker, speed, caught, wrong, nonstop) = run.join().unwrap();
+            println!(
+                "{name}, voice {speaker}, speed {speed}: heard {} of 8 alone, {} of 8 after talk, \
+                 false alarms {} of {} {wrong:?}, and {nonstop} when spoken in groups of five",
+                caught[0],
+                caught[1],
+                wrong.len(),
+                ORDINARY.len(),
+            );
+        }
+    }
+
+    let (voice, heard) = listening().unwrap();
+    let mic = |seconds: f32, text: Option<&str>| {
+        let mut sound = text.map_or(Vec::new(), |t| say(0, 0, t).unwrap());
+        let end = sound.iter().rposition(|s| s.abs() > 0.01).unwrap_or(0);
+        sound.resize((seconds * RATE as f32) as usize * 2, 0.0);
+        let before = cpu_time();
+        let started = Instant::now();
+        for (i, block) in sound.chunks(BLOCK).enumerate() {
+            let due = Duration::from_millis(20) * (i as u32 + 1);
+            std::thread::sleep(due.saturating_sub(started.elapsed()));
+            voice.hear(block, 2);
+        }
+        let spent = (cpu_time() - before).as_secs_f64() / started.elapsed().as_secs_f64();
+        let said = started + Duration::from_secs_f64(end as f64 / 2.0 / RATE as f64);
+        (spent * 100.0, heard.try_iter().map(|at| at - said).collect::<Vec<_>>())
+    };
+    let talk = ORDINARY[4..12].join(". ");
+    println!("CPU in silence: {:.2}% of one core", mic(10.0, None).0);
+    println!("CPU during speech: {:.2}% of one core", mic(15.0, Some(&talk)).0);
+    for _ in 0..4 {
+        mic(1.0, None);
+        println!("From the end of the command to hearing it: {:?}", mic(3.0, Some(COMMAND)).1);
+    }
+}
+
+/// Processor time used by this whole process so far.
+fn cpu_time() -> Duration {
+    use windows::Win32::Foundation::FILETIME;
+    use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+    let [mut created, mut exited, mut kernel, mut user] = [FILETIME::default(); 4];
+    unsafe {
+        GetProcessTimes(GetCurrentProcess(), &mut created, &mut exited, &mut kernel, &mut user)
+            .unwrap();
+    }
+    let ticks = |t: FILETIME| (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime);
+    Duration::from_nanos((ticks(kernel) + ticks(user)) * 100)
+}
