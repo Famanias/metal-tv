@@ -336,22 +336,28 @@ fn connection_problems_are_explained_and_nothing_goes_out_unencrypted() {
     let error = send(&http_config("http://127.0.0.1:9".into()), &secret, &file).unwrap_err();
     assert!(error.contains("Couldn't connect"), "{error}");
 
-    // `https` to a server that doesn't speak it.
+    // `https` to a server that doesn't speak it. It keeps answering, because some versions of
+    // Windows try again, and a closed door would be a different error.
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
-    let seen = std::thread::spawn(move || {
-        let (mut stream, _) = listener.accept().unwrap();
-        let mut first = [0; 512];
-        let n = stream.read(&mut first).unwrap();
-        stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n").unwrap();
-        first[..n].to_vec()
+    let (tx, seen) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut first = [0; 512];
+            let n = stream.read(&mut first).unwrap_or(0);
+            let _ = tx.send(first[..n].to_vec());
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+        }
     });
-    // Not "localhost", which can also mean ::1: Windows may try that next and report its refusal.
     let error = send(&http_config(format!("https://127.0.0.1:{port}")), &secret, &file).unwrap_err();
-    assert!(error.contains("secure connection"), "{error}");
-    let sent = seen.join().unwrap();
-    assert_eq!(sent[0], 0x16, "a TLS hello, not a request");
-    assert!(!String::from_utf8_lossy(&sent).contains(SECRET));
+    let tries: Vec<Vec<u8>> = seen.try_iter().collect();
+    println!("{} tries: {error}", tries.len());
+    assert!(error.contains("secure connection"), "{error} after {} tries", tries.len());
+    assert!(tries.iter().any(|sent| !sent.is_empty()));
+    for sent in tries.iter().filter(|sent| !sent.is_empty()) {
+        assert_eq!(sent.first(), Some(&0x16), "a TLS hello, not a request");
+        assert!(!String::from_utf8_lossy(sent).contains(SECRET));
+    }
 
     let error = send(&http_config("http://127.0.0.1:9".into()), &Secret(format!("{SECRET}\r\nX: 1")), &file);
     assert!(error.unwrap_err().contains("character"));
