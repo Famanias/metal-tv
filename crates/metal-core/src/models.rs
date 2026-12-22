@@ -170,6 +170,9 @@ pub struct ClipMetadata {
     pub tracks: Vec<AudioTrack>,
     #[serde(default)]
     pub tags: Vec<String>,
+    /// The user's own words. Never written into a video.
+    #[serde(default)]
+    pub note: String,
     /// Never deleted by the storage limit.
     #[serde(default)]
     pub favorite: bool,

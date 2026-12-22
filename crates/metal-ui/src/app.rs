@@ -11,8 +11,9 @@ use crate::theme::{
 };
 use crate::tray::{TrayCommand, TrayHandle};
 use crate::views::add_clip_modal::{show_add_clip_modal, AddClipAction};
+use crate::views::collection_modal::{show_collection_modal, AddingToCollection, CollectionAction};
 use crate::views::delete_modal::{show_delete_modal, DeleteModalAction};
-use crate::views::details::{add_tag, show_details, ClipEdit};
+use crate::views::details::{add_tag, known_spelling, note_id, show_details, ClipEdit};
 use crate::views::empty_state::{show_empty_state, EmptyStateAction};
 use crate::views::jobs::{show_jobs_strip, show_quit_modal, JobAction, QuitModalAction};
 use crate::views::library::{
@@ -100,6 +101,7 @@ pub struct MetalApp {
     pub show_add_clip: bool,
     pub blur_presets: Vec<BlurPreset>,
     pub renaming: Option<Renaming>,
+    pub adding_to_collection: Option<AddingToCollection>,
     /// Clip waiting on the delete confirmation.
     pub pending_delete: Option<String>,
     /// The daemon's `library_version` this list of clips reflects.
@@ -176,6 +178,7 @@ impl MetalApp {
             show_add_clip: false,
             blur_presets: Vec::new(),
             renaming: None,
+            adding_to_collection: None,
             pending_delete: None,
             library_version: 0,
             thumbs: HashMap::new(),
@@ -326,25 +329,46 @@ impl MetalApp {
         self.protected_bytes = protected_bytes(&self.clips);
     }
 
-    /// Makes a change the user asked for, on disk first and then in the list.
-    pub fn edit_clip(&mut self, clip_id: &str, edit: ClipEdit) {
-        let Some(idx) = self.clips.iter().position(|c| c.id == clip_id) else {
+    /// Saves what was typed in the notes box, if it isn't saved yet.
+    fn keep_note(&mut self) {
+        let Some(vs) = self.viewer.as_ref().filter(|vs| vs.note_draft != vs.note_saved) else {
             return;
+        };
+        let (id, note) = (vs.clip_id.clone(), vs.note_draft.clone());
+        let saved = self.edit_clip(&id, ClipEdit::Note(note.clone()));
+        if let Some(vs) = self.viewer.as_mut() {
+            vs.note_failed = !saved;
+            if saved {
+                vs.note_saved = note;
+            }
+        }
+    }
+
+    /// Makes a change the user asked for, on disk first and then in the list. Returns whether it
+    /// was saved.
+    pub fn edit_clip(&mut self, clip_id: &str, edit: ClipEdit) -> bool {
+        let Some(idx) = self.clips.iter().position(|c| c.id == clip_id) else {
+            return false;
         };
         let path = self.clips[idx].file_path.clone();
         if matches!(edit, ClipEdit::Title(_)) && self.jobs.needs(&path) {
             self.notice = Some("Rename this clip once its export has finished.".into());
-            return;
+            return false;
         }
         let result = if let ClipEdit::Title(title) = &edit {
             // Release the file before renaming it. The viewer opens it again on the next frame.
             self.player = None;
             self.store.rename_clip(&self.clips[idx], title)
         } else {
+            let edit = match edit {
+                ClipEdit::AddTag(tag) => ClipEdit::AddTag(known_spelling(&self.clips, &tag)),
+                edit => edit,
+            };
             self.store.update_clip(&path, |c| {
                 c.id = clip_id.to_owned();
                 match edit {
                     ClipEdit::Favorite(on) => c.favorite = on,
+                    ClipEdit::Note(note) => c.note = note,
                     ClipEdit::AddTag(tag) => add_tag(&mut c.tags, &tag),
                     ClipEdit::RemoveTag(tag) => c.tags.retain(|t| *t != tag),
                     ClipEdit::Title(_) => {}
@@ -371,9 +395,11 @@ impl MetalApp {
         if failed || self.reload_rx.is_some() {
             self.reload_library();
         }
+        !failed
     }
 
     pub fn open_clip_viewer(&mut self, clip_id: &str) {
+        self.keep_note();
         if let Some(idx) = self.clips.iter().position(|c| c.id == clip_id) {
             // If duration hasn't been probed yet, probe immediately so Viewer never loops at 0.2s/0.5s
             if self.clips[idx].duration_secs <= 0.0 {
@@ -457,6 +483,9 @@ impl MetalApp {
             LibraryAction::Rename(id) => {
                 let title = self.clips.iter().find(|c| c.id == id).map(|c| c.title.clone());
                 self.renaming = title.map(|title| Renaming::new(id, title));
+            }
+            LibraryAction::AddToCollection(id) => {
+                self.adding_to_collection = Some(AddingToCollection::new(id));
             }
             LibraryAction::Delete(id) => self.pending_delete = Some(id),
             LibraryAction::OpenStorageModal => self.show_storage_modal = true,
@@ -1155,6 +1184,29 @@ impl MetalApp {
             }
         }
 
+        if let Some(adding) = self.adding_to_collection.as_mut() {
+            let action = match self.clips.iter().find(|c| c.id == adding.clip_id) {
+                Some(clip) => show_collection_modal(ctx, clip, &self.clips, adding),
+                None => CollectionAction::Cancel,
+            };
+            if action != CollectionAction::None {
+                let done = self.adding_to_collection.take();
+                if let (CollectionAction::Add(name), Some(done)) = (action, done) {
+                    self.edit_clip(&done.clip_id, ClipEdit::AddTag(name));
+                }
+            }
+        }
+
+        // Whatever took the user out of the notes box, or away from the clip, keeps the note.
+        if let Some(vs) = self.viewer.as_mut() {
+            let open = matches!(self.route, ActiveRoute::Viewer(_));
+            if open && ctx.memory(|m| m.has_focus(note_id(&vs.clip_id))) {
+                vs.note_failed = false;
+            } else if !vs.note_failed {
+                self.keep_note();
+            }
+        }
+
         if let Some(id) = self.pending_delete.clone() {
             match self.clips.iter().find(|c| c.id == id).cloned() {
                 Some(clip) => match show_delete_modal(ctx, &clip) {
@@ -1234,6 +1286,7 @@ impl eframe::App for MetalApp {
 
     /// Closing the window, in any way, closes the recorder too.
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.keep_note();
         if self.ipc.is_enabled() && recorder_running() {
             shut_down_recorder(DaemonIpcClient::default(), Duration::from_secs(2));
         }

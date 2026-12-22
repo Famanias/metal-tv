@@ -61,6 +61,11 @@ pub struct ViewerState {
     pub drag: Option<TimelineDrag>,
     pub title_draft: String,
     pub tag_draft: String,
+    pub note_draft: String,
+    /// The note as it was last read or saved. If the draft differs, it still has to be saved.
+    pub note_saved: String,
+    /// Saving the draft went wrong, so it isn't tried again on every frame.
+    pub note_failed: bool,
 }
 
 impl ViewerState {
@@ -87,6 +92,9 @@ impl ViewerState {
             drag: None,
             title_draft: clip.title.clone(),
             tag_draft: String::new(),
+            note_draft: clip.note.clone(),
+            note_saved: clip.note.clone(),
+            note_failed: false,
         }
     }
 
@@ -146,6 +154,22 @@ fn child(ui: &mut Ui, rect: Rect, layout: Layout) -> Ui {
     ui.new_child(UiBuilder::new().max_rect(rect).layout(layout))
 }
 
+/// Heights of the cards at the bottom and of the timeline above them.
+fn panel_heights(state: &ViewerState) -> (f32, f32) {
+    let extra_rows = state.tracks.len().saturating_sub(2) as f32;
+    let timeline = match state.is_editing() {
+        true => editor_height(state.tracks.len()),
+        false => TIMELINE_H,
+    };
+    (CARDS_H + extra_rows * TRACK_ROW_H, timeline)
+}
+
+/// What the panels under the video leave for it.
+pub fn video_room(state: &ViewerState, height: f32) -> f32 {
+    let (cards, timeline) = panel_heights(state);
+    height - cards - timeline - 2.0 * GAP - TRANSPORT_H
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn show_viewer(
     ui: &mut Ui,
@@ -164,20 +188,17 @@ pub fn show_viewer(
     // The panels under the video have fixed heights; the video takes everything that's left.
     let area = ui.available_rect_before_wrap();
     ui.allocate_rect(area, Sense::hover());
-    let extra_rows = state.tracks.len().saturating_sub(2) as f32;
-    let cards_h = CARDS_H + extra_rows * TRACK_ROW_H;
+    let (cards_h, timeline_h) = panel_heights(state);
     let cards = Rect::from_min_max(Pos2::new(area.left(), area.bottom() - cards_h), area.max);
-    let timeline_h = match state.is_editing() {
-        true => editor_height(state.tracks.len()),
-        false => TIMELINE_H,
-    };
     let timeline = Rect::from_min_size(
         Pos2::new(area.left(), cards.top() - GAP - timeline_h),
         vec2(area.width(), timeline_h),
     );
-    let max_video_h = (timeline.top() - GAP - TRANSPORT_H - area.top()).max(120.0);
+    let max_video_h = video_room(state, area.height()).max(120.0);
     let video_w = (max_video_h * 16.0 / 9.0).min(area.width()).round();
     let video_h = (video_w * 9.0 / 16.0).round();
+    // Room for the controls below it. A low picture gets black sides instead.
+    let video_w = video_w.max(480.0);
     let stage = Rect::from_min_size(
         Pos2::new((area.center().x - video_w * 0.5).round(), area.top()),
         vec2(video_w, video_h + TRANSPORT_H),
