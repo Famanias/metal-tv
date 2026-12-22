@@ -55,6 +55,7 @@ pub struct AppConfig {
     pub custom_game_exes: HashMap<String, String>,
     pub launch_on_startup: bool,
     pub capture_source: CaptureSource,
+    pub check_for_updates: bool,
 }
 
 impl Default for AppConfig {
@@ -76,6 +77,7 @@ impl Default for AppConfig {
             custom_game_exes: HashMap::new(),
             launch_on_startup: false,
             capture_source: CaptureSource::Auto,
+            check_for_updates: true,
         }
     }
 }

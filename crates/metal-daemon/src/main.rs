@@ -61,14 +61,19 @@ fn init_logging() {
     }
 }
 
+static SAVES: Mutex<Vec<std::thread::JoinHandle<()>>> = Mutex::new(Vec::new());
+
 /// Runs a save on its own thread and reports back through the event loop.
 fn save_in_background(job: SaveJob, tx: &std::sync::mpsc::Sender<DaemonEvent>) {
     let tx = tx.clone();
-    std::thread::spawn(move || {
+    let save = std::thread::spawn(move || {
         let replay = job.is_replay();
         let error = job.run().err();
         let _ = tx.send(DaemonEvent::SaveFinished { replay, error });
     });
+    let mut saves = SAVES.lock().unwrap();
+    saves.retain(|s| !s.is_finished());
+    saves.push(save);
 }
 
 fn main() {
@@ -351,6 +356,10 @@ fn main() {
         el.stop();
     }
     let _ = ev_thread.join();
+    // The updater replaces our files once the mutex is gone, so finish writing clips first.
+    for save in std::mem::take(&mut *SAVES.lock().unwrap()) {
+        let _ = save.join();
+    }
     if let Some(h) = mutex_handle {
         unsafe {
             let _ = CloseHandle(h);

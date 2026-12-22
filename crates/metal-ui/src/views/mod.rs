@@ -5,4 +5,5 @@ pub mod prep_share;
 pub mod settings;
 pub mod storage_modal;
 pub mod titlebar;
+pub mod update_bar;
 pub mod viewer;

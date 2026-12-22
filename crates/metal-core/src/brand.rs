@@ -6,3 +6,12 @@ pub const SAVE_DIR_NAME: &str = "Metal TV";
 pub const IPC_PIPE_NAME: &str = r"\\.\pipe\metal-tv-daemon-v1";
 pub const DAEMON_MUTEX_NAME: &str = "Global\\MetalTvDaemonV1Mutex";
 pub const APPDATA_DIR_NAME: &str = "MetalTV";
+
+/// Installer identity and install folder: `%LOCALAPPDATA%\<PACK_ID>`. Installed copies only find
+/// updates under the same id, so it can't change after the first release. It must differ from
+/// `APPDATA_DIR_NAME`, because uninstalling deletes that whole folder.
+pub const PACK_ID: &str = "MetalTV-App";
+
+/// Public GitHub repository to get updates from, such as `https://github.com/owner/repo`. `None`
+/// turns update checks off completely. Leave it so while the repository is private.
+pub const UPDATE_REPO: Option<&str> = None;

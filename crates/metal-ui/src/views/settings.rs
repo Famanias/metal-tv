@@ -3,7 +3,9 @@ use crate::theme::{
     mono, semibold, ACCENT_AMBER, BG_CONTROL, BG_HOVER, TEXT_MUTED,
     TEXT_PRIMARY, TEXT_SECONDARY,
 };
+use crate::updates::{UpdateStatus, Updates};
 use crate::views::titlebar::format_status_pill;
+use crate::views::update_bar::install_button;
 use crate::widgets::{
     combo, fit_text, form_row, hint, paint_text_left, panel_frame, primary_button,
     secondary_button, section_label, segmented, status_pill, toggle_row, CONTROL_H,
@@ -22,6 +24,7 @@ pub enum SettingsSection {
     AudioTracks,
     Hotkeys,
     Storage,
+    Updates,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,6 +109,8 @@ pub enum SettingsAction {
     OpenStorageModal,
     BrowseFolder,
     RefreshTargets,
+    CheckForUpdates,
+    InstallUpdate,
 }
 
 pub const RAIL_W: f32 = 208.0;
@@ -119,6 +124,7 @@ pub fn show_settings_rail(ui: &mut Ui, state: &mut SettingsUiState) {
         (SettingsSection::AudioTracks, VectorIcon::Sliders, "Audio Tracks"),
         (SettingsSection::Hotkeys, VectorIcon::Keyboard, "Hotkeys"),
         (SettingsSection::Storage, VectorIcon::HardDrive, "Storage"),
+        (SettingsSection::Updates, VectorIcon::Refresh, "Updates"),
     ] {
         let active = state.active_section == section;
         let (rect, resp) =
@@ -180,6 +186,8 @@ pub fn show_settings(
     state: &mut SettingsUiState,
     status: &CaptureStatus,
     daemon_online: bool,
+    updates: &Updates,
+    update_blocker: Option<&str>,
 ) -> SettingsAction {
     let mut action = SettingsAction::None;
 
@@ -199,6 +207,9 @@ pub fn show_settings(
                 SettingsSection::AudioTracks => show_audio_tracks_card(ui, config),
                 SettingsSection::Hotkeys => show_hotkeys_card(ui, config, status, daemon_online),
                 SettingsSection::Storage => show_storage_card(ui, config, &mut action),
+                SettingsSection::Updates => {
+                    show_updates_card(ui, config, updates, update_blocker, &mut action);
+                }
             }
 
             ui.add_space(10.0);
@@ -477,5 +488,35 @@ fn show_storage_card(ui: &mut Ui, config: &mut AppConfig, action: &mut SettingsA
             }
         });
         hint(ui, "Clips and recordings are saved to this folder as MP4 files.");
+    });
+}
+
+fn show_updates_card(
+    ui: &mut Ui,
+    config: &mut AppConfig,
+    updates: &Updates,
+    blocker: Option<&str>,
+    action: &mut SettingsAction,
+) {
+    card(ui, "UPDATES", |ui| {
+        form_row(ui, "Version", |ui| {
+            ui.label(RichText::new(env!("CARGO_PKG_VERSION")).color(TEXT_SECONDARY));
+        });
+        if matches!(updates.status, UpdateStatus::Unavailable) {
+            hint(ui, &updates.status.text());
+            return;
+        }
+        toggle_row(ui, "Check for Updates", &mut config.check_for_updates);
+        form_row(ui, "Status", |ui| {
+            ui.label(RichText::new(updates.status.text()).color(TEXT_SECONDARY));
+        });
+        let ready = matches!(updates.status, UpdateStatus::Ready(_));
+        let can_check = matches!(updates.status, UpdateStatus::UpToDate | UpdateStatus::Failed(_));
+        if ready && install_button(ui, updates, blocker) {
+            *action = SettingsAction::InstallUpdate;
+        } else if can_check && secondary_button(ui, "Check Now").clicked() {
+            *action = SettingsAction::CheckForUpdates;
+        }
+        hint(ui, "Checks GitHub once a day. An update is only installed when you choose to.");
     });
 }
