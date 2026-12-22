@@ -1,8 +1,11 @@
+use crate::process_loopback;
 use metal_core::traits::AudioBackend;
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use windows::Win32::Media::Audio::{
-    eCapture, eConsole, eRender, IAudioCaptureClient, IAudioClient, IMMDeviceEnumerator,
+    eCapture, eConsole, eRender, EDataFlow, IAudioCaptureClient, IAudioClient, IMMDeviceEnumerator,
     MMDeviceEnumerator, AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED,
     AUDCLNT_STREAMFLAGS_LOOPBACK, DEVICE_STATE_ACTIVE,
 };
@@ -10,12 +13,6 @@ use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL,
     COINIT_MULTITHREADED,
 };
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WasapiMode {
-    LoopbackRender,
-    MicrophoneCapture,
-}
 
 /// Turns bursts of captured stereo audio into a steady stream that keeps wall-clock time.
 ///
@@ -181,94 +178,73 @@ impl Resampler {
     }
 }
 
+/// What one track records. Voice process IDs are 0 while no voice app is running.
+#[derive(Debug, Clone)]
+pub enum AudioSource {
+    Speakers,
+    Microphone,
+    /// One program, by the root of its process tree.
+    App(u32),
+    Voice(Arc<AtomicU32>),
+    ExceptVoice(Arc<AtomicU32>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Endpoint {
+    Speakers,
+    Microphone,
+    Only(u32),
+    Except(u32),
+}
+
+impl AudioSource {
+    /// What to have open right now. `None` is silence.
+    fn endpoint(&self) -> Option<Endpoint> {
+        match self {
+            Self::Speakers => Some(Endpoint::Speakers),
+            Self::Microphone => Some(Endpoint::Microphone),
+            Self::App(pid) => Some(Endpoint::Only(*pid)),
+            Self::Voice(pid) => match pid.load(Ordering::Relaxed) {
+                0 => None,
+                pid => Some(Endpoint::Only(pid)),
+            },
+            Self::ExceptVoice(pid) => Some(match pid.load(Ordering::Relaxed) {
+                0 => Endpoint::Speakers,
+                pid => Endpoint::Except(pid),
+            }),
+        }
+    }
+}
+
+/// One second (in 100ns units), so a brief stall doesn't lose audio.
+const BUFFER_DURATION: i64 = 10_000_000;
+/// Wait before reopening a stream that was lost or didn't open.
+const RETRY_DELAY: Duration = Duration::from_secs(2);
+
 struct WasapiStream {
+    endpoint: Endpoint,
     _client: IAudioClient,
     capture: IAudioCaptureClient,
     src_channels: u16,
     resampler: Option<Resampler>,
 }
 
-/// Real WASAPI dual-track audio capture (system render loopback for Game Audio +
-/// capture endpoint for Microphone) with automatic silence pacing when no packets
-/// arrive or if a USB device disconnects, preventing A/V drift.
-pub struct WasapiAudioCapture {
-    target_rate: u32,
-    channels: u16,
-    pacer: AudioPacer,
-    started: Option<Instant>,
-    stream: Option<WasapiStream>,
-    com_initialized: bool,
-}
-
-pub type PacedSilenceAudio = WasapiAudioCapture;
-
-// SAFETY: WASAPI COM interfaces are created in MTA (`COINIT_MULTITHREADED`) and owned exclusively by the audio thread.
-unsafe impl Send for WasapiAudioCapture {}
-
-impl WasapiAudioCapture {
-    pub fn new(sample_rate: u32, channels: u16) -> Self {
-        Self::open(WasapiMode::LoopbackRender, sample_rate, channels)
-    }
-
-    pub fn new_loopback(sample_rate: u32) -> Self {
-        Self::open(WasapiMode::LoopbackRender, sample_rate, 2)
-    }
-
-    pub fn new_microphone(sample_rate: u32) -> Self {
-        Self::open(WasapiMode::MicrophoneCapture, sample_rate, 2)
-    }
-
-    pub fn open(mode: WasapiMode, sample_rate: u32, channels: u16) -> Self {
-        let com_initialized = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).is_ok() };
-        let stream = Self::try_init_wasapi(mode, sample_rate).ok();
-        Self {
-            target_rate: sample_rate,
-            channels,
-            pacer: AudioPacer::new(sample_rate),
-            started: None,
-            stream,
-            com_initialized,
-        }
-    }
-
-    pub fn is_hardware_active(&self) -> bool {
-        self.stream.is_some()
-    }
-
-    fn try_init_wasapi(mode: WasapiMode, target_rate: u32) -> windows::core::Result<WasapiStream> {
+impl WasapiStream {
+    fn open(endpoint: Endpoint, target_rate: u32) -> windows::core::Result<Self> {
+        let (client, src_channels, src_rate) = match endpoint {
+            Endpoint::Speakers => open_device(eRender, AUDCLNT_STREAMFLAGS_LOOPBACK)?,
+            Endpoint::Microphone => open_device(eCapture, 0)?,
+            Endpoint::Only(pid) | Endpoint::Except(pid) => {
+                let exclude = matches!(endpoint, Endpoint::Except(_));
+                let client = process_loopback::open(pid, exclude, target_rate, BUFFER_DURATION)?;
+                (client, 2, target_rate)
+            }
+        };
         unsafe {
-            let enumerator: IMMDeviceEnumerator =
-                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
-            let data_flow = match mode {
-                WasapiMode::LoopbackRender => eRender,
-                WasapiMode::MicrophoneCapture => eCapture,
-            };
-            let device = enumerator.GetDefaultAudioEndpoint(data_flow, eConsole)?;
-            let client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
-            let mix_ptr = client.GetMixFormat()?;
-            let src_channels = (*mix_ptr).nChannels.max(1);
-            let src_rate = (*mix_ptr).nSamplesPerSec.max(8000);
-
-            let flags = match mode {
-                WasapiMode::LoopbackRender => AUDCLNT_STREAMFLAGS_LOOPBACK,
-                WasapiMode::MicrophoneCapture => 0,
-            };
-            // One second (in 100ns units), so a brief stall doesn't lose audio.
-            let hns_buffer_duration = 10_000_000i64;
-            client.Initialize(
-                AUDCLNT_SHAREMODE_SHARED,
-                flags,
-                hns_buffer_duration,
-                0,
-                mix_ptr,
-                None,
-            )?;
-            CoTaskMemFree(Some(mix_ptr.cast()));
-
             let capture: IAudioCaptureClient = client.GetService()?;
             client.Start()?;
-
-            Ok(WasapiStream {
+            Ok(Self {
+                endpoint,
                 _client: client,
                 capture,
                 src_channels,
@@ -279,13 +255,106 @@ impl WasapiAudioCapture {
     }
 }
 
-impl Drop for WasapiAudioCapture {
+/// Opens the default device. Returns its channel count and sample rate too.
+fn open_device(flow: EDataFlow, flags: u32) -> windows::core::Result<(IAudioClient, u16, u32)> {
+    unsafe {
+        let enumerator: IMMDeviceEnumerator =
+            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+        let device = enumerator.GetDefaultAudioEndpoint(flow, eConsole)?;
+        let client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
+        let mix_ptr = client.GetMixFormat()?;
+        let channels = (*mix_ptr).nChannels.max(1);
+        let rate = (*mix_ptr).nSamplesPerSec.max(8000);
+        let opened =
+            client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, BUFFER_DURATION, 0, mix_ptr, None);
+        CoTaskMemFree(Some(mix_ptr.cast()));
+        opened?;
+        Ok((client, channels, rate))
+    }
+}
+
+struct ComGuard(bool);
+
+impl ComGuard {
+    fn new() -> Self {
+        Self(unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).is_ok() })
+    }
+}
+
+impl Drop for ComGuard {
     fn drop(&mut self) {
-        self.stream = None;
-        if self.com_initialized {
-            unsafe {
-                CoUninitialize();
+        if self.0 {
+            unsafe { CoUninitialize() };
+        }
+    }
+}
+
+/// Records one audio track. Opens on first use and follows its source as the voice app starts and
+/// quits. Silence stands in whenever there's nothing to record, so the track never falls behind.
+pub struct WasapiAudioCapture {
+    source: AudioSource,
+    target_rate: u32,
+    pacer: AudioPacer,
+    started: Option<Instant>,
+    stream: Option<WasapiStream>,
+    wanted: Option<Endpoint>,
+    retry_at: Option<Instant>,
+    // Last, so that COM outlives the stream.
+    com: Option<ComGuard>,
+}
+
+// SAFETY: COM and the stream are set up by the first read, and a session reads and drops each
+// source on one thread.
+unsafe impl Send for WasapiAudioCapture {}
+
+impl WasapiAudioCapture {
+    pub fn new(source: AudioSource, sample_rate: u32) -> Self {
+        Self {
+            source,
+            target_rate: sample_rate,
+            pacer: AudioPacer::new(sample_rate),
+            started: None,
+            stream: None,
+            wanted: None,
+            retry_at: None,
+            com: None,
+        }
+    }
+
+    /// Switches streams when the source has changed, and reopens one that was lost.
+    fn follow_source(&mut self) {
+        let wanted = self.source.endpoint();
+        if wanted != self.wanted {
+            self.wanted = wanted;
+            self.retry_at = None;
+        }
+        let Some(endpoint) = wanted else {
+            self.stream = None;
+            return;
+        };
+        let current = self.stream.as_ref().map(|s| s.endpoint);
+        if current == wanted || self.retry_at.is_some_and(|at| Instant::now() < at) {
+            return;
+        }
+        let first_try = self.retry_at.is_none();
+        self.retry_at = Some(Instant::now() + RETRY_DELAY);
+        let opened = WasapiStream::open(endpoint, self.target_rate).or_else(|e| {
+            if first_try {
+                tracing::warn!("Couldn't record {endpoint:?}: {}", e.message());
             }
+            match endpoint {
+                // Better to have the voice in the game track than to have no sound at all.
+                Endpoint::Except(_) if current.is_none() => {
+                    WasapiStream::open(Endpoint::Speakers, self.target_rate)
+                }
+                _ => Err(e),
+            }
+        });
+        if let Ok(new) = opened {
+            // The new stream is already running, so nothing is lost in between.
+            self.drain_packets();
+            tracing::info!("Recording sound from {:?}", new.endpoint);
+            self.stream = Some(new);
         }
     }
 }
@@ -296,13 +365,15 @@ impl AudioBackend for WasapiAudioCapture {
     }
 
     fn channels(&self) -> u16 {
-        self.channels
+        2
     }
 
     fn read_samples_f32(&mut self, out: &mut Vec<f32>) -> usize {
+        self.com.get_or_insert_with(ComGuard::new);
         let started = *self.started.get_or_insert_with(Instant::now);
         out.clear();
         while out.is_empty() {
+            self.follow_source();
             std::thread::sleep(Duration::from_millis(20));
             self.drain_packets();
             self.pacer.pull(started.elapsed(), out);
@@ -365,7 +436,7 @@ impl WasapiAudioCapture {
             None => self.pacer.push(&captured),
         }
         if disconnected {
-            // Survive a USB disconnect: the pacer carries on with silence.
+            // A device was unplugged, for example. The pacer fills in silence until it reopens.
             self.stream = None;
         }
     }

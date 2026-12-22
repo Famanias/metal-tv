@@ -305,7 +305,9 @@ fn main() {
                     || st.config.resolution != config.resolution
                     || st.config.video_bitrate_kbps != config.video_bitrate_kbps
                     || st.config.buffer_seconds != config.buffer_seconds
-                    || st.config.mic_enabled != config.mic_enabled;
+                    || st.config.mic_enabled != config.mic_enabled
+                    || st.config.voice_track != config.voice_track
+                    || st.config.game_audio != config.game_audio;
                 let needs_restart_hotkeys = st.config.clip_hotkey != config.clip_hotkey
                     || st.config.record_hotkey != config.record_hotkey;
 

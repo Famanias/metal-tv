@@ -1,3 +1,4 @@
+use crate::monitor_names::monitor_names;
 use crate::wgc::CaptureTarget;
 use metal_core::games::GameDetector;
 use metal_core::models::{CaptureSource, CaptureTargets, DisplayTarget, WindowTarget};
@@ -264,7 +265,11 @@ pub fn enumerate_displays() -> Vec<DisplayTarget> {
             .cmp(&a.is_primary)
             .then_with(|| a.device_name.cmp(&b.device_name))
     });
+    let mut names = monitor_names();
     for (idx, d) in out.iter_mut().enumerate() {
+        if let Some(name) = names.remove(&d.device_name) {
+            d.friendly_name = name;
+        }
         d.index = (idx + 1) as u32;
         let primary_tag = if d.is_primary { " • Primary" } else { "" };
         d.display_label = format!(
@@ -344,6 +349,13 @@ pub fn is_window_minimized(hwnd: isize) -> bool {
     unsafe { IsIconic(HWND(hwnd as *mut std::ffi::c_void)).as_bool() }
 }
 
+/// ID of the process a window belongs to.
+pub fn window_process(hwnd: isize) -> Option<u32> {
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(HWND(hwnd as *mut std::ffi::c_void), Some(&mut pid)) };
+    (pid != 0).then_some(pid)
+}
+
 fn window_source(w: &WindowTarget, detector: &GameDetector, prefix: &str) -> ResolvedSource {
     let game = detector
         .lookup_exe(&w.exe)
@@ -384,9 +396,9 @@ pub fn resolve_capture_source(source: &CaptureSource, detector: &GameDetector) -
             let target = enumerate_displays()
                 .iter()
                 .find(|d| d.device_name == *device_name)
-                .map(|d| CaptureTarget::Display(d.hmonitor));
+                .map(|d| (CaptureTarget::Display(d.hmonitor), d.friendly_name.clone()));
             // Another display could be showing anything, so don't stand in with the primary one.
-            let Some(target) = target else {
+            let Some((target, friendly_name)) = target else {
                 return Resolution::Waiting(format!("{friendly_name} to be connected"));
             };
             let primary_tag = if *is_primary { " • Primary" } else { "" };

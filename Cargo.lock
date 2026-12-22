@@ -1867,7 +1867,7 @@ dependencies = [
 
 [[package]]
 name = "metal-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "directories",
@@ -1881,7 +1881,7 @@ dependencies = [
 
 [[package]]
 name = "metal-daemon"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1895,11 +1895,12 @@ dependencies = [
  "tracing-subscriber",
  "uuid",
  "windows 0.58.0",
+ "windows-core 0.58.0",
 ]
 
 [[package]]
 name = "metal-ffmpeg"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "metal-core",
  "serde",
@@ -1912,7 +1913,7 @@ dependencies = [
 
 [[package]]
 name = "metal-toast"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "fontdue",
  "image",
@@ -1925,7 +1926,7 @@ dependencies = [
 
 [[package]]
 name = "metal-ui"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1935,7 +1936,9 @@ dependencies = [
  "egui_extras",
  "image",
  "metal-core",
+ "metal-daemon",
  "metal-ffmpeg",
+ "raw-window-handle",
  "serde",
  "serde_json",
  "tempfile",

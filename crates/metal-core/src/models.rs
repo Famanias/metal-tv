@@ -235,6 +235,18 @@ pub struct CaptureTargets {
     pub displays: Vec<DisplayTarget>,
 }
 
+/// Whether voice chat can be recorded separately right now.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", content = "app", rename_all = "snake_case")]
+pub enum VoiceStatus {
+    #[default]
+    NotRunning,
+    /// The voice app that's open.
+    Running(String),
+    /// This Windows version can't record one program by itself.
+    Unsupported,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CaptureStatus {
     pub state: CaptureState,
@@ -264,6 +276,8 @@ pub struct CaptureStatus {
     /// Goes up whenever a clip or recording is added, so the library knows to reload.
     #[serde(default)]
     pub library_version: u64,
+    #[serde(default)]
+    pub voice: VoiceStatus,
 }
 
 impl Default for CaptureStatus {
@@ -286,6 +300,7 @@ impl Default for CaptureStatus {
             last_error: None,
             waiting_for: None,
             library_version: 0,
+            voice: VoiceStatus::default(),
         }
     }
 }

@@ -1,9 +1,12 @@
 pub mod engine;
 pub mod ipc_server;
+pub mod monitor_names;
 pub mod pipe_feeder;
 pub mod recorder;
+pub mod process_loopback;
 pub mod ring_buffer;
 pub mod targets;
+pub mod voice_app;
 pub mod wasapi;
 pub mod wgc;
 pub mod win_events;
