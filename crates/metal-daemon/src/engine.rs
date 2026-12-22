@@ -1,6 +1,9 @@
+use crate::events;
+use crate::mic::{GatedMic, MicControl};
 use crate::recorder::{
     finalize_recording, recording_work_path, CaptureSession, ReplayHandle,
 };
+use crate::screenshot::{Screenshot, SCREENSHOTS_DIR};
 use crate::targets::{is_window_minimized, resolve_capture_source, Resolution, ResolvedSource};
 use crate::wasapi::WasapiAudioCapture;
 use crate::wgc::{CaptureTarget, SourceSize, WgcCapture};
@@ -10,7 +13,7 @@ use metal_core::games::GameDetector;
 use metal_core::ipc::IpcResponse;
 use metal_core::library::FsLibraryStore;
 use metal_core::models::{
-    CaptureSource, CaptureState, CaptureStatus, ClipMetadata, TrackKind,
+    CaptureSource, CaptureState, CaptureStatus, ClipMetadata, MicState, SessionEvent, TrackKind,
 };
 use metal_core::traits::AudioBackend;
 use metal_core::sanitize::{build_clip_filename, resolve_unique_path, sanitize_filename_segment};
@@ -23,6 +26,7 @@ use metal_ffmpeg::thumbnail::generate_thumbnail;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// Wait before trying again after capture fails, so a broken encoder isn't restarted nonstop.
@@ -58,6 +62,7 @@ pub struct Engine {
     pub status: CaptureStatus,
     pub ffmpeg: Option<FfmpegPaths>,
     pub detector: GameDetector,
+    pub mic: Arc<MicControl>,
     replay: Option<Replay>,
     recording: Option<Recording>,
     retry_at: Option<Instant>,
@@ -158,9 +163,13 @@ impl SaveJob {
             made_by_us: true,
             ..ClipMetadata::default()
         };
-        describe_clip(&mut clip, &self.ffmpeg);
 
         let store = FsLibraryStore::new(self.config.clips_dir.clone());
+        if is_full_recording {
+            let raw = recording_work_path(&clip.file_path);
+            events::move_into(&mut clip, &raw, &store);
+        }
+        describe_clip(&mut clip, &self.ffmpeg);
         if let Err(e) = store.save_sidecar(&clip) {
             tracing::warn!("Couldn't write clip details: {e}");
         }
@@ -209,6 +218,7 @@ impl Engine {
     ) -> Self {
         Self {
             detector: GameDetector::from_embedded(&config.custom_game_exes),
+            mic: MicControl::new(&config),
             config,
             status,
             ffmpeg,
@@ -240,13 +250,53 @@ impl Engine {
         resolve_unique_path(&dir, name.trim_end_matches(".mp4"), "mp4")
     }
 
+    fn why_no_replay(&self) -> String {
+        match (&self.status.waiting_for, &self.status.last_error) {
+            (Some(app), _) => format!("Waiting for {app}"),
+            (None, Some(e)) => e.clone(),
+            (None, None) => "Replay buffer is not active".to_string(),
+        }
+    }
+
+    /// Takes the newest picture from whatever is already being captured.
+    pub fn take_screenshot(&self) -> Result<Screenshot, String> {
+        let (session, game) = match (&self.replay, &self.recording) {
+            (Some(replay), _) => (&replay.session, self.game_for(&replay.source)),
+            (None, Some(rec)) => (&rec.session, rec.game.clone()),
+            (None, None) => return Err(self.why_no_replay()),
+        };
+        let frame = session.latest_frame().ok_or("Capture is still starting")?;
+        let name = build_clip_filename(&game, chrono::Local::now());
+        let dir = self.config.clips_dir.join(SCREENSHOTS_DIR);
+        Ok(Screenshot {
+            frame,
+            dest: resolve_unique_path(&dir, name.trim_end_matches(".mp4"), "png"),
+            game,
+            config: self.config.clone(),
+        })
+    }
+
+    /// Marks this moment of the recording. `source` is what reported it: `hotkey`, or a game
+    /// integration. Returns the time into the recording.
+    pub fn add_event(&mut self, kind: &str, source: &str, label: &str) -> Result<Duration, String> {
+        let rec = self.recording.as_ref().ok_or("Nothing is being recorded")?;
+        let at = rec.session.elapsed();
+        let event = SessionEvent {
+            at_ms: at.as_millis() as u64,
+            kind: kind.to_string(),
+            source: source.to_string(),
+            label: label.to_string(),
+        };
+        events::append(&recording_work_path(&rec.dest), &event).map_err(|e| e.to_string())?;
+        if kind == "bookmark" {
+            self.status.bookmarks += 1;
+        }
+        Ok(at)
+    }
+
     pub fn begin_save(&mut self, game_override: Option<String>) -> Result<SaveJob, String> {
         let Some(replay) = &self.replay else {
-            return Err(match (&self.status.waiting_for, &self.status.last_error) {
-                (Some(app), _) => format!("Waiting for {app}"),
-                (None, Some(e)) => e.clone(),
-                (None, None) => "Replay buffer is not active".to_string(),
-            });
+            return Err(self.why_no_replay());
         };
         let ffmpeg = self.ffmpeg.clone().ok_or("ffmpeg.exe not found")?;
         let game = game_override.unwrap_or_else(|| self.game_for(&replay.source));
@@ -284,6 +334,7 @@ impl Engine {
         };
         if self.recording.is_none() {
             self.status.recording_elapsed_secs = 0;
+            self.status.bookmarks = 0;
         }
     }
 
@@ -412,8 +463,16 @@ impl Engine {
         None
     }
 
-    /// Current status, with the buffer's fill level up to date.
+    /// Current status, with the buffer's fill level and the microphone up to date.
     pub fn current_status(&mut self) -> CaptureStatus {
+        let mic_on =
+            self.config.mic_enabled && (self.replay.is_some() || self.recording.is_some());
+        self.status.mic_db = mic_on.then(|| self.mic.level_db());
+        self.status.mic = match (mic_on, self.mic.is_live()) {
+            (false, _) => MicState::Off,
+            (true, false) => MicState::Muted,
+            (true, true) => MicState::Live,
+        };
         if let Some(replay) = &self.replay {
             self.status.buffer_fragments = replay.session.fragment_count();
         }
@@ -491,7 +550,10 @@ fn open_real_session(
     if engine.config.mic_enabled {
         audio.push((
             TrackKind::Mic,
-            Box::new(WasapiAudioCapture::new_microphone(48_000)),
+            Box::new(GatedMic::new(
+                WasapiAudioCapture::new_microphone(48_000),
+                Arc::clone(&engine.mic),
+            )),
         ));
     }
     let session = CaptureSession::start(
@@ -539,10 +601,22 @@ pub fn recover_recordings(found: Vec<PathBuf>, clips_dir: &Path, ffmpeg: &Ffmpeg
             made_by_us: true,
             ..ClipMetadata::default()
         };
+        let store = FsLibraryStore::new(clips_dir.to_path_buf());
+        events::move_into(&mut clip, &raw, &store);
         describe_clip(&mut clip, ffmpeg);
-        let _ = FsLibraryStore::new(clips_dir.to_path_buf()).save_sidecar(&clip);
+        let _ = store.save_sidecar(&clip);
         tracing::info!("Recovered recording {}", clip.file_path.display());
     }
+}
+
+/// `metal-toast.exe`, which sits beside the recorder.
+pub fn toast_exe() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?.with_file_name("metal-toast.exe");
+    if !exe.is_file() {
+        tracing::warn!("metal-toast.exe not found alongside metal-daemon.exe");
+        return None;
+    }
+    Some(exe)
 }
 
 /// Shows the corner notification, unless it's turned off.
@@ -550,11 +624,7 @@ pub fn spawn_toast(config: &AppConfig, title: &str, subtitle: &str, hotkey: &str
     if !config.toast_enabled {
         return;
     }
-    let exe = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.join("metal-toast.exe")));
-    let Some(toast_exe) = exe.filter(|p| p.is_file()) else {
-        tracing::warn!("metal-toast.exe not found alongside metal-daemon.exe");
+    let Some(toast_exe) = toast_exe() else {
         return;
     };
     match Command::new(toast_exe)

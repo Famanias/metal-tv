@@ -1,0 +1,158 @@
+//! Settings for what works while playing: hotkeys, the microphone and the status HUD.
+
+use super::settings::{card, text_field};
+use crate::theme::{ACCENT_AMBER, BG_CONTROL, STATUS_DANGER, STATUS_LIVE, TEXT_MUTED, TEXT_PRIMARY};
+use crate::views::titlebar::format_status_pill;
+use crate::widgets::{
+    fit_text, form_row, hint, paint_text_left, segmented, status_pill, toggle_row, CONTROL_H,
+};
+use egui::{vec2, FontId, Pos2, Rect, RichText, Sense, Stroke, Ui};
+use metal_core::config::{AppConfig, ToastCorner};
+use metal_core::hotkeys::{key_problem, HotkeyAction};
+use metal_core::models::CaptureStatus;
+
+/// Range of the noise gate and of the meter under it, so the two line up.
+const GATE_DB: std::ops::RangeInclusive<i32> = -80..=-20;
+const GATE_W: f32 = 300.0;
+
+pub fn show_hotkeys_card(
+    ui: &mut Ui,
+    config: &mut AppConfig,
+    status: &CaptureStatus,
+    daemon_online: bool,
+) {
+    card(ui, "HOTKEYS", |ui| {
+        form_row(ui, "Status", |ui| {
+            let (color, text) = format_status_pill(status, daemon_online, &config.clip_hotkey);
+            let max_w = ui.available_width();
+            status_pill(ui, color, &text, max_w);
+        });
+        for action in HotkeyAction::ALL {
+            form_row(ui, action.label(), |ui| {
+                text_field(ui, action.key_mut(config), 120.0);
+                let failed = status.hotkey_errors.iter().find(|(a, _)| *a == action);
+                if let (true, Some((_, error))) = (daemon_online, failed) {
+                    let size = vec2(ui.available_width(), CONTROL_H);
+                    let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
+                    let font = FontId::proportional(12.0);
+                    let g = fit_text(ui, error, font, STATUS_DANGER, rect.width());
+                    paint_text_left(ui, g, rect.left(), rect.center().y);
+                    resp.on_hover_text(error);
+                }
+            });
+        }
+        match key_problem(config) {
+            Some(problem) => {
+                ui.label(RichText::new(problem).size(12.0).color(STATUS_DANGER));
+            }
+            None => hint(
+                ui,
+                "Leave a key empty to turn it off. Changes take effect after you save settings.",
+            ),
+        }
+    });
+}
+
+/// Microphone level, with a mark where the noise gate opens.
+fn level_bar(ui: &mut Ui, db: Option<i32>, threshold: i32) {
+    let (rect, _) = ui.allocate_exact_size(vec2(GATE_W, 10.0), Sense::hover());
+    let (min, max) = (*GATE_DB.start() as f32, *GATE_DB.end() as f32);
+    let x_of = |db: i32| {
+        egui::remap_clamp(db as f32, min..=max, rect.left()..=rect.right())
+    };
+    let p = ui.painter();
+    p.rect_filled(rect, 3.0, BG_CONTROL);
+    if let Some(db) = db {
+        let lit = Rect::from_min_max(rect.min, Pos2::new(x_of(db), rect.bottom()));
+        let color = if db >= threshold { STATUS_LIVE } else { TEXT_MUTED };
+        p.rect_filled(lit, 3.0, color);
+    }
+    p.vline(
+        x_of(threshold),
+        rect.expand2(vec2(0.0, 3.0)).y_range(),
+        Stroke::new(2.0_f32, ACCENT_AMBER),
+    );
+}
+
+pub fn show_mic_card(
+    ui: &mut Ui,
+    config: &mut AppConfig,
+    status: &CaptureStatus,
+    daemon_online: bool,
+) {
+    card(ui, "MICROPHONE", |ui| {
+        toggle_row(ui, "Noise Gate", &mut config.noise_gate);
+        if config.noise_gate {
+            form_row(ui, "Threshold", |ui| {
+                ui.spacing_mut().slider_width = GATE_W;
+                ui.visuals_mut().selection.bg_fill = ACCENT_AMBER;
+                let slider = ui.add(
+                    egui::Slider::new(&mut config.noise_gate_db, GATE_DB)
+                        .show_value(false)
+                        .trailing_fill(true),
+                );
+                // egui fills the knob with the rail colour; cover it, as the viewer does.
+                let range = slider.rect.x_range().shrink(slider.rect.height() / 2.5);
+                let (min, max) = (*GATE_DB.start() as f32, *GATE_DB.end() as f32);
+                let x = egui::remap_clamp(config.noise_gate_db as f32, min..=max, range);
+                let r = if slider.has_focus() || slider.hovered() { 8.5 } else { 7.5 };
+                let center = Pos2::new(x, slider.rect.center().y);
+                ui.painter().circle_filled(center, r, TEXT_PRIMARY);
+                ui.label(format!("{} dB", config.noise_gate_db));
+            });
+            form_row(ui, "Your Level", |ui| {
+                let db = status.mic_db.filter(|_| daemon_online);
+                level_bar(ui, db, config.noise_gate_db);
+                if db.is_none() {
+                    hint(ui, "Shown while a replay is running");
+                }
+            });
+            hint(
+                ui,
+                "Sound quieter than the threshold is recorded as silence, and can't be brought back.",
+            );
+        }
+        toggle_row(ui, "Push-to-Talk", &mut config.push_to_talk);
+        if config.push_to_talk {
+            form_row(ui, "Hold This Key", |ui| {
+                text_field(ui, &mut config.push_to_talk_key, 120.0);
+                hint(ui, "One key, such as V, Mouse4 or CapsLock");
+            });
+            hint(
+                ui,
+                "Your voice is recorded only while the key is held. Discord and your game still get \
+                 the key. Metal TV can't read Discord's setting, so enter the same key here.",
+            );
+            hint(
+                ui,
+                "If a game runs as administrator, Windows may hide the key from Metal TV and your \
+                 voice would be missing. Record a short test in that game first.",
+            );
+        }
+    });
+}
+
+pub fn show_hud_card(ui: &mut Ui, config: &mut AppConfig) {
+    card(ui, "STATUS HUD", |ui| {
+        toggle_row(ui, "Show Status While Playing", &mut config.hud_enabled);
+        if config.hud_enabled {
+            let corners = [
+                (ToastCorner::TopLeft, "Top Left"),
+                (ToastCorner::TopRight, "Top Right"),
+                (ToastCorner::BottomLeft, "Bottom Left"),
+                (ToastCorner::BottomRight, "Bottom Right"),
+            ];
+            let picked = form_row(ui, "Corner", |ui| {
+                segmented(ui, &corners, Some(config.hud_corner))
+            });
+            if let Some(corner) = picked {
+                config.hud_corner = corner;
+            }
+        }
+        hint(
+            ui,
+            "Shows recording, bookmarks and microphone. It's left out of your clips. Games in \
+             exclusive fullscreen cover it; use borderless or windowed mode.",
+        );
+    });
+}

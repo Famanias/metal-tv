@@ -43,3 +43,30 @@ fn long_or_undrawable_text_stays_clear_of_the_hotkey() {
         .sum();
     assert!(short.ends_with('…') && width <= 180.0);
 }
+
+#[test]
+fn hud_shows_recording_time_bookmarks_and_microphone() {
+    use metal_core::models::{CaptureState, CaptureStatus, MicState};
+    use metal_toast::hud::{render_hud, HudContent};
+    let status = CaptureStatus {
+        state: CaptureState::Recording,
+        recording_elapsed_secs: 754,
+        bookmarks: 3,
+        mic: MicState::Live,
+        ..CaptureStatus::default()
+    };
+    let recording = HudContent::from(&status);
+    assert_eq!((recording.text.as_str(), recording.bookmarks), ("REC 12:34", 3));
+
+    let font = metal_toast::render::load_system_font(true);
+    let with = render_hud(&recording, font.as_ref());
+    let without = render_hud(&HudContent { bookmarks: 0, ..recording.clone() }, font.as_ref());
+    assert!(with.width() > without.width(), "no gap is left for bookmarks that aren't there");
+    let muted = HudContent { mic: MicState::Muted, ..recording };
+    assert_ne!(with.data(), render_hud(&muted, font.as_ref()).data());
+
+    // For looking at: set HUD_PNG_DIR to a folder.
+    if let Ok(dir) = std::env::var("HUD_PNG_DIR") {
+        save_toast_png(&with, &std::path::Path::new(&dir).join("hud-rec.png")).unwrap();
+    }
+}

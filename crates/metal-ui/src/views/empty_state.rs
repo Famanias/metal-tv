@@ -53,7 +53,9 @@ pub fn show_empty_state(
             ui.add_space(18.0);
 
             let strip = format!("Save the last {buffer_seconds}s anytime with");
-            hotkey_strip(ui, &strip, clip_hotkey);
+            if !clip_hotkey.is_empty() {
+                hotkey_strip(ui, &strip, clip_hotkey);
+            }
 
             ui.add_space(22.0);
             let pick = Button::new(ButtonKind::Primary, "Pick Window / Display").height(34.0);

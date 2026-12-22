@@ -283,3 +283,66 @@ fn broken_encoder_is_reported_and_not_restarted_nonstop() {
     }
     assert_eq!(world.captures_started.load(Ordering::SeqCst), 1);
 }
+
+#[test]
+fn bookmarks_end_up_in_the_recording_even_after_a_crash() {
+    use metal_core::library::FsLibraryStore;
+    use metal_core::traits::LibraryStore;
+    use metal_daemon::engine::recover_recordings;
+    use metal_daemon::events::{append, events_path};
+    use metal_daemon::recorder::find_unfinished_recordings;
+
+    let dir = tempdir().unwrap();
+    let ffmpeg = ffmpeg();
+    let (mut engine, world) = engine(dir.path(), ffmpeg.clone(), |_| {});
+    assert!(engine.add_event("bookmark", "hotkey", "").is_err(), "nothing is recording");
+
+    *world.open.lock().unwrap() = Some(window("Game"));
+    engine.start_recording(None).unwrap();
+    std::thread::sleep(Duration::from_millis(2500));
+    let at = engine.add_event("bookmark", "hotkey", "").unwrap();
+    engine.add_event("kill", "some-game", "Ace").unwrap();
+    assert_eq!(engine.status.bookmarks, 1, "only bookmarks are counted");
+    let raw = find_unfinished_recordings(dir.path()).pop().unwrap();
+    assert!(events_path(&raw).exists());
+
+    let clip = engine.end_recording().unwrap().run().unwrap();
+    assert_eq!(engine.status.bookmarks, 0);
+    assert_eq!(clip.events.len(), 2);
+    assert_eq!(u128::from(clip.events[0].at_ms), at.as_millis());
+    assert!(clip.events[0].at_ms > 500 && clip.events[0].at_ms < 3000);
+    assert_eq!(clip.events[1].source, "some-game");
+    assert!(!events_path(&raw).exists(), "the working file is gone");
+
+    // What a crash leaves: a working file, its events, and a last line cut short.
+    let raw = dir.path().join("Game").join("Game_crashed.recording");
+    std::fs::copy(&clip.file_path, &raw).unwrap();
+    append(&raw, &clip.events[0]).unwrap();
+    let mut text = std::fs::read_to_string(events_path(&raw)).unwrap();
+    text.push_str("{\"at_ms\":22");
+    std::fs::write(events_path(&raw), text).unwrap();
+    recover_recordings(vec![raw.clone()], dir.path(), &ffmpeg, 30);
+    let clips = FsLibraryStore::new(dir.path().to_path_buf()).list_clips().unwrap();
+    let recovered = clips.iter().find(|c| c.title == "Game_crashed").unwrap();
+    assert_eq!(recovered.events, clip.events[..1]);
+    assert!(!events_path(&raw).exists() && !raw.exists());
+}
+
+#[test]
+fn screenshot_is_the_captured_picture_at_full_size() {
+    let dir = tempdir().unwrap();
+    let (mut engine, world) = engine(dir.path(), ffmpeg(), |_| {});
+    assert_eq!(engine.take_screenshot().err().as_deref(), Some("Replay buffer is not active"));
+    engine.start_replay();
+    assert_eq!(engine.take_screenshot().err().as_deref(), Some("Waiting for Game to open"));
+
+    *world.open.lock().unwrap() = Some(window("Game"));
+    engine.start_replay();
+    tick_until(&mut engine, 10, |e| e.take_screenshot().is_ok());
+    let path = engine.take_screenshot().unwrap().save().unwrap();
+    assert_eq!(path.parent().unwrap(), dir.path().join("Screenshots"));
+    let png = image::open(&path).unwrap().to_rgb8();
+    assert_eq!(png.dimensions(), (160, 90));
+    assert!(png.pixels().all(|p| p.0 == [90, 90, 90]));
+    engine.stop_replay();
+}

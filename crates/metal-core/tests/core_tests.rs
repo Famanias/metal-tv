@@ -285,3 +285,51 @@ fn tracks_are_recognised_from_the_file_or_a_v1_sidecar() {
     let kinds: Vec<TrackKind> = clip.tracks.iter().map(|t| t.kind).collect();
     assert_eq!(kinds, [Game, Mic]);
 }
+
+#[test]
+fn hotkeys_are_read_strictly_and_never_shared() {
+    use metal_core::config::AppConfig;
+    use metal_core::hotkeys::{key_problem, parse_hotkey, parse_talk_key, MOD_CTRL, MOD_SHIFT};
+    assert_eq!(parse_hotkey("F8"), Some((0, 0x77)));
+    assert_eq!(parse_hotkey("ctrl + Shift+f9"), Some((MOD_CTRL | MOD_SHIFT, 0x78)));
+    for bad in ["", "Ctrl", "Ctrl+", "F25", "Banana+F8", "A+B"] {
+        assert_eq!(parse_hotkey(bad), None, "{bad}");
+    }
+    assert_eq!(parse_talk_key("Mouse4"), Some(5));
+    assert_eq!(parse_talk_key("v"), Some(0x56));
+
+    let with = |change: fn(&mut AppConfig)| {
+        let mut config = AppConfig::default();
+        change(&mut config);
+        key_problem(&config)
+    };
+    assert_eq!(with(|_| {}), None, "the defaults don't clash");
+    assert_eq!(with(|c| c.gif_hotkey.clear()), None, "empty is off");
+    assert_eq!(
+        with(|c| c.bookmark_hotkey = "f8".into()).as_deref(),
+        Some("f8 is used for both Save Instant Replay and Add Bookmark.")
+    );
+    assert!(with(|c| c.gif_hotkey = "Banana".into()).is_some());
+    assert!(with(|c| c.push_to_talk = true).is_some(), "no key chosen");
+    let talk_on_f8 = |c: &mut AppConfig| {
+        c.push_to_talk = true;
+        c.push_to_talk_key = "F8".into();
+    };
+    assert!(with(talk_on_f8).is_some());
+}
+
+#[test]
+fn screenshots_are_never_listed_counted_or_deleted() {
+    use metal_core::library::FsLibraryStore;
+    use metal_core::traits::LibraryStore;
+    let dir = tempfile::tempdir().unwrap();
+    let shots = dir.path().join("Screenshots");
+    std::fs::create_dir(&shots).unwrap();
+    let png = shots.join("Game_2026-12-22_10-00-00.png");
+    std::fs::write(&png, vec![0u8; 5000]).unwrap();
+    let store = FsLibraryStore::new(dir.path().to_path_buf());
+    assert!(store.list_clips().unwrap().is_empty());
+    assert_eq!(store.storage_usage_bytes().unwrap(), 0);
+    store.enforce_storage_cap(0).unwrap();
+    assert!(png.exists());
+}

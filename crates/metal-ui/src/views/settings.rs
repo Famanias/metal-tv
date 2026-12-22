@@ -3,10 +3,10 @@ use crate::theme::{
     mono, semibold, ACCENT_AMBER, BG_CONTROL, BG_HOVER, TEXT_MUTED,
     TEXT_PRIMARY, TEXT_SECONDARY,
 };
-use crate::views::titlebar::format_status_pill;
+use crate::views::ingame_settings::{show_hotkeys_card, show_hud_card, show_mic_card};
 use crate::widgets::{
     combo, fit_text, form_row, hint, paint_text_left, panel_frame, primary_button,
-    secondary_button, section_label, segmented, status_pill, toggle_row, CONTROL_H,
+    secondary_button, section_label, segmented, toggle_row, CONTROL_H,
 };
 use egui::{vec2, Align, FontId, Layout, Margin, Pos2, Rect, RichText, Sense, Stroke, Ui};
 use metal_core::brand::APP_NAME;
@@ -50,6 +50,8 @@ pub struct SettingsUiState {
     pub targets_version: u64,
     pub refreshing_targets: bool,
     pub feedback_message: Option<String>,
+    /// When the microphone level was last asked for, in egui's time.
+    pub level_asked_at: f64,
 }
 
 impl Default for SettingsUiState {
@@ -60,6 +62,7 @@ impl Default for SettingsUiState {
             targets_version: 0,
             refreshing_targets: false,
             feedback_message: None,
+            level_asked_at: 0.0,
         }
     }
 }
@@ -196,7 +199,13 @@ pub fn show_settings(
                     ui.add_space(8.0);
                     show_replay_video_card(ui, config);
                 }
-                SettingsSection::AudioTracks => show_audio_tracks_card(ui, config),
+                SettingsSection::AudioTracks => {
+                    show_audio_tracks_card(ui, config);
+                    ui.add_space(8.0);
+                    show_mic_card(ui, config, status, daemon_online);
+                    ui.add_space(8.0);
+                    show_hud_card(ui, config);
+                }
                 SettingsSection::Hotkeys => show_hotkeys_card(ui, config, status, daemon_online),
                 SettingsSection::Storage => show_storage_card(ui, config, &mut action),
             }
@@ -218,7 +227,7 @@ pub fn show_settings(
     action
 }
 
-fn card(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
+pub(super) fn card(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
     panel_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
         section_label(ui, title);
@@ -227,7 +236,7 @@ fn card(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
     });
 }
 
-fn text_field(ui: &mut Ui, value: &mut String, width: f32) -> egui::Response {
+pub(super) fn text_field(ui: &mut Ui, value: &mut String, width: f32) -> egui::Response {
     ui.scope(|ui| {
         ui.visuals_mut().extreme_bg_color = BG_CONTROL;
         ui.add_sized(
@@ -433,28 +442,6 @@ fn show_audio_tracks_card(ui: &mut Ui, config: &mut AppConfig) {
     ui.add_space(8.0);
     card(ui, "NOTIFICATIONS", |ui| {
         toggle_row(ui, "In-Game Toast on Clip Save", &mut config.toast_enabled);
-    });
-}
-
-fn show_hotkeys_card(
-    ui: &mut Ui,
-    config: &mut AppConfig,
-    status: &CaptureStatus,
-    daemon_online: bool,
-) {
-    card(ui, "HOTKEYS", |ui| {
-        form_row(ui, "Status", |ui| {
-            let (color, text) = format_status_pill(status, daemon_online, &config.clip_hotkey);
-            let max_w = ui.available_width();
-            status_pill(ui, color, &text, max_w);
-        });
-        form_row(ui, "Save Instant Replay", |ui| {
-            text_field(ui, &mut config.clip_hotkey, 120.0)
-        });
-        form_row(ui, "Start / Stop Recording", |ui| {
-            text_field(ui, &mut config.record_hotkey, 120.0)
-        });
-        hint(ui, "Hotkey changes take effect after you save settings.");
     });
 }
 

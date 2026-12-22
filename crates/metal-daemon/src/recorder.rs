@@ -1,5 +1,6 @@
 use crate::pipe_feeder::{DropOldestQueue, OutboundNamedPipe};
 use crate::ring_buffer::{FragmentRingBuffer, RingError};
+use crate::screenshot::Frame;
 use metal_core::models::{EncoderKind, ResolutionPreset, TrackKind};
 use metal_core::traits::{AudioBackend, CaptureBackend};
 use metal_ffmpeg::discovery::FfmpegPaths;
@@ -60,6 +61,7 @@ fn remux(ffmpeg: &Path, src: &Path, dest: &Path) -> std::io::Result<u64> {
 pub fn finalize_recording(ffmpeg: &Path, raw: &Path, dest: &Path) -> std::io::Result<u64> {
     if std::fs::metadata(raw)?.len() == 0 {
         let _ = std::fs::remove_file(raw);
+        let _ = std::fs::remove_file(crate::events::events_path(raw));
         return Err(std::io::Error::other("nothing was recorded"));
     }
     let size = remux(ffmpeg, raw, dest)?;
@@ -138,6 +140,9 @@ pub struct CaptureSession {
     ffmpeg_path: PathBuf,
     pipe_names: Vec<String>,
     last_log: Arc<Mutex<String>>,
+    epoch: Arc<OnceLock<Instant>>,
+    size: (u32, u32),
+    latest: Arc<Mutex<Option<Arc<Vec<u8>>>>>,
     _job: JobObject,
     child: Mutex<Option<Child>>,
     handles: Vec<JoinHandle<()>>,
@@ -206,6 +211,8 @@ impl CaptureSession {
         let last_log = Arc::new(Mutex::new(String::new()));
         // Time zero for every track: the moment FFmpeg starts reading video.
         let epoch: Arc<OnceLock<Instant>> = Arc::new(OnceLock::new());
+        let size = (pipe_cfg.width, pipe_cfg.height);
+        let latest: Arc<Mutex<Option<Arc<Vec<u8>>>>> = Arc::default();
         let mut handles = Vec::new();
 
         let log = Arc::clone(&last_log);
@@ -228,6 +235,7 @@ impl CaptureSession {
         let ended_vcap = Arc::clone(&ended);
         let epoch_vcap = Arc::clone(&epoch);
         let vq_prod = Arc::clone(&v_queue);
+        let latest_vcap = Arc::clone(&latest);
         handles.push(std::thread::spawn(move || {
             while epoch_vcap.get().is_none() && !stop_vcap.load(Ordering::Relaxed) {
                 std::thread::sleep(Duration::from_millis(2));
@@ -242,6 +250,7 @@ impl CaptureSession {
                     break;
                 }
                 let frame = Arc::new(frame);
+                *latest_vcap.lock().unwrap() = Some(Arc::clone(&frame));
                 if vq_prod.push(Arc::clone(&frame)) {
                     owed += 1;
                 } else if owed > 0 && vq_prod.try_push(frame) {
@@ -303,6 +312,9 @@ impl CaptureSession {
             ffmpeg_path: paths.ffmpeg.clone(),
             pipe_names,
             last_log,
+            epoch,
+            size,
+            latest,
             _job: job,
             child: Mutex::new(Some(child)),
             handles,
@@ -311,6 +323,18 @@ impl CaptureSession {
 
     pub fn fragment_count(&self) -> usize {
         self.ring.lock().unwrap().fragment_count()
+    }
+
+    /// Time since the first moment in the video.
+    pub fn elapsed(&self) -> Duration {
+        self.epoch.get().map_or(Duration::ZERO, Instant::elapsed)
+    }
+
+    /// The newest captured picture.
+    pub fn latest_frame(&self) -> Option<Frame> {
+        let bgra = self.latest.lock().unwrap().clone()?;
+        let (width, height) = self.size;
+        Some(Frame { width, height, bgra })
     }
 
     pub fn replay_handle(&self) -> ReplayHandle {
