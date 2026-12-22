@@ -4,7 +4,7 @@ use crate::jobs::{Desktop, ExportJob, JobQueue, JobState, Then};
 use crate::player::ClipPlayer;
 use crate::share::check_setup;
 use crate::share::secrets::{Secret, SecretStore};
-use crate::startup::{is_hidden, set_launch_on_startup};
+use crate::startup::{is_hidden, set_launch_on_startup, WindowMemory};
 use crate::theme::{
     format_bytes, format_duration, BG_CANVAS, BG_TITLEBAR,
 };
@@ -120,6 +120,7 @@ pub struct MetalApp {
     pub mixer: Arc<TrackMixer>,
     pub tray: TrayHandle,
     pub updates: Updates,
+    pub window: Option<WindowMemory>,
 }
 
 impl MetalApp {
@@ -192,6 +193,7 @@ impl MetalApp {
             } else {
                 Updates::from_release_feed()
             },
+            window: None,
         };
         if let Some(backup) = unreadable {
             app.settings_ui.feedback_message = Some(format!(
@@ -1171,5 +1173,11 @@ impl eframe::App for MetalApp {
             _ => 1000,
         };
         ctx.request_repaint_after(std::time::Duration::from_millis(wait));
+    }
+
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        if let Some(window) = self.window.as_mut() {
+            window.keep(storage);
+        }
     }
 }

@@ -6,7 +6,8 @@ use metal_ui::ipc_client::daemon_is_reachable;
 use metal_ui::jobs::Then;
 use metal_ui::qa_seed::seed_qa_clips;
 use metal_ui::startup::{
-    is_already_open, keep_running_while_hidden, show_open_copy, start_hidden, TRAY_FLAG,
+    is_already_open, keep_running_while_hidden, show_open_copy, start_hidden, WindowMemory,
+    MIN_SIZE, TRAY_FLAG, USUAL_SIZE,
 };
 use metal_ui::updates::{remove_startup_entry, UpdateStatus};
 use metal_ui::views::settings::SettingsSection;
@@ -49,17 +50,14 @@ fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(APP_NAME)
-            .with_inner_size([1280.0, 760.0])
-            .with_min_inner_size([1024.0, 640.0])
+            .with_inner_size(USUAL_SIZE)
+            .with_min_inner_size(MIN_SIZE)
             .with_decorations(false)
             .with_transparent(false)
             .with_active(!in_tray),
         // QA captures need a predictable size and must not read or overwrite the real window state.
         persist_window: qa_screen.is_none(),
-        persistence_path: qa_screen
-            .as_ref()
-            .and(clips_dir.as_ref())
-            .map(|dir| dir.join("qa-window.ron")),
+        persistence_path: clips_dir.as_ref().map(|dir| dir.join("qa-window.ron")),
         ..Default::default()
     };
 
@@ -71,6 +69,7 @@ fn main() -> eframe::Result<()> {
             metal_ui::theme::apply_theme(&cc.egui_ctx);
             let mut app = MetalApp::new(clips_dir);
             app.tray.attach_event_handlers(cc.egui_ctx.clone(), app.jobs.clone());
+            app.window = WindowMemory::new(cc);
             keep_running_while_hidden(cc);
             if in_tray {
                 start_hidden(cc);
