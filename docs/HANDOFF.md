@@ -18,14 +18,14 @@ Never commit to `main`; it's merged only when the owner says so. The owner runs 
 
 | Commit | What was added |
 |---|---|
-| `258efc3` | Audio stored as a list of named tracks. Every phase starts here |
-| `df3277e` | Phase 6: web gallery |
-| `91cb062` | Phase 2: bookmarks, screenshots, noise gate, push-to-talk, HUD |
-| `d2e37e3` | Plain F keys as default hotkeys |
-| `1902ccf` | Phase 3: favourites, tags, storage limit, job queue, sharing |
-| `48c5bfc` | Phase 1: separate voice track, start with Windows |
-| `1f4c907` | Phase 5: encoder fallback, updates, packaging, CI |
-| `5cd9cd4` | Phase 4: editor, blur, 9:16, GIF/WebP, all connected |
+| `de37db8` | Audio stored as a list of named tracks. Every phase starts here |
+| `284a654` | Phase 6: web gallery |
+| `200477e` | Phase 2: bookmarks, screenshots, noise gate, push-to-talk, HUD |
+| `af12fb4` | Plain F keys as default hotkeys |
+| `9edaa9c` | Phase 3: favourites, tags, storage limit, job queue, sharing |
+| `0f497e0` | Phase 1: separate voice track, start with Windows |
+| `610aa67` | Phase 5: encoder fallback, updates, packaging, CI |
+| `c1f358f` | Phase 4: editor, blur, 9:16, GIF/WebP, all connected |
 
 ## Rules that must hold
 
