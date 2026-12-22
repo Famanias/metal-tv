@@ -4,6 +4,7 @@ use metal_core::brand::APP_NAME;
 use metal_ui::app::{ActiveRoute, MetalApp};
 use metal_ui::ipc_client::daemon_is_reachable;
 use metal_ui::qa_seed::seed_qa_clips;
+use metal_ui::startup::{keep_running_while_hidden, start_hidden, TRAY_FLAG};
 use metal_ui::views::settings::SettingsSection;
 use metal_ui::win_shell::spawn_sibling_daemon;
 use std::path::PathBuf;
@@ -11,11 +12,13 @@ use std::path::PathBuf;
 fn main() -> eframe::Result<()> {
     let mut clips_dir: Option<PathBuf> = None;
     let mut qa_screen: Option<String> = None;
+    let mut in_tray = false;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--clips-dir" => clips_dir = args.next().map(PathBuf::from),
             "--qa-screen" => qa_screen = args.next(),
+            TRAY_FLAG => in_tray = true,
             _ => {}
         }
     }
@@ -31,7 +34,8 @@ fn main() -> eframe::Result<()> {
             .with_inner_size([1280.0, 760.0])
             .with_min_inner_size([1024.0, 640.0])
             .with_decorations(false)
-            .with_transparent(false),
+            .with_transparent(false)
+            .with_active(!in_tray),
         // QA captures need a predictable size and must not read or overwrite the real window state.
         persist_window: qa_screen.is_none(),
         persistence_path: qa_screen
@@ -49,6 +53,10 @@ fn main() -> eframe::Result<()> {
             metal_ui::theme::apply_theme(&cc.egui_ctx);
             let mut app = MetalApp::new(clips_dir);
             app.tray.attach_event_handlers(cc.egui_ctx.clone());
+            keep_running_while_hidden(cc);
+            if in_tray {
+                start_hidden(cc);
+            }
 
             if let Some(screen) = qa_screen.as_deref() {
                 match screen {

@@ -4,6 +4,7 @@ pub mod icons;
 pub mod ipc_client;
 pub mod player;
 pub mod qa_seed;
+pub mod startup;
 pub mod theme;
 pub mod tray;
 pub mod views;

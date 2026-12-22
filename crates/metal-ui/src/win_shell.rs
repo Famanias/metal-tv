@@ -2,9 +2,9 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{ERROR_CANCELLED, HANDLE, HWND, RPC_E_CHANGED_MODE};
+use windows::Win32::Foundation::{BOOL, ERROR_CANCELLED, HANDLE, HWND, RPC_E_CHANGED_MODE};
 use windows::Win32::Graphics::Dwm::{
-    DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+    DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_CLOAK, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
 };
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER,
@@ -52,6 +52,7 @@ pub fn restore_main_window(window_title: &str) -> bool {
     unsafe {
         if let Ok(hwnd) = FindWindowW(PCWSTR::null(), PCWSTR(wide.as_ptr())) {
             if !hwnd.0.is_null() {
+                set_cloaked(hwnd, false);
                 let _ = ShowWindow(hwnd, SW_SHOW);
                 let _ = ShowWindow(hwnd, SW_RESTORE);
                 let _ = SetForegroundWindow(hwnd);
@@ -60,6 +61,19 @@ pub fn restore_main_window(window_title: &str) -> bool {
         }
     }
     false
+}
+
+/// Keeps a window off the screen and taskbar even while it's technically visible.
+pub fn set_cloaked(hwnd: HWND, cloaked: bool) {
+    let value = BOOL::from(cloaked);
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAK,
+            std::ptr::addr_of!(value).cast(),
+            std::mem::size_of_val(&value) as u32,
+        );
+    }
 }
 
 /// Applies Windows 11 DWM rounded corners and `#262A33` border color to an opaque frameless window.

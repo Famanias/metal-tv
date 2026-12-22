@@ -13,6 +13,7 @@ egui.workspace = true
 egui_extras.workspace = true
 image.workspace = true
 cpal.workspace = true
+raw-window-handle.workspace = true
 tray-icon.workspace = true
 chrono.workspace = true
 uuid.workspace = true
@@ -25,4 +26,5 @@ tracing-subscriber.workspace = true
 windows.workspace = true
 
 [dev-dependencies]
+metal-daemon = { path = "../metal-daemon" }
 tempfile.workspace = true
