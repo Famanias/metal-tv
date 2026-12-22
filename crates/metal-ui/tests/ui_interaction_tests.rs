@@ -457,3 +457,47 @@ fn trim_handle_stays_grabbed_through_a_fast_drag() {
     assert!((v.trim_start_secs - start).abs() < 1e-6);
     assert!(v.playhead_secs > 70.0);
 }
+
+#[test]
+fn clicking_a_bookmark_seeks_to_it_and_exports_keep_only_their_own() {
+    use metal_ui::views::viewer::events_between;
+    let dir = tempdir().unwrap();
+    let (ctx, mut app) = open_first_clip(dir.path());
+    // The first clip is 120 s with a bookmark at 30 s. The strip runs from x=34 to x=1246, and
+    // y=576 is on the flags along its bottom edge.
+    let x = 34.0 + (1246.0 - 34.0) * 0.25;
+    click_at(&ctx, &mut app, Pos2::new(x + 5.0, 576.0));
+    assert_eq!(app.viewer.as_ref().unwrap().playhead_secs, 30.0);
+    // Above the flag it's an ordinary click.
+    click_at(&ctx, &mut app, Pos2::new(x + 5.0, 550.0));
+    assert!((app.viewer.as_ref().unwrap().playhead_secs - 30.5).abs() < 0.3);
+
+    let kept = events_between(&app.clips[0].events, 20.0, 60.0);
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].at_ms, 10_000);
+}
+
+#[test]
+fn settings_with_a_duplicate_hotkey_are_not_saved() {
+    let dir = tempdir().unwrap();
+    let mut app = MetalApp::new(Some(dir.path().to_path_buf()));
+    app.route = ActiveRoute::Settings;
+    app.settings_ui.active_section = SettingsSection::Hotkeys;
+    app.config.bookmark_hotkey = "F8".into();
+    let ctx = egui::Context::default();
+    apply_theme(&ctx);
+    let save = |app: &mut MetalApp| {
+        for y in (250..=460).step_by(8) {
+            if app.settings_ui.feedback_message.is_some() {
+                break;
+            }
+            click_at(&ctx, app, Pos2::new(290.0, y as f32));
+        }
+        app.settings_ui.feedback_message.take().expect("Save Settings was not found")
+    };
+    assert!(save(&mut app).starts_with("Not saved: F8 is used for both"));
+    assert!(!app.config_path.exists());
+    app.config.bookmark_hotkey = "Ctrl+F9".into();
+    assert_eq!(save(&mut app), "Settings saved and synced.");
+    assert!(app.config_path.exists());
+}

@@ -331,7 +331,6 @@ fn bookmarks_end_up_in_the_recording_even_after_a_crash() {
 #[test]
 fn screenshot_is_the_captured_picture_at_full_size() {
     let dir = tempdir().unwrap();
-
     let (mut engine, world) = engine(dir.path(), ffmpeg(), |_| {});
     assert_eq!(engine.take_screenshot().err().as_deref(), Some("Replay buffer is not active"));
     engine.start_replay();

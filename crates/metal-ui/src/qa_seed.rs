@@ -1,6 +1,6 @@
 use chrono::{Duration, Utc};
 use metal_core::library::FsLibraryStore;
-use metal_core::models::{AudioTrack, ClipMetadata};
+use metal_core::models::{AudioTrack, ClipMetadata, SessionEvent};
 use metal_core::traits::LibraryStore;
 use std::path::Path;
 
@@ -46,6 +46,14 @@ pub fn seed_qa_clips(dir: &Path) -> Result<Vec<ClipMetadata>, String> {
             thumbnail_path: Some(thumb),
             is_full_recording: is_session,
             tracks: AudioTrack::from_names(&["Full Mix", "Game Audio", "Voice Chat", "Microphone"]),
+            events: [0.25, 0.7]
+                .map(|at| SessionEvent {
+                    at_ms: (dur * at * 1000.0) as u64,
+                    kind: "bookmark".into(),
+                    source: "hotkey".into(),
+                    label: String::new(),
+                })
+                .into(),
             made_by_us: true,
             ..ClipMetadata::default()
         };

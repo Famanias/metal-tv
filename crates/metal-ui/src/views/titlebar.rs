@@ -24,6 +24,7 @@ pub fn format_status_pill(
     daemon_online: bool,
     clip_hotkey: &str,
 ) -> (egui::Color32, String) {
+    let clip_hotkey = if clip_hotkey.is_empty() { "No hotkey" } else { clip_hotkey };
     if !daemon_online {
         return (TEXT_MUTED, "Daemon Offline • Local Library".to_string());
     }

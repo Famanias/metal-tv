@@ -12,15 +12,16 @@ use crate::views::library::{
 };
 use crate::views::prep_share::{show_prep_share_modal, PrepShareAction, SharePlatform};
 use crate::views::settings::{
-    show_settings, show_settings_rail, SettingsAction, SettingsUiState, RAIL_W,
+    show_settings, show_settings_rail, SettingsAction, SettingsSection, SettingsUiState, RAIL_W,
 };
 use crate::views::storage_modal::{show_storage_modal, StorageModalAction};
 use crate::views::titlebar::{show_titlebar, TitlebarAction, TitlebarPage};
-use crate::views::viewer::{show_viewer, ViewerAction, ViewerState};
+use crate::views::viewer::{events_between, show_viewer, ViewerAction, ViewerState};
 use crate::win_shell::{
     copy_file_to_clipboard_hdrop, open_url, pick_folder_dialog, reveal_in_explorer,
 };
 use metal_core::config::{default_config_path, AppConfig};
+use metal_core::hotkeys::key_problem;
 use metal_core::ipc::IpcRequest;
 use metal_core::library::FsLibraryStore;
 use metal_core::models::{AudioTrack, CaptureStatus, ClipMetadata, ExportRequest, TrackKind};
@@ -303,6 +304,7 @@ impl MetalApp {
             tracks: vec![AudioTrack::new(TrackKind::Mix, 0)],
             is_full_recording: false,
             made_by_us: true,
+            events: events_between(&clip.events, v.trim_start_secs, v.trim_end_secs),
             ..clip.clone()
         };
 
@@ -699,6 +701,18 @@ impl MetalApp {
                     }
                 }
                 ActiveRoute::Settings => {
+                    // The usual two seconds between updates is too slow for a level meter.
+                    if self.daemon_online
+                        && self.config.noise_gate
+                        && self.settings_ui.active_section == SettingsSection::AudioTracks
+                    {
+                        let now = ctx.input(|i| i.time);
+                        if now - self.settings_ui.level_asked_at >= 0.1 {
+                            self.settings_ui.level_asked_at = now;
+                            self.ipc.send_async(IpcRequest::GetStatus);
+                        }
+                        ctx.request_repaint_after(std::time::Duration::from_millis(100));
+                    }
                     match show_settings(
                         ui,
                         &mut self.config,
@@ -706,6 +720,10 @@ impl MetalApp {
                         &self.status,
                         self.daemon_online,
                     ) {
+                        SettingsAction::SaveAndSync if key_problem(&self.config).is_some() => {
+                            self.settings_ui.feedback_message =
+                                key_problem(&self.config).map(|p| format!("Not saved: {p}"));
+                        }
                         SettingsAction::SaveAndSync => {
                             let save_res = self.config.save_atomic(&self.config_path);
                             self.ipc.send_async(IpcRequest::UpdateConfig {

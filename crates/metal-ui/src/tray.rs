@@ -98,10 +98,14 @@ impl TrayHandle {
     }
 
     pub fn try_create(clip_hotkey: &str, record_hotkey: &str) -> Self {
+        let with_key = |label: &str, key: &str| match key {
+            "" => label.to_string(),
+            key => format!("{label} ({key})"),
+        };
         let open_item = MenuItem::new(format!("Open {APP_NAME}"), true, None);
-        let save_item = MenuItem::new(format!("Save Replay ({clip_hotkey})"), true, None);
+        let save_item = MenuItem::new(with_key("Save Replay", clip_hotkey), true, None);
         let record_item = MenuItem::new(
-            format!("Start / Stop Recording ({record_hotkey})"),
+            with_key("Start / Stop Recording", record_hotkey),
             true,
             None,
         );
@@ -125,7 +129,7 @@ impl TrayHandle {
             .ok()
             .and_then(|ic| {
                 TrayIconBuilder::new()
-                    .with_tooltip(format!("{APP_NAME} — Replay Active ({clip_hotkey})"))
+                    .with_tooltip(with_key(&format!("{APP_NAME} — Replay Active"), clip_hotkey))
                     .with_menu(Box::new(menu))
                     .with_icon(ic)
                     .build()

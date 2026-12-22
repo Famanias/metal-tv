@@ -22,4 +22,5 @@ cargo build --workspace --release
 
 - `metal-toast.exe --dump-png <path>` — Renders the corner toast headlessly to a PNG file.
 - `metal-ui.exe --clips-dir <path> --qa-screen <empty|library|viewer|prep-share|settings>` — Launches directly into any screen with deterministic seeded clips.
-- `metal-daemon.exe --pipe <named-pipe>` — Runs an isolated daemon instance on a custom named pipe for smoke testing.
+- `metal-daemon.exe --pipe <named-pipe> --config <config.toml>` — Runs an isolated daemon on its own pipe with its own settings. Its log goes beside the settings file.
+- `metal-toast.exe --hud <named-pipe> --corner <top_left|top_right|bottom_left|bottom_right>` — Shows the status HUD for the recorder on that pipe until it goes away.

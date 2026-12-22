@@ -13,7 +13,9 @@ use egui::{
     vec2, Align, Color32, CornerRadius, FontId, Layout, Pos2, Rect, Sense, Stroke, StrokeKind,
     TextureHandle, Ui, UiBuilder,
 };
-use metal_core::models::{AudioTrack, ClipMetadata, EncoderKind, ExportTarget, TrackKind};
+use metal_core::models::{
+    AudioTrack, ClipMetadata, EncoderKind, ExportTarget, SessionEvent, TrackKind,
+};
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -96,6 +98,7 @@ const TRACK_ROW_H: f32 = 30.0;
 /// Height of the audio and export cards with two tracks or fewer.
 const CARDS_H: f32 = 112.0;
 const HANDLE_W: f32 = 10.0;
+const MARKER_H: f32 = 14.0;
 
 fn paint_panel(ui: &Ui, rect: Rect) {
     ui.painter().rect(
@@ -252,6 +255,19 @@ fn transport(ui: &mut Ui, clip: &ClipMetadata, state: &mut ViewerState, action: 
     });
 }
 
+/// The events inside a trimmed range, timed from its start.
+pub fn events_between(events: &[SessionEvent], start: f64, end: f64) -> Vec<SessionEvent> {
+    let (start, end) = ((start * 1000.0) as u64, (end * 1000.0) as u64);
+    events
+        .iter()
+        .filter(|e| (start..=end).contains(&e.at_ms))
+        .map(|e| SessionEvent {
+            at_ms: e.at_ms - start,
+            ..e.clone()
+        })
+        .collect()
+}
+
 fn show_timeline(
     ui: &mut Ui,
     panel: Rect,
@@ -272,6 +288,16 @@ fn show_timeline(
     let x_of = |secs: f64| strip.left() + (secs / total).clamp(0.0, 1.0) as f32 * strip.width();
     let secs_at =
         |x: f32| f64::from(((x - strip.left()) / strip.width().max(1.0)).clamp(0.0, 1.0)) * total;
+
+    // Event markers are flags along the bottom edge of the strip.
+    let event_secs = |e: &SessionEvent| (e.at_ms as f64 / 1000.0).min(total);
+    let marker_at = |pos: Pos2| {
+        let away = |e: &SessionEvent| (x_of(event_secs(e)) - pos.x).abs();
+        clip.events
+            .iter()
+            .filter(|e| pos.y >= strip.bottom() - MARKER_H && away(e) <= 7.0)
+            .min_by(|a, b| away(a).total_cmp(&away(b)))
+    };
 
     // Input first, so what's painted below is never a frame behind the pointer.
     let near = |x: f32| {
@@ -294,7 +320,8 @@ fn show_timeline(
     let hover_target = resp.hover_pos().map(|p| near(p.x));
     if (resp.dragged() || resp.clicked()) && strip.width() > 1.0 {
         if let Some(pos) = resp.interact_pointer_pos() {
-            let secs = secs_at(pos.x);
+            let marker = marker_at(pos).filter(|_| resp.clicked());
+            let secs = marker.map_or_else(|| secs_at(pos.x), event_secs);
             let target = if resp.clicked() {
                 TimelineDrag::Playhead
             } else {
@@ -382,6 +409,22 @@ fn show_timeline(
         }
     }
 
+    for event in &clip.events {
+        let (x, bottom) = (x_of(event_secs(event)), strip.bottom());
+        p.vline(x, strip.y_range(), Stroke::new(1.0_f32, ACCENT_AMBER));
+        p.add(egui::Shape::convex_polygon(
+            vec![
+                Pos2::new(x - 5.0, bottom),
+                Pos2::new(x - 5.0, bottom - MARKER_H + 5.0),
+                Pos2::new(x, bottom - MARKER_H),
+                Pos2::new(x + 5.0, bottom - MARKER_H + 5.0),
+                Pos2::new(x + 5.0, bottom),
+            ],
+            ACCENT_AMBER,
+            Stroke::new(1.0_f32, BG_CANVAS),
+        ));
+    }
+
     // Playhead
     let x = x_of(state.playhead_secs);
     p.vline(
@@ -402,9 +445,20 @@ fn show_timeline(
     // Time under the pointer. Hovering never moves the playhead.
     state.hover_secs = None;
     if let Some(pos) = resp.hover_pos() {
-        let secs = secs_at(pos.x);
+        let marker = marker_at(pos);
+        let secs = marker.map_or_else(|| secs_at(pos.x), event_secs);
         state.hover_secs = Some(secs);
-        let x = pos.x.clamp(strip.left(), strip.right());
+        let x = x_of(secs);
+        let time = format_timestamp_precise(secs);
+        let text = match marker {
+            Some(e) if !e.label.is_empty() => format!("{} • {time}", e.label),
+            Some(e) if e.kind == "bookmark" => format!("Bookmark • {time}"),
+            Some(e) => format!("{} • {time}", e.kind),
+            None => time,
+        };
+        let text = fit_text(ui, &text, mono(11.0), TEXT_PRIMARY, 260.0);
+        let tip_w = (text.size().x + 16.0).max(72.0);
+        let p = ui.painter();
         p.vline(
             x,
             strip.y_range(),
@@ -412,10 +466,10 @@ fn show_timeline(
         );
         let tip = Rect::from_center_size(
             Pos2::new(
-                x.clamp(panel.left() + 36.0, panel.right() - 36.0),
+                x.clamp(panel.left() + tip_w * 0.5, panel.right() - tip_w * 0.5),
                 panel.top() - 13.0,
             ),
-            vec2(72.0, 20.0),
+            vec2(tip_w, 20.0),
         );
         p.rect(
             tip,
@@ -424,13 +478,8 @@ fn show_timeline(
             Stroke::new(1.0_f32, BORDER_ACTIVE),
             StrokeKind::Inside,
         );
-        p.text(
-            tip.center(),
-            egui::Align2::CENTER_CENTER,
-            format_timestamp_precise(secs),
-            mono(11.0),
-            TEXT_PRIMARY,
-        );
+        let left = tip.center().x - text.size().x * 0.5;
+        paint_text_left(ui, text, left, tip.center().y);
     }
 }
 

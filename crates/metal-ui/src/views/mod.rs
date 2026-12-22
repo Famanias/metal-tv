@@ -1,5 +1,6 @@
 pub mod delete_modal;
 pub mod empty_state;
+pub mod ingame_settings;
 pub mod library;
 pub mod prep_share;
 pub mod settings;
