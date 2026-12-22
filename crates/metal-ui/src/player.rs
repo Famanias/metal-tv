@@ -10,8 +10,9 @@ use metal_ffmpeg::waveform::Waveform;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Once};
 use std::time::{Duration, Instant};
+use windows::Win32::System::Com::CoIncrementMTAUsage;
 
 /// A still picture to decode: which request it is, what's on the timeline, and the moment.
 type StillRequest = (u64, Arc<Timeline>, f64);
@@ -62,8 +63,18 @@ impl Output {
         Self::Silent { _stop: stop }
     }
 
+    fn default_device() -> Option<cpal::Device> {
+        // cpal shares one COM object between threads, but only keeps COM on for the thread that made
+        // it. Once that thread ends, the next use crashes. This keeps COM on until the app closes.
+        static COM: Once = Once::new();
+        COM.call_once(|| {
+            let _ = unsafe { CoIncrementMTAUsage() };
+        });
+        cpal::default_host().default_output_device()
+    }
+
     fn open_device(mixer: &Arc<TrackMixer>) -> Option<cpal::Stream> {
-        let device = cpal::default_host().default_output_device()?;
+        let device = Self::default_device()?;
         let config = cpal::StreamConfig {
             channels: 2,
             sample_rate: cpal::SampleRate(SAMPLE_RATE),
@@ -193,5 +204,17 @@ impl ClipPlayer {
 
     pub fn is_same_clip(&self, path: &Path) -> bool {
         self.clip_path == path
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_sound_device_is_found_again_after_the_first_thread_ended() {
+        for _ in 0..3 {
+            std::thread::spawn(|| drop(Output::default_device())).join().unwrap();
+        }
     }
 }
