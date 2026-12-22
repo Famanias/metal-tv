@@ -46,7 +46,7 @@ Never commit to `main`; it's merged only when the owner says so. The owner runs 
 - **Pictures** (`metal-ffmpeg/render.rs`): the one place that builds filters, for preview, exports and GIFs. Boxes are hidden first.
 - **Jobs** (`metal-ui/jobs.rs`): exports, GIFs and uploads run one at a time. FFmpeg writes `.part` files, renamed once complete.
 - **Leaving the PC**: `check_may_leave` in `jobs.rs` runs before every copy or upload, and compares what the file hides with what the saved edits hide now. `MetalApp::shareable_file` does the same for "Reveal in Explorer".
-- **Files of a clip**: `COMPANION_SUFFIXES` in `library.rs`. Rename and delete work from it, so add new kinds there.
+- **Files of a clip**: `COMPANION_SUFFIXES` in `library.rs`. Rename and delete work from it, so add new kinds there. Deleting moves them to the Recycle Bin, or refuses if Windows can't (`metal-ui/recycle.rs`); only the storage limit deletes for good. The edit file of a clip with hidden parts stays behind, so a restored video keeps them hidden.
 - **Updates**: off until `UPDATE_REPO` in `brand.rs` is set. Refused while recording or while a job runs.
 
 ## Checks

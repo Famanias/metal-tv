@@ -1,4 +1,4 @@
-use crate::edit::EditList;
+use crate::edit::{original_is_shareable, EditList};
 use crate::models::{AudioTrack, ClipMetadata, TrackKind};
 use crate::sanitize::{resolve_unique_path, sanitize_filename_segment};
 use crate::traits::{LibraryStore, StoreError};
@@ -15,11 +15,12 @@ pub struct FsLibraryStore {
 const SIDECAR_SUFFIX: &str = ".meta.json";
 const THUMBNAIL_SUFFIX: &str = ".thumb.jpg";
 const WAVEFORM_SUFFIX: &str = ".peaks";
+const EDIT_SUFFIX: &str = ".edit.json";
 
 /// Files kept beside a clip, named `<clip>.mp4<suffix>`. Delete and rename both work from this
 /// list, so a new kind of file only has to be added here.
 pub const COMPANION_SUFFIXES: [&str; 5] =
-    [SIDECAR_SUFFIX, THUMBNAIL_SUFFIX, ".events.jsonl", ".edit.json", WAVEFORM_SUFFIX];
+    [SIDECAR_SUFFIX, THUMBNAIL_SUFFIX, ".events.jsonl", EDIT_SUFFIX, WAVEFORM_SUFFIX];
 
 /// What enforcing the storage limit came to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -253,12 +254,20 @@ impl FsLibraryStore {
         Ok(clip)
     }
 
-    fn delete_files(video_path: &Path) -> Result<(), StoreError> {
+    /// Removes the clip and the files beside it, except those ending in `keep`.
+    fn delete_files(
+        video_path: &Path,
+        keep: Option<&str>,
+        remove: impl Fn(&Path) -> std::io::Result<()>,
+    ) -> Result<(), StoreError> {
         if video_path.exists() {
-            wait_until_released(|| std::fs::remove_file(video_path))?;
+            wait_until_released(|| remove(video_path))?;
         }
-        for suffix in COMPANION_SUFFIXES {
-            let _ = std::fs::remove_file(Self::companion_path(video_path, suffix));
+        for suffix in COMPANION_SUFFIXES.into_iter().filter(|s| Some(*s) != keep) {
+            let companion = Self::companion_path(video_path, suffix);
+            if companion.exists() {
+                let _ = remove(&companion);
+            }
         }
         Ok(())
     }
@@ -287,7 +296,7 @@ impl FsLibraryStore {
                 .load_for_change(&clip.file_path)
                 .is_ok_and(|now| now.made_by_us && !now.favorite);
             // A clip that's open somewhere can't be deleted; carry on with the next one.
-            if deletable && Self::delete_files(&clip.file_path).is_ok() {
+            if deletable && Self::delete_files(&clip.file_path, None, |f| std::fs::remove_file(f)).is_ok() {
                 total = total.saturating_sub(clip.size_bytes);
                 removed += 1;
             }
@@ -389,9 +398,16 @@ impl LibraryStore for FsLibraryStore {
         Ok(updated)
     }
 
-    fn delete_clip(&self, clip: &ClipMetadata) -> Result<(), StoreError> {
+    fn delete_clip(
+        &self,
+        clip: &ClipMetadata,
+        remove: &dyn Fn(&Path) -> std::io::Result<()>,
+    ) -> Result<(), StoreError> {
         let _one_at_a_time = lock_clips();
-        Self::delete_files(&clip.file_path)
+        // The note of what has to stay hidden is left behind: someone may restore only the video,
+        // and without the note it would count as having nothing to hide.
+        let keep = (!original_is_shareable(&clip.file_path)).then_some(EDIT_SUFFIX);
+        Self::delete_files(&clip.file_path, keep, remove)
     }
 
     fn storage_usage_bytes(&self) -> Result<u64, StoreError> {

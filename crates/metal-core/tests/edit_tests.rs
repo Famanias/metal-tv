@@ -4,6 +4,7 @@ use metal_core::edit::{
 };
 use metal_core::library::FsLibraryStore;
 use metal_core::models::ClipMetadata;
+use metal_core::sanitize::resolve_unique_path;
 use metal_core::traits::LibraryStore;
 use tempfile::tempdir;
 
@@ -60,8 +61,12 @@ fn a_blurred_clip_is_never_shareable_and_stays_so_after_a_rename() {
     std::fs::write(EditList::path_for(&renamed.file_path), "{").unwrap();
     assert!(!original_is_shareable(&renamed.file_path));
 
-    store.delete_clip(&renamed).unwrap();
-    assert!(!EditList::path_for(&renamed.file_path).exists());
+    // Restoring only the video from the Recycle Bin must not show what was hidden.
+    store.delete_clip(&renamed, &|f| std::fs::remove_file(f)).unwrap();
+    assert!(!renamed.file_path.exists());
+    assert!(!original_is_shareable(&renamed.file_path));
+    // A new clip doesn't take over the deleted one's name, and with it the hidden parts.
+    assert!(resolve_unique_path(dir.path(), "ace", "mp4").ends_with("ace (2).mp4"));
 
     // Nothing left to remember means no file.
     edit.save(&video).unwrap();

@@ -10,7 +10,6 @@ pub enum DeleteModalAction {
     Confirm,
 }
 
-/// Deleting bypasses the Recycle Bin, so it always asks first.
 pub fn show_delete_modal(ctx: &egui::Context, clip: &ClipMetadata) -> DeleteModalAction {
     let (mut action, dismissed) = modal(ctx, "delete_modal", 380.0, |ui| {
         let mut action = DeleteModalAction::None;
@@ -30,7 +29,7 @@ pub fn show_delete_modal(ctx: &egui::Context, clip: &ClipMetadata) -> DeleteModa
             .color(TEXT_PRIMARY),
         );
         ui.label(
-            RichText::new("The video file is removed from your PC. This can't be undone.")
+            RichText::new("It goes to the Recycle Bin, so you can still get it back.")
                 .color(TEXT_SECONDARY),
         );
         ui.add_space(14.0);

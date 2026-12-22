@@ -2,6 +2,7 @@ use crate::audio_player::TrackMixer;
 use crate::ipc_client::{shut_down_recorder, BackgroundDaemonClient, DaemonIpcClient};
 use crate::jobs::{Desktop, ExportJob, JobQueue, JobState, Then};
 use crate::player::ClipPlayer;
+use crate::recycle::recycle;
 use crate::share::check_setup;
 use crate::share::secrets::{Secret, SecretStore};
 use crate::startup::{is_hidden, set_launch_on_startup, WindowMemory};
@@ -1165,7 +1166,7 @@ impl MetalApp {
                         }
                         // Release the file before removing it.
                         self.player = None;
-                        match self.store.delete_clip(&clip) {
+                        match self.store.delete_clip(&clip, &|file| recycle(file).map(drop)) {
                             Err(e) => self.notice = Some(format!("Couldn't delete clip: {e}")),
                             Ok(()) => {
                                 self.clips.retain(|c| c.id != clip.id);

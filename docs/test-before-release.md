@@ -5,6 +5,7 @@ For the owner to go through once, when the features are done and before the firs
 ## Every day use
 
 - [ ] Right-click a clip: Open, Trim, Share, Copy, Show in folder, Rename, Add to favorites, Delete.
+- [ ] Delete a clip, then restore its files from the Recycle Bin: it's back in the library with its tags and edits.
 - [ ] Copy a clip from the right-click menu and paste it into Discord.
 - [ ] Click the X: Cancel keeps it open. Confirm closes the app and the recorder (check Task Manager).
 - [ ] Close it during a recording: the recording is in the library next time.

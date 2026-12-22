@@ -32,7 +32,12 @@ pub trait LibraryStore {
     fn list_clips(&self) -> Result<Vec<ClipMetadata>, StoreError>;
     fn save_sidecar(&self, clip: &ClipMetadata) -> Result<(), StoreError>;
     fn rename_clip(&self, clip: &ClipMetadata, new_title: &str) -> Result<ClipMetadata, StoreError>;
-    fn delete_clip(&self, clip: &ClipMetadata) -> Result<(), StoreError>;
+    /// Takes the clip out of the library, using `remove` on each of its files.
+    fn delete_clip(
+        &self,
+        clip: &ClipMetadata,
+        remove: &dyn Fn(&Path) -> std::io::Result<()>,
+    ) -> Result<(), StoreError>;
     fn storage_usage_bytes(&self) -> Result<u64, StoreError>;
     fn root_dir(&self) -> &Path;
 }

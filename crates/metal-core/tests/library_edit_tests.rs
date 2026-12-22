@@ -103,6 +103,8 @@ fn rename_and_delete_take_every_file_of_the_clip() {
     for suffix in COMPANION_SUFFIXES.iter().filter(|s| **s != ".meta.json") {
         std::fs::write(FsLibraryStore::companion_path(&path, suffix), suffix).unwrap();
     }
+    // An edit that hides nothing. One that can't be read would be kept, in case it does.
+    std::fs::write(FsLibraryStore::companion_path(&path, ".edit.json"), r#"{"segments":[],"blur":[]}"#).unwrap();
     let listed = store.list_clips().unwrap()[0].clone();
     // Tagged after it was listed: renaming with the older copy must keep the tag.
     store.update_clip(&path, |c| c.tags.push("ace".into())).unwrap();
@@ -117,7 +119,7 @@ fn rename_and_delete_take_every_file_of_the_clip() {
         assert!(FsLibraryStore::companion_path(&renamed.file_path, suffix).exists());
     }
 
-    store.delete_clip(&renamed).unwrap();
+    store.delete_clip(&renamed, &|f| std::fs::remove_file(f)).unwrap();
     assert_eq!(files(), 0);
 }
 

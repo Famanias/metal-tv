@@ -1,3 +1,4 @@
+use crate::edit::EditList;
 use std::path::{Path, PathBuf};
 
 const RESERVED_WINDOWS_NAMES: &[&str] = &[
@@ -45,16 +46,18 @@ pub fn build_clip_filename(game: &str, timestamp: chrono::DateTime<chrono::Local
 }
 
 /// Resolves a unique path in `dir` by appending ` (2)`, ` (3)`, etc. if `stem.ext` already exists.
+/// A name also counts as taken while a deleted clip's note of its hidden parts is still there.
 pub fn resolve_unique_path(dir: &Path, stem: &str, ext: &str) -> PathBuf {
     let safe_stem = sanitize_filename_segment(stem);
     let clean_ext = ext.trim_start_matches('.');
+    let taken = |path: &Path| path.exists() || EditList::path_for(path).exists();
     let first = dir.join(format!("{safe_stem}.{clean_ext}"));
-    if !first.exists() {
+    if !taken(&first) {
         return first;
     }
     for n in 2..=9999 {
         let candidate = dir.join(format!("{safe_stem} ({n}).{clean_ext}"));
-        if !candidate.exists() {
+        if !taken(&candidate) {
             return candidate;
         }
     }

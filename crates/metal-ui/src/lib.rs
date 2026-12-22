@@ -7,6 +7,7 @@ pub mod jobs;
 pub mod playback;
 pub mod player;
 pub mod qa_seed;
+pub mod recycle;
 pub mod share;
 pub mod startup;
 pub mod theme;
