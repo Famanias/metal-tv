@@ -9,7 +9,7 @@ Nothing here has run for real yet: no release has been made, and the workflows h
 | **Name.** Keep "Metal TV" or choose another | `APP_NAME` and the other names in `crates/metal-core/src/brand.rs` | Settings, clips and the startup entry are filed under it |
 | **Install identity** | `PACK_ID` in `brand.rs` (now `MetalTV-App`) | Installed copies only find updates under the same ID, so it's fixed from the first release |
 | **Licence.** `Cargo.toml` and the Settings screen say MIT | Add a `LICENSE` file; change both if it isn't MIT | Packaging refuses to run without one |
-| **Repository public?** | GitHub settings, then `UPDATE_REPO` in `brand.rs`, and `repository` in `Cargo.toml`, which points to a repository that isn't ours | Update checks stay off until `UPDATE_REPO` is set. Installed copies can't see a private repository |
+| **Turn updates on** | `UPDATE_REPO` in `brand.rs` | Update checks stay off until `UPDATE_REPO` is set. Installed copies can't see a private repository |
 | **Signing** | See "Signing" | Without it, Windows SmartScreen warns people who install |
 | **App icon** | `--icon` in `packaging/package.ps1`, and in `metal-ui.exe` | There is none, so shortcuts show Windows' blank one |
 

@@ -14,7 +14,7 @@ version = "0.2.0"
 edition = "2021"
 rust-version = "1.85"
 license = "MIT"
-repository = "https://github.com/metal-tv/metal-tv"
+repository = "https://github.com/Famanias/metal-tv"
 
 [workspace.dependencies]
 metal-core = { path = "crates/metal-core" }

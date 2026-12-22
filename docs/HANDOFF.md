@@ -6,7 +6,7 @@ State on 2026-12-22, after all v2 phases were merged into `main`. The plan and i
 
 | Item | Place |
 |---|---|
-| Repository | `Famanias/metal-tv` on GitHub, public, no `LICENSE` file yet |
+| Repository | `Famanias/metal-tv` on GitHub, public, only `main`, no `LICENSE` file yet |
 | Main checkout | `E:\orca\workspaces\metal-tv`, branch `main` |
 | Work checkout | `E:\orca\workspaces\metal-tv-v1`, for work on branches. Its `target\release` is what the owner runs |
 | Settings and log | `%APPDATA%\MetalTV\config.toml`, `daemon.log` |
@@ -90,6 +90,5 @@ Also run for real on this PC with everything merged: the recorder with a pretend
 
 1. Final name, and the installer ID `PACK_ID`. The ID can't change after the first release.
 2. Licence. `Cargo.toml` and the app say MIT, but there's no `LICENSE` file.
-3. `repository` in `Cargo.toml` points to one that isn't ours.
-4. Whether Discord's 20 MB limit should be adjustable for boosted servers.
-5. Code signing and an app icon.
+3. Whether Discord's 20 MB limit should be adjustable for boosted servers.
+4. Code signing and an app icon.
