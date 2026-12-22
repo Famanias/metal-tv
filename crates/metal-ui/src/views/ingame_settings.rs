@@ -129,6 +129,26 @@ pub fn show_mic_card(
                  voice would be missing. Record a short test in that game first.",
             );
         }
+        let available = config.mic_enabled;
+        let mut listening = config.voice_clip && available;
+        ui.add_enabled_ui(available, |ui| {
+            toggle_row(ui, "Say \"Metal, clip that\" to Save a Clip", &mut listening);
+        });
+        if !available {
+            hint(ui, "Turn on the Microphone track to use this.");
+            return;
+        }
+        config.voice_clip = listening;
+        match &status.voice_clip_error {
+            Some(error) if listening && daemon_online => {
+                ui.label(RichText::new(error).size(12.0).color(STATUS_DANGER));
+            }
+            _ => hint(
+                ui,
+                "Listens while a replay is running, on this PC and in English only. With \
+                 push-to-talk, hold the key while you say it.",
+            ),
+        }
     });
 }
 

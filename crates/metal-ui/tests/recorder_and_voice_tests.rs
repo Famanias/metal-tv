@@ -3,6 +3,8 @@ use metal_core::ipc::{IpcRequest, IpcResponse};
 use metal_core::models::{CaptureState, CaptureStatus, VoiceStatus};
 use metal_daemon::ipc_server::run_ipc_server;
 use metal_ui::ipc_client::{replace_other_version, shut_down_recorder, DaemonIpcClient};
+use metal_ui::theme::apply_theme;
+use metal_ui::views::ingame_settings::show_mic_card;
 use metal_ui::views::settings::voice_state_label;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -103,4 +105,35 @@ fn voice_track_says_what_it_is_doing() {
     assert_eq!(label(&config, running(), true), "Stays in the game track");
     config.game_audio = GameAudio::OnlyGame;
     assert_eq!(label(&config, running(), true), "Not recorded");
+}
+
+#[test]
+fn voice_command_says_why_it_cannot_listen() {
+    let error = "English speech recognition isn't installed in Windows";
+    let status = CaptureStatus {
+        voice_clip_error: Some(error.into()),
+        ..CaptureStatus::default()
+    };
+    let shown = |config: &mut AppConfig| {
+        let ctx = egui::Context::default();
+        apply_theme(&ctx);
+        let drawn = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| show_mic_card(ui, config, &status, true));
+        });
+        let text = drawn.shapes.iter().filter_map(|s| match &s.shape {
+            egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+            _ => None,
+        });
+        text.collect::<Vec<_>>().join("\n")
+    };
+    let mut config = AppConfig::default();
+    assert!(!config.voice_clip, "it listens all the time, so it's off until chosen");
+    assert!(!shown(&mut config).contains(error), "nothing to report while it's off");
+    config.voice_clip = true;
+    assert!(shown(&mut config).contains(error));
+
+    config.mic_enabled = false;
+    let text = shown(&mut config);
+    assert!(text.contains("Turn on the Microphone track to use this.") && !text.contains(error));
+    assert!(config.voice_clip, "the choice is kept for when the microphone is back on");
 }
