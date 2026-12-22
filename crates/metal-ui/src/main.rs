@@ -3,6 +3,7 @@
 use metal_core::brand::APP_NAME;
 use metal_ui::app::{ActiveRoute, MetalApp};
 use metal_ui::ipc_client::daemon_is_reachable;
+use metal_ui::jobs::Then;
 use metal_ui::qa_seed::seed_qa_clips;
 use metal_ui::views::settings::SettingsSection;
 use metal_ui::win_shell::spawn_sibling_daemon;
@@ -48,7 +49,7 @@ fn main() -> eframe::Result<()> {
             egui_extras::install_image_loaders(&cc.egui_ctx);
             metal_ui::theme::apply_theme(&cc.egui_ctx);
             let mut app = MetalApp::new(clips_dir);
-            app.tray.attach_event_handlers(cc.egui_ctx.clone());
+            app.tray.attach_event_handlers(cc.egui_ctx.clone(), app.jobs.clone());
 
             if let Some(screen) = qa_screen.as_deref() {
                 match screen {
@@ -83,14 +84,29 @@ fn main() -> eframe::Result<()> {
                             app.show_prep_share = true;
                         }
                     }
-                    "settings" | "settings-audio" | "settings-hotkeys" | "settings-storage" => {
+                    "settings" | "settings-audio" | "settings-hotkeys" | "settings-storage"
+                    | "settings-share" => {
                         app.route = ActiveRoute::Settings;
                         app.settings_ui.active_section = match screen {
                             "settings-audio" => SettingsSection::AudioTracks,
                             "settings-hotkeys" => SettingsSection::Hotkeys,
                             "settings-storage" => SettingsSection::Storage,
+                            "settings-share" => SettingsSection::Share,
                             _ => SettingsSection::CaptureVideo,
                         };
+                    }
+                    // Two queued exports of the first clip. Seeded clips aren't real videos, so
+                    // theirs fail; use a folder with a real one to see progress.
+                    "jobs" => {
+                        if app.clips.is_empty() {
+                            let _ = seed_qa_clips(&app.config.clips_dir);
+                            app.refresh_library();
+                        }
+                        if let Some(first_id) = app.clips.first().map(|c| c.id.clone()) {
+                            app.open_clip_viewer(&first_id);
+                            app.export_current_clip(Then::Keep);
+                            app.export_current_clip(Then::Keep);
+                        }
                     }
                     "library-list" | "storage" | "delete" => {
                         if app.clips.is_empty() {

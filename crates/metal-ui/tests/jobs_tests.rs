@@ -1,0 +1,319 @@
+//! The job queue with real exports, and uploads to fake servers on this PC.
+
+use egui::{Event, Modifiers, PointerButton, Pos2, RawInput, Rect, ViewportCommand, ViewportEvent, ViewportId};
+use metal_core::config::ToastCorner;
+use metal_core::library::FsLibraryStore;
+use metal_core::models::{AudioTrack, ClipMetadata, ExportTarget, TrackKind};
+use metal_core::share::{ShareConfig, ShareService};
+use metal_core::traits::LibraryStore;
+use metal_ui::app::{ActiveRoute, MetalApp};
+use metal_ui::jobs::{Desktop, JobQueue, JobState, JobView, Then};
+use metal_ui::share::secrets::{Secret, SecretStore};
+use metal_ui::theme::apply_theme;
+use metal_ui::views::details::ClipEdit;
+use metal_ui::views::settings::SettingsSection;
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+use tempfile::{tempdir, TempDir};
+
+const TOKEN: &str = "sEcReT-tOkEn-12345";
+
+/// Everything the jobs would have put on the clipboard or screen. Filled by every test here, so
+/// each looks for its own text.
+static OUTSIDE: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+fn fake_desktop() -> Desktop {
+    Desktop {
+        copy_text: |text| {
+            OUTSIDE.lock().unwrap().push(format!("text {text}"));
+            Ok(())
+        },
+        copy_file: |file| {
+            OUTSIDE.lock().unwrap().push(format!("file {}", file.display()));
+            Ok(())
+        },
+        toast: |_: ToastCorner, title, subtitle, _, failed| {
+            OUTSIDE.lock().unwrap().push(format!("toast {title}|{subtitle}|{failed}"));
+        },
+    }
+}
+
+fn happened(text: &str) -> bool {
+    OUTSIDE.lock().unwrap().iter().any(|t| t.contains(text))
+}
+
+struct Setup {
+    app: MetalApp,
+    ctx: egui::Context,
+    dir: TempDir,
+}
+
+impl Drop for Setup {
+    fn drop(&mut self) {
+        self.app.jobs.cancel_all();
+        let _ = self.app.secrets.delete(ShareService::Http);
+    }
+}
+
+/// The app with one real clip, `secs` long, open in the viewer.
+fn setup(title: &str, secs: u32) -> Setup {
+    let dir = tempdir().unwrap();
+    let video = dir.path().join("clip.mp4");
+    let ffmpeg = metal_ffmpeg::discovery::discover_ffmpeg().expect("ffmpeg.exe required").ffmpeg;
+    let made = std::process::Command::new(ffmpeg)
+        .args(["-loglevel", "error", "-f", "lavfi", "-i"])
+        .arg(format!("testsrc2=duration={secs}:size=1280x720:rate=60"))
+        .args(["-f", "lavfi", "-i"])
+        .arg(format!("sine=duration={secs}"))
+        .args(["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p"])
+        .arg(&video)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let clip = ClipMetadata {
+        id: "clip".into(),
+        title: title.into(),
+        game: "VALORANT".into(),
+        created_at: chrono::Utc::now(),
+        duration_secs: f64::from(secs),
+        file_path: video,
+        tracks: vec![AudioTrack::new(TrackKind::Game, 0)],
+        tags: vec!["ace".into()],
+        favorite: true,
+        made_by_us: true,
+        ..ClipMetadata::default()
+    };
+    FsLibraryStore::new(dir.path().into()).save_sidecar(&clip).unwrap();
+
+    let mut app = MetalApp::new(Some(dir.path().into()));
+    app.secrets = SecretStore::named(&format!("MetalTV-test-{}", uuid::Uuid::new_v4()));
+    app.jobs = JobQueue::new(app.secrets.clone(), fake_desktop());
+    app.open_clip_viewer("clip");
+    app.viewer.as_mut().unwrap().target = ExportTarget::Original;
+    let ctx = egui::Context::default();
+    apply_theme(&ctx);
+    Setup { app, ctx, dir }
+}
+
+impl Setup {
+    fn frame(&mut self, events: Vec<Event>, closing: bool) -> Vec<ViewportCommand> {
+        let mut input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1280.0, 760.0))),
+            events,
+            ..Default::default()
+        };
+        if closing {
+            input.viewports.entry(ViewportId::ROOT).or_default().events.push(ViewportEvent::Close);
+        }
+        let mut out = self.ctx.run(input, |c| self.app.render_ui(c));
+        out.viewport_output.remove(&ViewportId::ROOT).map(|v| v.commands).unwrap_or_default()
+    }
+
+    fn click(&mut self, pos: Pos2) {
+        let button = |pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        self.frame(vec![Event::PointerMoved(pos)], false);
+        self.frame(vec![button(true)], false);
+        self.frame(vec![button(false)], false);
+    }
+
+    /// Runs frames until the newest job is as `wanted`, as the app would.
+    fn wait(&mut self, wanted: impl Fn(&JobView) -> bool) -> JobView {
+        let started = Instant::now();
+        loop {
+            self.frame(vec![], false);
+            let last = self.app.jobs.list().last().cloned();
+            if let Some(job) = last.as_ref().filter(|j| wanted(j)) {
+                return job.clone();
+            }
+            assert!(started.elapsed().as_secs() < 60, "stuck at {last:?}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn share_to(&mut self, url: String) {
+        self.app.config.share = ShareConfig {
+            service: ShareService::Http,
+            http_url: url,
+            ..ShareConfig::default()
+        };
+        self.app.secrets.save(ShareService::Http, &Secret(TOKEN.into())).unwrap();
+    }
+
+    fn exports(&self) -> Vec<PathBuf> {
+        let files = std::fs::read_dir(self.dir.path().join("exports")).into_iter().flatten();
+        files.map(|f| f.unwrap().path()).filter(|p| p.extension().is_some_and(|e| e == "mp4")).collect()
+    }
+}
+
+fn ended(job: &JobView) -> bool {
+    !job.is_active()
+}
+
+/// Answers each connection with the next status, after `read` bytes of the body.
+fn server(replies: Vec<(&'static str, usize)>) -> (String, std::thread::JoinHandle<Vec<Vec<u8>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/upload", listener.local_addr().unwrap());
+    let thread = std::thread::spawn(move || {
+        let mut bodies = vec![];
+        for (status, limit) in replies {
+            let (mut stream, _) = listener.accept().unwrap();
+            let (mut head, mut byte) = (Vec::new(), [0]);
+            while !head.ends_with(b"\r\n\r\n") {
+                stream.read_exact(&mut byte).unwrap();
+                head.push(byte[0]);
+            }
+            let head = String::from_utf8(head).unwrap();
+            let len = head.lines().find_map(|l| l.strip_prefix("Content-Length: ")).unwrap();
+            let mut body = vec![0; len.parse::<usize>().unwrap().min(limit)];
+            stream.read_exact(&mut body).unwrap();
+            bodies.push(body);
+            if !status.is_empty() {
+                let link = r#"{"url":"https://clips.example/42"}"#;
+                write!(stream, "HTTP/1.1 {status}\r\nContent-Length: {}\r\n\r\n{link}", link.len()).unwrap();
+            }
+        }
+        bodies
+    });
+    (url, thread)
+}
+
+#[test]
+fn an_export_is_saved_listed_and_not_a_favorite() {
+    let mut s = setup("Saved", 2);
+    s.app.export_current_clip(Then::Keep);
+    let job = s.wait(ended);
+    assert!(matches!(&job.state, JobState::Done { link: None, .. }), "{job:?}");
+    let started = Instant::now();
+    while s.app.clips.len() < 2 && started.elapsed().as_secs() < 5 {
+        s.frame(vec![], false);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let export = s.app.clips.iter().find(|c| c.id != "clip").unwrap();
+    assert_eq!(export.title, "Saved (export)");
+    assert!(export.made_by_us && export.tags == ["ace"]);
+    assert!(!export.favorite, "or the storage limit could never remove it");
+    assert!(!happened("Saved"), "nothing copied or announced");
+}
+
+#[test]
+fn queued_exports_run_in_turn_and_never_share_a_name() {
+    let mut s = setup("Twice", 2);
+    s.app.export_current_clip(Then::CopyFile);
+    s.app.export_current_clip(Then::CopyFile);
+    s.wait(|j| ended(j) && j.id == 2);
+    assert_eq!(s.exports().len(), 2);
+    assert!(happened("Twice_export.mp4") && happened("Twice_export (2).mp4"));
+}
+
+#[test]
+fn cancelling_an_export_leaves_nothing_behind_and_it_can_run_again() {
+    let mut s = setup("Cancelled", 20);
+    // Encoding takes long enough to be interrupted.
+    s.app.viewer.as_mut().unwrap().target = ExportTarget::Discord50Mb;
+    s.app.export_current_clip(Then::Keep);
+    s.app.export_current_clip(Then::Keep);
+    let running = |j: &JobView| matches!(j.state, JobState::Running { fraction, .. } if fraction > 0.0);
+    while !s.app.jobs.list().first().is_some_and(running) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    s.app.edit_clip("clip", ClipEdit::Title("Moved".into()));
+    assert!(s.app.notice.take().is_some(), "the file can't move while it's being exported");
+    s.app.jobs.cancel_all();
+    s.wait(ended);
+    while s.app.jobs.busy() {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(s.app.jobs.list().iter().all(|j| j.state == JobState::Cancelled));
+    assert!(s.exports().is_empty());
+
+    s.app.viewer.as_mut().unwrap().target = ExportTarget::Original;
+    let id = s.app.jobs.list()[1].id;
+    s.app.jobs.retry(id, &ShareConfig::default());
+    s.wait(|j| matches!(j.state, JobState::Done { .. }));
+    assert_eq!(s.exports().len(), 1);
+}
+
+#[test]
+fn an_interrupted_upload_is_tried_again_with_the_same_export() {
+    let mut s = setup("Upload me", 3);
+    let (url, server) = server(vec![("", 1000), ("201 Created", usize::MAX)]);
+    s.share_to(url);
+    s.app.share_current_clip();
+    let job = s.wait(ended);
+    let JobState::Failed(why) = &job.state else { panic!("{job:?}") };
+    assert!(why.contains("was lost") && !format!("{job:?}").contains(TOKEN));
+    assert!(happened("toast Upload failed|") && !happened("text https://clips.example/42"));
+    let exports = s.exports();
+    assert_eq!(exports.len(), 1);
+
+    s.app.jobs.retry(job.id, &s.app.config.share.clone());
+    let job = s.wait(ended);
+    let JobState::Done { link: Some(link), .. } = &job.state else { panic!("{job:?}") };
+    assert_eq!(link, "https://clips.example/42");
+    assert!(happened("text https://clips.example/42") && happened("toast Link copied|Upload me|false"));
+    assert_eq!(s.exports(), exports, "not exported twice");
+    let sent = server.join().unwrap().pop().unwrap();
+    assert_eq!(sent, std::fs::read(&exports[0]).unwrap(), "the export is what was uploaded");
+    assert_ne!(sent, std::fs::read(s.dir.path().join("clip.mp4")).unwrap());
+}
+
+#[test]
+fn closing_while_a_job_runs_asks_first() {
+    let mut s = setup("Busy", 20);
+    s.app.viewer.as_mut().unwrap().target = ExportTarget::Discord50Mb;
+    let cancels_close = |c: &Vec<ViewportCommand>| c.contains(&ViewportCommand::CancelClose);
+    assert!(!cancels_close(&s.frame(vec![], true)), "nothing to wait for");
+
+    s.app.export_current_clip(Then::Keep);
+    assert!(cancels_close(&s.frame(vec![], true)));
+    assert!(s.app.ask_quit && s.app.jobs.busy());
+    // "Quit Anyway", left of "Keep Running".
+    for y in [400.0, 410.0, 420.0, 430.0] {
+        if s.app.ask_quit {
+            s.click(Pos2::new(660.0, y));
+        }
+    }
+    assert!(!s.app.ask_quit, "the button wasn't where it was expected");
+    let started = Instant::now();
+    while !s.frame(vec![], false).contains(&ViewportCommand::Close) {
+        assert!(started.elapsed().as_secs() < 5);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(!cancels_close(&s.frame(vec![], true)));
+    assert!(s.exports().is_empty(), "the half-made export is gone");
+}
+
+#[test]
+fn saving_settings_puts_the_secret_only_in_credential_manager() {
+    let mut s = setup("Settings", 1);
+    s.app.route = ActiveRoute::Settings;
+    s.app.settings_ui.active_section = SettingsSection::Share;
+    s.app.config.share.service = ShareService::Discord;
+    s.frame(vec![], false);
+    let webhook = format!("https://discord.com/api/webhooks/111/{TOKEN}");
+    s.app.settings_ui.secret_draft = Secret(format!(" {webhook}\n"));
+    assert!(!format!("{:?}{:?}", s.app.settings_ui, s.app.config).contains(TOKEN));
+
+    s.click(Pos2::new(283.0, 282.0));
+    let stored = s.app.secrets.load(ShareService::Discord);
+    s.app.secrets.delete(ShareService::Discord).unwrap();
+    assert_eq!(stored, Ok(Some(Secret(webhook))));
+    assert_eq!(s.app.settings_ui.secret_draft, Secret::default(), "the field never shows it again");
+    assert!(s.app.settings_ui.secret_saved && s.app.share_problem.is_none());
+    for file in std::fs::read_dir(s.dir.path()).unwrap().map(|f| f.unwrap().path()) {
+        if file.is_file() {
+            let text = String::from_utf8_lossy(&std::fs::read(&file).unwrap()).into_owned();
+            assert!(!text.contains(TOKEN), "{}", file.display());
+        }
+    }
+    let config = std::fs::read_to_string(&s.app.config_path).unwrap();
+    assert!(config.contains("service = \"discord\""));
+}

@@ -2,6 +2,7 @@ pub mod app;
 pub mod audio_player;
 pub mod icons;
 pub mod ipc_client;
+pub mod jobs;
 pub mod player;
 pub mod qa_seed;
 pub mod share;

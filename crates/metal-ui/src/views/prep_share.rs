@@ -1,8 +1,11 @@
 use crate::icons::{ghost_icon_button, VectorIcon};
+use crate::jobs::JobView;
+use crate::share::{link_note, service_name};
 use crate::theme::{
     mono, semibold, ACCENT_AMBER, ACCENT_TINT, BG_CANVAS, BG_CONTROL, BG_HOVER, BORDER_ACTIVE,
     BORDER_SUBTLE, TEXT_PRIMARY, TEXT_SECONDARY,
 };
+use crate::views::jobs::{show_job, JobAction};
 use crate::views::viewer::{size_estimate, TARGET_OPTIONS};
 use crate::widgets::{
     elide_middle, fit_text, hint, modal, paint_text_left, section_label, segmented, Button,
@@ -13,6 +16,7 @@ use egui::{
     Ui, WidgetInfo, WidgetType,
 };
 use metal_core::models::{ClipMetadata, EncoderKind, ExportTarget};
+use metal_core::share::{ShareConfig, ShareService};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SharePlatform {
@@ -71,6 +75,8 @@ pub enum PrepShareAction {
     None,
     Close,
     CompressAndCopy,
+    Upload,
+    Job(JobAction),
     RevealInExplorer,
     OpenWebUploader,
 }
@@ -124,11 +130,17 @@ pub fn show_prep_share_modal(
     clip: &ClipMetadata,
     trimmed_secs: f64,
     encoder: EncoderKind,
-    exporting: bool,
     platform: &mut SharePlatform,
     target: &mut ExportTarget,
+    share: &ShareConfig,
+    // What still has to be set up before uploading.
+    share_problem: Option<&str>,
+    // The latest export or upload of this clip.
+    job: Option<&JobView>,
     status_msg: Option<&str>,
 ) -> PrepShareAction {
+    let sharing = share.service != ShareService::Off;
+    let exporting = job.is_some_and(JobView::is_active);
     let (mut action, dismissed) = modal(ctx, "prep_share_modal", MODAL_W, |ui| {
         let mut action = PrepShareAction::None;
 
@@ -150,8 +162,9 @@ pub fn show_prep_share_modal(
         });
         ui.label(
             RichText::new(format!(
-                "{} • {trimmed_secs:.1}s trimmed • Local export only",
-                clip.game
+                "{} • {trimmed_secs:.1}s trimmed{}",
+                clip.game,
+                if sharing { "" } else { " • Local export only" }
             ))
             .color(TEXT_SECONDARY),
         );
@@ -218,10 +231,28 @@ pub fn show_prep_share_modal(
             });
 
         ui.add_space(12.0);
+        if sharing {
+            section_label(ui, "SHARE A LINK");
+            ui.add_enabled_ui(!exporting && share_problem.is_none(), |ui| {
+                let label = format!("Upload to {} & Copy Link", service_name(share.service));
+                let upload = Button::new(ButtonKind::Primary, &label)
+                    .icon(VectorIcon::Upload)
+                    .width(MODAL_W)
+                    .height(38.0);
+                if ui.add(upload).clicked() {
+                    action = PrepShareAction::Upload;
+                }
+            });
+            match share_problem {
+                Some(problem) => hint(ui, &format!("Finish this in Settings, Sharing. {problem}")),
+                None => hint(ui, link_note(share)),
+            }
+            ui.add_space(8.0);
+        }
         section_label(ui, "ONE-CLICK LOCAL ACTIONS");
         ui.add_enabled_ui(!exporting, |ui| {
-            let label = if exporting { "Exporting..." } else { "Compress & Copy Video" };
-            let copy = Button::new(ButtonKind::Primary, label)
+            let kind = if sharing { ButtonKind::Secondary } else { ButtonKind::Primary };
+            let copy = Button::new(kind, "Compress & Copy Video")
                 .icon(VectorIcon::Clipboard)
                 .width(MODAL_W)
                 .height(38.0);
@@ -248,11 +279,16 @@ pub fn show_prep_share_modal(
         });
 
         ui.add_space(2.0);
-        match status_msg {
-            Some(msg) => {
+        match (job, status_msg) {
+            (Some(job), _) => {
+                if let Some(act) = show_job(ui, job) {
+                    action = PrepShareAction::Job(act);
+                }
+            }
+            (None, Some(msg)) => {
                 ui.label(RichText::new(msg).size(12.0).color(ACCENT_AMBER));
             }
-            None => hint(ui, "Copies the encoded MP4 to your clipboard, ready to paste."),
+            (None, None) => hint(ui, "Copies the encoded MP4 to your clipboard, ready to paste."),
         }
         action
     });

@@ -1,3 +1,4 @@
+use metal_core::config::ToastCorner;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -14,7 +15,7 @@ use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
 };
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
-use windows::Win32::System::Ole::CF_HDROP;
+use windows::Win32::System::Ole::{CF_HDROP, CF_UNICODETEXT};
 use windows::Win32::UI::Shell::{
     FileOpenDialog, IFileOpenDialog, ILCreateFromPathW, IShellItem, SHCreateItemFromParsingName,
     SHOpenFolderAndSelectItems, ShellExecuteW, DROPFILES, FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR,
@@ -93,11 +94,35 @@ pub fn copy_file_to_clipboard_hdrop(path: &Path) -> Result<(), String> {
     wide.push(0);
     wide.push(0);
 
-    let header_size = std::mem::size_of::<DROPFILES>();
+    let header = DROPFILES {
+        pFiles: std::mem::size_of::<DROPFILES>() as u32,
+        fWide: true.into(),
+        ..Default::default()
+    };
+    set_clipboard(u32::from(CF_HDROP.0), Some(header), &wide)
+}
+
+/// Copies plain text to the Windows clipboard.
+pub fn copy_text_to_clipboard(text: &str) -> Result<(), String> {
+    let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+    set_clipboard(u32::from(CF_UNICODETEXT.0), None, &wide)
+}
+
+fn set_clipboard(format: u32, header: Option<DROPFILES>, wide: &[u16]) -> Result<(), String> {
+    let header_size = header.map_or(0, |_| std::mem::size_of::<DROPFILES>());
     let total_bytes = header_size + wide.len() * 2;
 
     unsafe {
-        OpenClipboard(None).map_err(|e| format!("OpenClipboard failed: {e}"))?;
+        // Another app may be holding the clipboard for a moment.
+        let mut opened = OpenClipboard(None);
+        for _ in 0..10 {
+            if opened.is_ok() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            opened = OpenClipboard(None);
+        }
+        opened.map_err(|e| format!("OpenClipboard failed: {e}"))?;
         let _ = EmptyClipboard();
 
         let hglobal = GlobalAlloc(GMEM_MOVEABLE, total_bytes).map_err(|e| {
@@ -111,17 +136,14 @@ pub fn copy_file_to_clipboard_hdrop(path: &Path) -> Result<(), String> {
             return Err("GlobalLock returned null".into());
         }
 
-        let dropfiles = DROPFILES {
-            pFiles: header_size as u32,
-            fWide: true.into(),
-            ..Default::default()
-        };
-        std::ptr::write(ptr.cast::<DROPFILES>(), dropfiles);
+        if let Some(header) = header {
+            std::ptr::write(ptr.cast::<DROPFILES>(), header);
+        }
         let dest_wide = ptr.cast::<u8>().add(header_size).cast::<u16>();
         std::ptr::copy_nonoverlapping(wide.as_ptr(), dest_wide, wide.len());
         let _ = GlobalUnlock(hglobal);
 
-        let res = SetClipboardData(u32::from(CF_HDROP.0), HANDLE(hglobal.0));
+        let res = SetClipboardData(format, HANDLE(hglobal.0));
         let _ = CloseClipboard();
         res.map_err(|e| format!("SetClipboardData failed: {e}"))?;
     }
@@ -244,6 +266,25 @@ pub fn pick_folder_dialog(initial_dir: Option<&Path>) -> Result<Option<PathBuf>,
 
         Ok(Some(PathBuf::from(path_string)))
     }
+}
+
+/// Shows the corner notification with the sibling `metal-toast.exe`. `key` is what to press next.
+pub fn show_toast(corner: ToastCorner, title: &str, subtitle: &str, key: &str, failed: bool) {
+    let exe = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join("metal-toast.exe")));
+    let Some(exe) = exe.filter(|p| p.is_file()) else {
+        return;
+    };
+    let _ = Command::new(exe)
+        .creation_flags(CREATE_NO_WINDOW)
+        .args(["--title", title, "--subtitle", subtitle, "--hotkey", key])
+        .args(["--corner", corner.as_str()])
+        .args(failed.then_some("--failed"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
 }
 
 /// Launches the sibling `metal-daemon.exe` next to the current executable with no console window.

@@ -1,8 +1,10 @@
 use crate::icons::{icon_button, paint_icon, VectorIcon};
+use crate::share::secrets::Secret;
 use crate::theme::{
     mono, semibold, ACCENT_AMBER, BG_CONTROL, BG_HOVER, TEXT_MUTED,
     TEXT_PRIMARY, TEXT_SECONDARY,
 };
+use crate::views::share_settings::show_share_card;
 use crate::views::titlebar::format_status_pill;
 use crate::widgets::{
     combo, fit_text, form_row, hint, paint_text_left, panel_frame, primary_button,
@@ -22,6 +24,7 @@ pub enum SettingsSection {
     AudioTracks,
     Hotkeys,
     Storage,
+    Share,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,6 +53,10 @@ pub struct SettingsUiState {
     pub targets_version: u64,
     pub refreshing_targets: bool,
     pub feedback_message: Option<String>,
+    /// Secret being typed for the chosen sharing service, until the settings are saved.
+    pub secret_draft: Secret,
+    /// Whether that service has a saved one.
+    pub secret_saved: bool,
 }
 
 impl Default for SettingsUiState {
@@ -60,6 +67,8 @@ impl Default for SettingsUiState {
             targets_version: 0,
             refreshing_targets: false,
             feedback_message: None,
+            secret_draft: Secret::default(),
+            secret_saved: false,
         }
     }
 }
@@ -106,6 +115,7 @@ pub enum SettingsAction {
     OpenStorageModal,
     BrowseFolder,
     RefreshTargets,
+    RemoveShareSecret,
 }
 
 pub const RAIL_W: f32 = 208.0;
@@ -119,6 +129,7 @@ pub fn show_settings_rail(ui: &mut Ui, state: &mut SettingsUiState) {
         (SettingsSection::AudioTracks, VectorIcon::Sliders, "Audio Tracks"),
         (SettingsSection::Hotkeys, VectorIcon::Keyboard, "Hotkeys"),
         (SettingsSection::Storage, VectorIcon::HardDrive, "Storage"),
+        (SettingsSection::Share, VectorIcon::Upload, "Sharing"),
     ] {
         let active = state.active_section == section;
         let (rect, resp) =
@@ -199,6 +210,9 @@ pub fn show_settings(
                 SettingsSection::AudioTracks => show_audio_tracks_card(ui, config),
                 SettingsSection::Hotkeys => show_hotkeys_card(ui, config, status, daemon_online),
                 SettingsSection::Storage => show_storage_card(ui, config, &mut action),
+                SettingsSection::Share => {
+                    show_share_card(ui, &mut config.share, state, &mut action);
+                }
             }
 
             ui.add_space(10.0);
@@ -218,7 +232,7 @@ pub fn show_settings(
     action
 }
 
-fn card(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
+pub fn card(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
     panel_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
         section_label(ui, title);
@@ -227,7 +241,7 @@ fn card(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
     });
 }
 
-fn text_field(ui: &mut Ui, value: &mut String, width: f32) -> egui::Response {
+pub fn text_field(ui: &mut Ui, value: &mut String, width: f32) -> egui::Response {
     ui.scope(|ui| {
         ui.visuals_mut().extreme_bg_color = BG_CONTROL;
         ui.add_sized(
