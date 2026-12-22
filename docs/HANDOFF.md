@@ -65,7 +65,7 @@ metal-daemon.exe --pipe \\.\pipe\metal-tv-test --config C:\temp\test\config.toml
 metal-ui.exe --clips-dir C:\temp\clips --qa-screen viewer
 ```
 
-Screens: `empty`, `library`, `library-list`, `viewer`, `viewer-edit`, `viewer-blur`, `add-clip`, `prep-share`, `jobs`, `storage`, `delete`, `settings`, `settings-audio`, `settings-hotkeys`, `settings-storage`, `settings-share`, `settings-updates`.
+Screens: `empty`, `library`, `library-list`, `viewer`, `viewer-edit`, `viewer-blur`, `add-clip`, `prep-share`, `jobs`, `storage`, `delete`, `quit`, `settings`, `settings-audio`, `settings-hotkeys`, `settings-storage`, `settings-share`, `settings-updates`.
 
 Also run for real on this PC with everything merged: the recorder with a pretend game and voice app, all five hotkeys by real key presses, voice and game separated, and an 80-second export through the app with cuts, a joined clip and blur.
 

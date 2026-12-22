@@ -155,13 +155,14 @@ fn main() -> eframe::Result<()> {
                             ..Default::default()
                         }));
                     }
-                    "library-list" | "storage" | "delete" => {
+                    "library-list" | "storage" | "delete" | "quit" => {
                         if app.clips.is_empty() {
                             let _ = seed_qa_clips(&app.config.clips_dir);
                             app.refresh_library();
                         }
                         app.filter.grid_mode = screen != "library-list";
                         app.show_storage_modal = screen == "storage";
+                        app.ask_quit = screen == "quit";
                         if screen == "delete" {
                             app.pending_delete = app.clips.first().map(|c| c.id.clone());
                         }

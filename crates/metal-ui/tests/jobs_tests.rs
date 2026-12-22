@@ -268,6 +268,29 @@ fn an_interrupted_upload_is_tried_again_with_the_same_export() {
 }
 
 #[test]
+fn the_x_asks_before_shutting_down() {
+    let mut s = setup("Idle", 1);
+    let closes = |c: Vec<ViewportCommand>| c.contains(&ViewportCommand::Close);
+    let x = Pos2::new(1253.0, 25.0);
+    // Tries each height, as the buttons move with the length of the text.
+    let press = |s: &mut Setup, x: f32| {
+        for y in [400.0, 410.0, 420.0, 430.0] {
+            if s.app.ask_quit {
+                s.click(Pos2::new(x, y));
+            }
+        }
+        assert!(!s.app.ask_quit, "the button wasn't where it was expected");
+    };
+    s.click(x);
+    assert!(s.app.ask_quit);
+    press(&mut s, 795.0); // "Cancel"
+    assert!(!closes(s.frame(vec![], false)) && !closes(s.frame(vec![], false)));
+    s.click(x);
+    press(&mut s, 715.0); // "Confirm"
+    assert!(closes(s.frame(vec![], false)));
+}
+
+#[test]
 fn closing_while_a_job_runs_asks_first() {
     let mut s = setup("Busy", 20);
     s.app.viewer.as_mut().unwrap().target = ExportTarget::Discord50Mb;

@@ -10,6 +10,7 @@ use crate::theme::{
 use crate::widgets::{
     fit_text, modal, paint_text_left, primary_button, secondary_button, Button, ButtonKind,
 };
+use metal_core::brand::APP_NAME;
 use egui::{vec2, Align, Color32, FontId, Layout, Margin, Rect, RichText, Sense, Ui};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -127,20 +128,29 @@ pub enum QuitModalAction {
     QuitAnyway,
 }
 
-pub fn show_quit_modal(ctx: &egui::Context) -> QuitModalAction {
+/// Asks before closing the app, saying what it would stop.
+pub fn show_quit_modal(ctx: &egui::Context, job_running: bool, recording: bool) -> QuitModalAction {
+    let ask = format!("Shut down {APP_NAME}?");
+    let (title, text, stay, quit) = if job_running {
+        let text = "An export or upload hasn't finished. Quitting now cancels it.";
+        ("Still working", text, "Keep Running", "Quit Anyway")
+    } else if recording {
+        let text = "Your recording is stopped and saved first. The hotkeys won't work until you open it again.";
+        (ask.as_str(), text, "Cancel", "Confirm")
+    } else {
+        let text = "Recording and hotkeys stop until you open it again.";
+        (ask.as_str(), text, "Cancel", "Confirm")
+    };
     let (action, dismissed) = modal(ctx, "quit_modal", 380.0, |ui| {
         let mut action = QuitModalAction::None;
-        ui.label(RichText::new("Still working").font(semibold(18.0)).color(TEXT_PRIMARY));
-        ui.label(
-            RichText::new("An export or upload hasn't finished. Quitting now cancels it.")
-                .color(TEXT_SECONDARY),
-        );
+        ui.label(RichText::new(title).font(semibold(18.0)).color(TEXT_PRIMARY));
+        ui.label(RichText::new(text).color(TEXT_SECONDARY));
         ui.add_space(14.0);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if primary_button(ui, "Keep Running").clicked() {
+            if primary_button(ui, stay).clicked() {
                 action = QuitModalAction::KeepRunning;
             }
-            if ui.add(Button::new(ButtonKind::Danger, "Quit Anyway")).clicked() {
+            if ui.add(Button::new(ButtonKind::Danger, quit)).clicked() {
                 action = QuitModalAction::QuitAnyway;
             }
         });

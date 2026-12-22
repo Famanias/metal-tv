@@ -111,7 +111,7 @@ pub struct MetalApp {
     share_service: ShareService,
     /// What still has to be set up before uploading.
     pub share_problem: Option<String>,
-    /// Asking whether to quit while a job runs.
+    /// Asking whether to quit: the X was clicked, or a job still runs.
     pub ask_quit: bool,
     /// The user chose to quit anyway: close once the jobs have stopped, or by then.
     quit_by: Option<Instant>,
@@ -532,7 +532,8 @@ impl MetalApp {
             self.ask_quit = true;
         }
         if self.ask_quit {
-            match show_quit_modal(ctx) {
+            let recording = self.status.state == metal_core::models::CaptureState::Recording;
+            match show_quit_modal(ctx, busy, recording) {
                 QuitModalAction::KeepRunning => self.ask_quit = false,
                 QuitModalAction::QuitAnyway => {
                     self.ask_quit = false;
@@ -776,7 +777,7 @@ impl MetalApp {
                         let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
                         ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
                     }
-                    TitlebarAction::Close => self.quit_or_ask(ctx),
+                    TitlebarAction::Close => self.ask_quit = true,
                     TitlebarAction::None => {}
                 }
             });
