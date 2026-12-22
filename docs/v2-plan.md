@@ -88,7 +88,7 @@ Done when: a 40-minute session opens in under 2 seconds; cuts are frame-accurate
 
 ### Phase 6: Optional gallery or bot
 
-A separate repository that receives uploads through Phase 3's HTTP endpoint. The desktop app never depends on it.
+Lives in `gallery/` in this repository, as its own Cargo workspace (owner's decision, 2026-12-22). It receives uploads through Phase 3's HTTP endpoint. The desktop app never depends on it.
 
 ## Key trade-offs
 
