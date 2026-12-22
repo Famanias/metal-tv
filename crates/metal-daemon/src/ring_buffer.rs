@@ -1,3 +1,4 @@
+use metal_core::models::SessionEvent;
 use std::collections::VecDeque;
 use std::io::Write;
 use std::path::Path;
@@ -21,6 +22,8 @@ pub enum RingError {
 pub struct FragmentRingBuffer {
     init_segment: Option<Vec<u8>>,
     fragments: VecDeque<(Instant, Vec<u8>)>,
+    /// Moments marked for the next clip. Kept here so they go when the replay starts over.
+    marks: Vec<(Instant, SessionEvent)>,
     max_fragments: usize,
     max_duration: Duration,
 }
@@ -34,6 +37,7 @@ impl FragmentRingBuffer {
         Self {
             init_segment: None,
             fragments: VecDeque::with_capacity(max_fragments),
+            marks: Vec::new(),
             max_fragments,
             max_duration: Duration::from_secs(u64::from(secs)),
         }
@@ -49,19 +53,38 @@ impl FragmentRingBuffer {
 
     pub fn push_fragment_at(&mut self, now: Instant, bytes: Vec<u8>) {
         self.fragments.push_back((now, bytes));
+        let mut evicted = None;
         while self.fragments.len() > self.max_fragments {
-            self.fragments.pop_front();
+            evicted = self.fragments.pop_front();
         }
         // Always keep at least 1 fragment, but evict any older than `max_duration`
         while self.fragments.len() > 1 {
             if let Some((oldest_ts, _)) = self.fragments.front() {
                 if now.saturating_duration_since(*oldest_ts) > self.max_duration {
-                    self.fragments.pop_front();
+                    evicted = self.fragments.pop_front();
                     continue;
                 }
             }
             break;
         }
+        if let Some((gone, _)) = evicted {
+            self.marks.retain(|(at, _)| *at > gone);
+        }
+    }
+
+    pub fn add_mark(&mut self, at: Instant, event: SessionEvent) {
+        self.marks.push((at, event));
+    }
+
+    /// The marks made before the newest fragment arrived, and how long before.
+    pub fn marks(&self) -> Vec<(Duration, SessionEvent)> {
+        let Some(end) = self.last_arrival() else {
+            return Vec::new();
+        };
+        self.marks
+            .iter()
+            .filter_map(|(at, event)| Some((end.checked_duration_since(*at)?, event.clone())))
+            .collect()
     }
 
     pub fn fragment_count(&self) -> usize {

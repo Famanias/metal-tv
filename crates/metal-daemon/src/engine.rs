@@ -139,9 +139,12 @@ impl SaveJob {
     fn write(self) -> Result<ClipMetadata, String> {
         let mut duration_secs = f64::from(self.config.buffer_seconds);
         let is_full_recording = matches!(self.source, SaveSource::Recording(..));
+        let mut marks = Vec::new();
         let size_bytes = match self.source {
             SaveSource::Replay(replay) => {
-                replay.flush_clip(&self.dest).map_err(|e| e.to_string())?
+                let (size, found) = replay.flush_clip(&self.dest).map_err(|e| e.to_string())?;
+                marks = found;
+                size
             }
             SaveSource::Recording(session, elapsed) => {
                 duration_secs = elapsed.as_secs_f64();
@@ -180,7 +183,14 @@ impl SaveJob {
             let raw = recording_work_path(&clip.file_path);
             events::move_into(&mut clip, &raw, &store);
         }
-        describe_clip(&mut clip, &self.ffmpeg);
+        // Marks are counted back from the end, so they need the real length.
+        if describe_clip(&mut clip, &self.ffmpeg) {
+            let secs = clip.duration_secs;
+            clip.events.extend(marks.into_iter().filter_map(|(before_end, event)| {
+                let at = secs - before_end.as_secs_f64();
+                (at >= 0.0).then_some(SessionEvent { at_ms: (at * 1000.0) as u64, ..event })
+            }));
+        }
         if let Err(e) = store.save_sidecar(&clip) {
             tracing::warn!("Couldn't write clip details: {e}");
         }
@@ -230,9 +240,12 @@ impl GifJob {
     }
 }
 
-/// Fills in what the finished file says about itself, and makes its thumbnail.
-fn describe_clip(clip: &mut ClipMetadata, paths: &FfmpegPaths) {
-    if let Ok(probe) = probe_media(paths, &clip.file_path) {
+/// Fills in what the finished file says about itself, and makes its thumbnail. False if the file
+/// couldn't be read.
+fn describe_clip(clip: &mut ClipMetadata, paths: &FfmpegPaths) -> bool {
+    let probe = probe_media(paths, &clip.file_path);
+    let known = probe.is_ok();
+    if let Ok(probe) = probe {
         clip.duration_secs = probe.duration_secs;
         clip.width = probe.width;
         clip.height = probe.height;
@@ -246,6 +259,7 @@ fn describe_clip(clip: &mut ClipMetadata, paths: &FfmpegPaths) {
             clip.thumbnail_path = Some(thumb);
         }
     }
+    known
 }
 
 impl Engine {
@@ -376,16 +390,27 @@ impl Engine {
         })
     }
 
-    /// Marks this moment of the recording. `source` is what reported it: `hotkey`, or a game
-    /// integration. Returns the time into the recording.
-    pub fn add_event(&mut self, kind: &str, source: &str, label: &str) -> Result<Duration, String> {
-        let rec = self.recording.as_ref().ok_or("Nothing is being recorded")?;
-        let at = rec.session.elapsed();
+    /// Marks this moment for the next clip, and in the recording if there is one. `source` is what
+    /// reported it: `hotkey`, or a game integration. Returns the time into the recording.
+    pub fn add_event(
+        &mut self,
+        kind: &str,
+        source: &str,
+        label: &str,
+    ) -> Result<Option<Duration>, String> {
+        let at = self.recording.as_ref().map(|rec| rec.session.elapsed());
         let event = SessionEvent {
-            at_ms: at.as_millis() as u64,
+            // A clip's time is only known once it's saved.
+            at_ms: at.map_or(0, |at| at.as_millis() as u64),
             kind: kind.to_string(),
             source: source.to_string(),
             label: label.to_string(),
+        };
+        if let Some(replay) = &self.replay {
+            replay.session.mark(event.clone());
+        }
+        let Some(rec) = &self.recording else {
+            return if self.replay.is_some() { Ok(None) } else { Err(self.why_no_replay()) };
         };
         events::append(&recording_work_path(&rec.dest), &event).map_err(|e| e.to_string())?;
         if kind == "bookmark" {

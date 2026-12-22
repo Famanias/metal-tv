@@ -1,7 +1,7 @@
 use crate::pipe_feeder::{DropOldestQueue, OutboundNamedPipe};
 use crate::ring_buffer::{FragmentRingBuffer, RingError};
 use crate::screenshot::Frame;
-use metal_core::models::{EncoderKind, ResolutionPreset, TrackKind};
+use metal_core::models::{EncoderKind, ResolutionPreset, SessionEvent, TrackKind};
 use metal_core::traits::{AudioBackend, CaptureBackend};
 use metal_ffmpeg::discovery::FfmpegPaths;
 use metal_ffmpeg::fmp4::{Fmp4Event, Fmp4Parser};
@@ -104,8 +104,9 @@ pub struct ReplayHandle {
 }
 
 impl ReplayHandle {
-    /// Saves the buffer up to the moment of this call.
-    pub fn flush_clip(&self, dest: &Path) -> Result<u64, RingError> {
+    /// Saves the buffer up to the moment of this call. Returns the size, and the marks with how
+    /// long before the end of the clip each was made.
+    pub fn flush_clip(&self, dest: &Path) -> Result<(u64, Vec<(Duration, SessionEvent)>), RingError> {
         let requested = Instant::now();
         while requested.elapsed() < FRAGMENT_WAIT && !self.ended.load(Ordering::Relaxed) {
             let newest = self.ring.lock().unwrap().last_arrival();
@@ -116,17 +117,21 @@ impl ReplayHandle {
         }
 
         let raw = dest.with_extension("fmp4.tmp");
-        self.ring.lock().unwrap().flush_to_file(&raw)?;
+        let marks = {
+            let ring = self.ring.lock().unwrap();
+            ring.flush_to_file(&raw)?;
+            ring.marks()
+        };
         match remux(&self.ffmpeg_path, &raw, dest) {
             Ok(size) => {
                 let _ = std::fs::remove_file(&raw);
-                Ok(size)
+                Ok((size, marks))
             }
             Err(e) => {
                 // Still playable, just without a seek index.
                 tracing::warn!("{e}; keeping the fragmented clip");
                 std::fs::rename(&raw, dest)?;
-                Ok(std::fs::metadata(dest)?.len())
+                Ok((std::fs::metadata(dest)?.len(), marks))
             }
         }
     }
@@ -346,7 +351,14 @@ impl CaptureSession {
     }
 
     pub fn flush_clip(&self, dest: &Path) -> Result<u64, RingError> {
-        self.replay_handle().flush_clip(dest)
+        self.replay_handle().flush_clip(dest).map(|(size, _)| size)
+    }
+
+    /// Marks this moment for the next clip.
+    pub fn mark(&self, event: SessionEvent) {
+        // Taken first: saving a clip can hold the lock for a while.
+        let now = Instant::now();
+        self.ring.lock().unwrap().add_mark(now, event);
     }
 
     /// The captured window was closed.

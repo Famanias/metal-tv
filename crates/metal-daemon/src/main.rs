@@ -243,9 +243,13 @@ fn main() {
                     let key = &st.config.bookmark_hotkey;
                     match result {
                         Ok(at) => {
-                            let secs = at.as_secs();
-                            let n = st.status.bookmarks;
-                            let detail = format!("Bookmark {n} at {}:{:02}", secs / 60, secs % 60);
+                            let detail = match at.map(|at| at.as_secs()) {
+                                Some(secs) => {
+                                    let n = st.status.bookmarks;
+                                    format!("Bookmark {n} at {}:{:02}", secs / 60, secs % 60)
+                                }
+                                None => "Marked for your next clip".to_string(),
+                            };
                             tracing::info!("{detail}");
                             spawn_toast(&st.config, "Bookmark Added", &detail, key, false);
                         }

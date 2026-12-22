@@ -15,7 +15,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tempfile::tempdir;
 
-struct Video(Arc<AtomicBool>);
+struct Video {
+    alive: Arc<AtomicBool>,
+    bright: Arc<AtomicBool>,
+    due: Instant,
+}
 
 impl CaptureBackend for Video {
     fn width(&self) -> u32 {
@@ -28,13 +32,18 @@ impl CaptureBackend for Video {
         30
     }
     fn next_bgra_frame(&mut self, out: &mut Vec<u8>) -> bool {
-        std::thread::sleep(Duration::from_millis(30));
-        out.resize(160 * 90 * 4, 90);
-        self.0.load(Ordering::SeqCst)
+        // Keeps to the clock, as the real one does.
+        std::thread::sleep(self.due.saturating_duration_since(Instant::now()));
+        self.due += Duration::from_secs(1) / 30;
+        let shade = if self.bright.load(Ordering::SeqCst) { 200 } else { 90 };
+        out.resize(160 * 90 * 4, shade);
+        self.alive.load(Ordering::SeqCst)
     }
 }
 
-struct Quiet;
+struct Quiet {
+    due: Instant,
+}
 
 impl AudioBackend for Quiet {
     fn sample_rate(&self) -> u32 {
@@ -44,7 +53,8 @@ impl AudioBackend for Quiet {
         2
     }
     fn read_samples_f32(&mut self, out: &mut Vec<f32>) -> usize {
-        std::thread::sleep(Duration::from_millis(20));
+        std::thread::sleep(self.due.saturating_duration_since(Instant::now()));
+        self.due += Duration::from_millis(20);
         out.clear();
         out.resize(960 * 2, 0.0);
         out.len()
@@ -55,6 +65,7 @@ impl AudioBackend for Quiet {
 struct World {
     open: Arc<Mutex<Option<ResolvedSource>>>,
     alive: Arc<AtomicBool>,
+    bright: Arc<AtomicBool>,
     size: SourceSize,
     captures_started: Arc<AtomicUsize>,
 }
@@ -83,11 +94,13 @@ fn engine(clips_dir: &Path, ffmpeg: FfmpegPaths, change: impl FnOnce(&mut AppCon
     let world = World {
         open: Arc::default(),
         alive: Arc::new(AtomicBool::new(true)),
+        bright: Arc::default(),
         size: SourceSize::default(),
         captures_started: Arc::default(),
     };
     world.size.set(160, 90);
     let (open, alive) = (Arc::clone(&world.open), Arc::clone(&world.alive));
+    let bright = Arc::clone(&world.bright);
     let (size, started) = (world.size.clone(), Arc::clone(&world.captures_started));
     let engine = Engine::with_capture(
         config,
@@ -99,10 +112,18 @@ fn engine(clips_dir: &Path, ffmpeg: FfmpegPaths, change: impl FnOnce(&mut AppCon
         }),
         Box::new(move |engine, _, mode| {
             started.fetch_add(1, Ordering::SeqCst);
+            let due = Instant::now();
             let session = CaptureSession::start(
                 engine.ffmpeg.as_ref().unwrap(),
-                Box::new(Video(Arc::clone(&alive))),
-                vec![(TrackKind::Game, Box::new(Quiet)), (TrackKind::Mic, Box::new(Quiet))],
+                Box::new(Video {
+                    alive: Arc::clone(&alive),
+                    bright: Arc::clone(&bright),
+                    due,
+                }),
+                vec![
+                    (TrackKind::Game, Box::new(Quiet { due })),
+                    (TrackKind::Mic, Box::new(Quiet { due })),
+                ],
                 EncoderKind::CpuX264,
                 ResolutionPreset::Native,
                 800,
@@ -301,12 +322,15 @@ fn bookmarks_end_up_in_the_recording_even_after_a_crash() {
     let dir = tempdir().unwrap();
     let ffmpeg = ffmpeg();
     let (mut engine, world) = engine(dir.path(), ffmpeg.clone(), |_| {});
-    assert!(engine.add_event("bookmark", "hotkey", "").is_err(), "nothing is recording");
+    assert_eq!(
+        engine.add_event("bookmark", "hotkey", "").err().as_deref(),
+        Some("Replay buffer is not active")
+    );
 
     *world.open.lock().unwrap() = Some(window("Game"));
     engine.start_recording(None).unwrap();
     std::thread::sleep(Duration::from_millis(2500));
-    let at = engine.add_event("bookmark", "hotkey", "").unwrap();
+    let at = engine.add_event("bookmark", "hotkey", "").unwrap().unwrap();
     engine.add_event("kill", "some-game", "Ace").unwrap();
     assert_eq!(engine.status.bookmarks, 1, "only bookmarks are counted");
     let raw = find_unfinished_recordings(dir.path()).pop().unwrap();
@@ -332,6 +356,56 @@ fn bookmarks_end_up_in_the_recording_even_after_a_crash() {
     let recovered = clips.iter().find(|c| c.title == "Game_crashed").unwrap();
     assert_eq!(recovered.events, clip.events[..1]);
     assert!(!events_path(&raw).exists() && !raw.exists());
+}
+
+/// When the picture turns bright, in seconds.
+fn turns_bright_at(ffmpeg: &FfmpegPaths, clip: &Path) -> f64 {
+    let out = std::process::Command::new(&ffmpeg.ffmpeg)
+        .args(["-v", "error", "-i"])
+        .arg(clip)
+        .args(["-vf", "fps=30,scale=1:1", "-pix_fmt", "gray", "-f", "rawvideo", "-"])
+        .output()
+        .unwrap();
+    out.stdout.iter().position(|&shade| shade > 140).expect("never bright") as f64 / 30.0
+}
+
+#[test]
+fn a_mark_lands_at_its_moment_in_the_next_clips_and_the_recording() {
+    let dir = tempdir().unwrap();
+    let ffmpeg = ffmpeg();
+    let (mut engine, world) = engine(dir.path(), ffmpeg.clone(), |c| c.buffer_seconds = 60);
+    *world.open.lock().unwrap() = Some(window("Game"));
+    engine.start_replay();
+    tick_until(&mut engine, 15, |e| e.status.buffer_fragments >= 1);
+    assert_eq!(engine.add_event("bookmark", "hotkey", ""), Ok(None), "only the replay is on");
+    assert_eq!(engine.status.bookmarks, 0);
+    engine.start_recording(None).unwrap();
+    tick_until(&mut engine, 15, |e| e.status.buffer_fragments >= 3);
+    let before = engine.status.buffer_fragments;
+
+    world.bright.store(true, Ordering::SeqCst);
+    let at = engine.add_event("bookmark", "hotkey", "").unwrap().unwrap();
+    assert_eq!(engine.status.bookmarks, 1);
+    tick_until(&mut engine, 15, |e| e.status.buffer_fragments > before);
+
+    for _ in 0..2 {
+        let clip = engine.begin_save(None).unwrap().run().unwrap();
+        engine.finish_save(true, None);
+        assert_eq!(clip.events.len(), 2, "{} s long", clip.duration_secs);
+        let marked = clip.events[1].at_ms as f64 / 1000.0;
+        let seen = turns_bright_at(&ffmpeg, &clip.file_path);
+        assert!((marked - seen).abs() < 0.5, "marked {marked}, seen {seen}");
+    }
+    let recording = engine.end_recording().unwrap().run().unwrap();
+    assert_eq!(recording.events.len(), 1);
+    assert_eq!(u128::from(recording.events[0].at_ms), at.as_millis());
+
+    engine.add_event("bookmark", "hotkey", "").unwrap();
+    engine.restart_replay();
+    tick_until(&mut engine, 10, |e| e.status.buffer_fragments >= 1);
+    let clip = engine.begin_save(None).unwrap().run().unwrap();
+    assert!(clip.events.is_empty(), "a mark from before the replay started over");
+    engine.stop_replay();
 }
 
 #[test]

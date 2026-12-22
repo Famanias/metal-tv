@@ -15,6 +15,7 @@ For the owner to go through once, when the features are done and before the firs
 ## In a real game
 
 - [ ] F8 saves a clip, F9 starts and stops a recording, F7 takes a screenshot, F10 adds a bookmark.
+- [ ] Without recording, press F10 at something you can recognise, then F8: the clip shows the marker at that moment.
 - [ ] Play with a Discord or TeamSpeak call: game, voice and mic are on separate tracks.
 - [ ] Record for 30 minutes or more: picture and sound still match at the end.
 - [ ] Push-to-talk and the on-screen display, also in a game running as administrator.

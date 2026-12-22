@@ -1,4 +1,4 @@
-use metal_core::models::{EncoderKind, ResolutionPreset, TrackKind};
+use metal_core::models::{EncoderKind, ResolutionPreset, SessionEvent, TrackKind};
 use metal_core::traits::{AudioBackend, CaptureBackend};
 use metal_daemon::pipe_feeder::DropOldestQueue;
 use metal_daemon::recorder::CaptureSession;
@@ -108,6 +108,31 @@ fn ring_buffer_evicts_by_elapsed_duration_not_just_fragment_count() {
     }
     // At t=75s, t=0s (age 75s > 60s) must be evicted; t=15..75s (5 fragments, span 60s) remain.
     assert_eq!(ring.fragment_count(), 5);
+}
+
+#[test]
+fn ring_buffer_forgets_marks_with_their_fragment() {
+    let mut ring = FragmentRingBuffer::new(2);
+    let base = Instant::now();
+    let at = |ms| base + Duration::from_millis(ms);
+    let mark = |label: &str| SessionEvent {
+        at_ms: 0,
+        kind: "bookmark".into(),
+        source: "hotkey".into(),
+        label: label.into(),
+    };
+    let marks = |ring: &FragmentRingBuffer| -> Vec<(u128, String)> {
+        ring.marks().into_iter().map(|(ago, e)| (ago.as_millis(), e.label)).collect()
+    };
+    ring.add_mark(at(500), mark("a"));
+    assert!(marks(&ring).is_empty(), "nothing is buffered yet");
+    ring.push_fragment_at(at(1000), vec![1]);
+    ring.add_mark(at(1500), mark("b"));
+    assert_eq!(marks(&ring), [(500, "a".into())], "b isn't in a fragment yet");
+    ring.push_fragment_at(at(2000), vec![2]);
+    assert_eq!(marks(&ring), [(1500, "a".into()), (500, "b".into())]);
+    ring.push_fragment_at(at(3000), vec![3]);
+    assert_eq!(marks(&ring), [(1500, "b".into())]);
 }
 
 #[test]
