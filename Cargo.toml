@@ -40,6 +40,7 @@ tray-icon = "0.19"
 tiny-skia = "0.11"
 fontdue = "0.9"
 windows-core = "0.58"
+velopack = "1.2.161"
 windows = { version = "0.58", features = [
     "implement",
     "Wdk_System_SystemServices",

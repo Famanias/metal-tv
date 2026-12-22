@@ -122,6 +122,16 @@ fn drop_oldest_queue_caps_size() {
 
 #[test]
 fn real_three_pipe_capture_produces_playable_two_track_mp4() {
+    capture_and_check(EncoderKind::CpuX264);
+}
+
+/// The fallback on PCs without a graphics encoder, as the FFmpeg we ship has no x264.
+#[test]
+fn windows_encoder_can_run_the_replay_buffer() {
+    capture_and_check(EncoderKind::MediaFoundation);
+}
+
+fn capture_and_check(encoder: EncoderKind) {
     let paths = discover_ffmpeg().expect("ffmpeg.exe required");
     let session = CaptureSession::start(
         &paths,
@@ -135,7 +145,7 @@ fn real_three_pipe_capture_produces_playable_two_track_mp4() {
             (TrackKind::Game, sine(440.0)),
             (TrackKind::Mic, sine(880.0)),
         ],
-        EncoderKind::CpuX264,
+        encoder,
         ResolutionPreset::Native,
         1500,
         10,

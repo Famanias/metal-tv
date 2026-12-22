@@ -21,10 +21,13 @@ use crate::views::settings::{
     show_settings, show_settings_rail, SettingsAction, SettingsSection, SettingsUiState, RAIL_W,
 };
 use crate::views::storage_modal::{show_storage_modal, StorageModalAction};
+use crate::updates::{install_blocker, Updates};
 use crate::views::titlebar::{show_titlebar, TitlebarAction, TitlebarPage};
+use crate::views::update_bar::{show_update_bar, UpdateBarAction};
 use crate::views::viewer::{show_viewer, ViewerAction, ViewerState};
 use crate::win_shell::{
     copy_text_to_clipboard, open_url, pick_folder_dialog, reveal_in_explorer,
+    spawn_sibling_daemon,
 };
 use metal_core::config::{default_config_path, AppConfig};
 use metal_core::hotkeys::key_problem;
@@ -108,6 +111,7 @@ pub struct MetalApp {
     pub folder_picker_hook: Option<FolderPickerHook>,
     pub mixer: Arc<TrackMixer>,
     pub tray: TrayHandle,
+    pub updates: Updates,
 }
 
 impl MetalApp {
@@ -173,6 +177,11 @@ impl MetalApp {
             folder_picker_hook: None,
             mixer: TrackMixer::new(),
             tray,
+            updates: if isolated {
+                Updates::new(None)
+            } else {
+                Updates::from_release_feed()
+            },
         };
         if let Some(backup) = unreadable {
             app.settings_ui.feedback_message = Some(format!(
@@ -387,6 +396,8 @@ impl MetalApp {
                 tracks: v.tracks.clone(),
                 encoder: self.status.encoder,
             },
+            encoder_checked: self.daemon_online,
+            encoder_override: self.config.encoder_override,
             library: self.config.clips_dir.clone(),
             then,
             toast: self.config.toast_enabled.then_some(self.config.toast_corner),
@@ -559,6 +570,26 @@ impl MetalApp {
         }
     }
 
+    fn poll_updates(&mut self, ctx: &egui::Context) {
+        self.updates.poll(self.config.check_for_updates);
+        let Some(stopped) = self.updates.recorder_stopped() else {
+            return;
+        };
+        // An export may have started while the recorder was finishing.
+        let result = match install_blocker(self.status.state, self.jobs.busy()) {
+            Some(why) => stopped.and(Err(why.into())),
+            None => stopped.and_then(|()| self.updates.launch_installer()),
+        };
+        match result {
+            Ok(()) => self.quit(ctx),
+            Err(e) => {
+                self.updates.problem = Some(e);
+                // Does nothing if the recorder is still there.
+                let _ = spawn_sibling_daemon();
+            }
+        }
+    }
+
     pub fn render_ui(&mut self, ctx: &egui::Context) {
         self.poll_daemon();
         self.guard_quit(ctx);
@@ -592,6 +623,7 @@ impl MetalApp {
                 TrayCommand::Quit => self.quit(ctx),
             }
         }
+        self.poll_updates(ctx);
 
         let open_clip = match &self.route {
             ActiveRoute::Viewer(id) => self.clips.iter().find(|c| c.id == *id).cloned(),
@@ -662,6 +694,13 @@ impl MetalApp {
 
         if let Some(action) = show_jobs_strip(ctx, &jobs, self.notice.as_deref()) {
             self.apply_job_action(action);
+        }
+
+        let blocker = install_blocker(self.status.state, self.jobs.busy());
+        match show_update_bar(ctx, &self.updates, blocker) {
+            UpdateBarAction::Install => self.updates.begin_install(),
+            UpdateBarAction::Later => self.updates.dismissed = true,
+            UpdateBarAction::None => {}
         }
 
         let band = egui::Frame::new().fill(BG_TITLEBAR);
@@ -864,11 +903,15 @@ impl MetalApp {
                         &mut self.settings_ui,
                         &self.status,
                         self.daemon_online,
+                        &self.updates,
+                        blocker,
                     ) {
                         SettingsAction::SaveAndSync if key_problem(&self.config).is_some() => {
                             self.settings_ui.feedback_message =
                                 key_problem(&self.config).map(|p| format!("Not saved: {p}"));
                         }
+                        SettingsAction::CheckForUpdates => self.updates.check_now(),
+                        SettingsAction::InstallUpdate => self.updates.begin_install(),
                         SettingsAction::SaveAndSync => {
                             let mut save_res = self
                                 .config

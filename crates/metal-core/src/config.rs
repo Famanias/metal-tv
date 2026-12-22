@@ -89,6 +89,7 @@ pub struct AppConfig {
     /// Programs treated as voice chat. The first one running gets the voice track.
     pub voice_apps: Vec<String>,
     pub game_audio: GameAudio,
+    pub check_for_updates: bool,
 }
 
 impl Default for AppConfig {
@@ -133,6 +134,7 @@ impl Default for AppConfig {
             .map(String::from)
             .to_vec(),
             game_audio: GameAudio::Everything,
+            check_for_updates: true,
         }
     }
 }

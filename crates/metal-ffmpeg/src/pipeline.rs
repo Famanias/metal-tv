@@ -143,6 +143,7 @@ pub fn build_capture_args(cfg: &CapturePipelineConfig) -> Vec<String> {
                 "zerolatency".into(),
             ]);
         }
+        EncoderKind::MediaFoundation => {}
     }
 
     // Audio encoding (AAC 192k per track)

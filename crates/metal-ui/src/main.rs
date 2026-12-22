@@ -6,11 +6,19 @@ use metal_ui::ipc_client::daemon_is_reachable;
 use metal_ui::jobs::Then;
 use metal_ui::qa_seed::seed_qa_clips;
 use metal_ui::startup::{keep_running_while_hidden, start_hidden, TRAY_FLAG};
+use metal_ui::updates::{remove_startup_entry, UpdateStatus};
 use metal_ui::views::settings::SettingsSection;
 use metal_ui::win_shell::spawn_sibling_daemon;
 use std::path::PathBuf;
 
 fn main() -> eframe::Result<()> {
+    // Must come first: the installer runs this program for a moment when it uninstalls the app.
+    // Downloaded updates wait for the user instead of installing at the next start.
+    velopack::VelopackApp::build()
+        .set_auto_apply_on_startup(false)
+        .on_before_uninstall_fast_callback(|_| remove_startup_entry())
+        .run();
+
     let mut clips_dir: Option<PathBuf> = None;
     let mut qa_screen: Option<String> = None;
     let mut in_tray = false;
@@ -115,6 +123,14 @@ fn main() -> eframe::Result<()> {
                             app.export_current_clip(Then::Keep);
                             app.export_current_clip(Then::Keep);
                         }
+                    }
+                    "settings-updates" => {
+                        app.route = ActiveRoute::Settings;
+                        app.settings_ui.active_section = SettingsSection::Updates;
+                        app.updates.status = UpdateStatus::Ready(Box::new(velopack::VelopackAsset {
+                            Version: "9.9.9".into(),
+                            ..Default::default()
+                        }));
                     }
                     "library-list" | "storage" | "delete" => {
                         if app.clips.is_empty() {

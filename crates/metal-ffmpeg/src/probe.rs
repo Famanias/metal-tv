@@ -54,28 +54,30 @@ fn test_encoder(ffmpeg: &Path, encoder: EncoderKind) -> bool {
     matches!(status, Ok(s) if s.success())
 }
 
-/// Probes available hardware H.264 encoders in priority order (NVENC -> AMF -> QSV -> CPU x264).
+/// The H.264 encoders that work here, best first: graphics card, then x264, then Windows' own.
 pub fn probe_encoders(paths: &FfmpegPaths) -> Vec<EncoderKind> {
-    let mut available = Vec::new();
-    for kind in [EncoderKind::Nvenc, EncoderKind::Amf, EncoderKind::Qsv] {
-        if test_encoder(&paths.ffmpeg, kind) {
-            available.push(kind);
-        }
-    }
-    available.push(EncoderKind::CpuX264);
-    available
+    [
+        EncoderKind::Nvenc,
+        EncoderKind::Amf,
+        EncoderKind::Qsv,
+        EncoderKind::CpuX264,
+        EncoderKind::MediaFoundation,
+    ]
+    .into_iter()
+    .filter(|kind| test_encoder(&paths.ffmpeg, *kind))
+    .collect()
 }
 
 pub fn pick_best_encoder(paths: &FfmpegPaths, override_kind: Option<EncoderKind>) -> EncoderKind {
     if let Some(kind) = override_kind {
-        if kind == EncoderKind::CpuX264 || test_encoder(&paths.ffmpeg, kind) {
+        if test_encoder(&paths.ffmpeg, kind) {
             return kind;
         }
     }
     probe_encoders(paths)
         .into_iter()
         .next()
-        .unwrap_or(EncoderKind::CpuX264)
+        .unwrap_or(EncoderKind::MediaFoundation)
 }
 
 #[derive(Deserialize)]

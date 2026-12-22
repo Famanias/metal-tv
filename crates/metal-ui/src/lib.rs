@@ -9,6 +9,7 @@ pub mod share;
 pub mod startup;
 pub mod theme;
 pub mod tray;
+pub mod updates;
 pub mod views;
 pub mod widgets;
 pub mod win_shell;

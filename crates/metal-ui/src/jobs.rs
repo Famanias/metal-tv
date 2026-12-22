@@ -8,13 +8,14 @@ use crate::views::viewer::events_between;
 use crate::win_shell::{copy_file_to_clipboard_hdrop, copy_text_to_clipboard, show_toast};
 use metal_core::config::ToastCorner;
 use metal_core::library::FsLibraryStore;
-use metal_core::models::{AudioTrack, ClipMetadata, ExportRequest, TrackKind};
+use metal_core::models::{EncoderKind, AudioTrack, ClipMetadata, ExportRequest, TrackKind};
 use metal_core::sanitize::resolve_unique_path;
 use metal_core::share::ShareConfig;
 use metal_core::traits::LibraryStore;
 use metal_ffmpeg::discovery::discover_ffmpeg;
 use metal_ffmpeg::export::{run_export, ExportError};
 use metal_ffmpeg::job_object::JobObject;
+use metal_ffmpeg::probe::pick_best_encoder;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -36,6 +37,9 @@ pub struct ExportJob {
     pub clip: ClipMetadata,
     /// `output_path` is chosen when the job starts, so waiting jobs can't pick the same name.
     pub request: ExportRequest,
+    /// False without the recorder: nobody has checked yet which encoders work here.
+    pub encoder_checked: bool,
+    pub encoder_override: Option<EncoderKind>,
     pub library: PathBuf,
     pub then: Then,
     /// Where to announce an upload, or `None` to stay quiet.
@@ -326,7 +330,10 @@ fn export(work: &ExportJob, mut on_progress: impl FnMut(f32) -> bool) -> Result<
     let dir = work.library.join(FsLibraryStore::EXPORTS_DIR);
     std::fs::create_dir_all(&dir).map_err(|e| failed(format!("Couldn't make the exports folder: {e}")))?;
     let file = resolve_unique_path(&dir, &format!("{}_export", clip.title), "mp4");
-    let request = ExportRequest { output_path: file.clone(), ..work.request.clone() };
+    let mut request = ExportRequest { output_path: file.clone(), ..work.request.clone() };
+    if !work.encoder_checked {
+        request.encoder = pick_best_encoder(&paths, work.encoder_override);
+    }
 
     if !on_progress(0.0) {
         return Err(SendError::Cancelled);

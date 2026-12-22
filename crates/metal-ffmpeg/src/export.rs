@@ -1,7 +1,7 @@
 use crate::discovery::FfmpegPaths;
 use crate::job_object::{JobError, JobObject};
 use metal_core::bitrate::compute_target_bitrate_kbps;
-use metal_core::models::{ExportProgress, ExportRequest, ExportTarget, TrackKind};
+use metal_core::models::{EncoderKind, ExportProgress, ExportRequest, ExportTarget, TrackKind};
 use std::io::{BufRead, BufReader};
 use std::process::{Command, Stdio};
 use thiserror::Error;
@@ -70,8 +70,14 @@ where
         // Video encoding
         if let Some(target_mb) = req.target.target_mb() {
             let audio_kbps = 128;
-            let video_kbps = compute_target_bitrate_kbps(duration, target_mb, audio_kbps)
+            let mut video_kbps = compute_target_bitrate_kbps(duration, target_mb, audio_kbps)
                 .unwrap_or(1500);
+            // Windows' encoder overshoots a low bitrate, by up to five times at 1080p60, and the
+            // file would miss its size limit. At 720p it stays within a few percent.
+            if req.encoder == EncoderKind::MediaFoundation {
+                video_kbps = video_kbps * 9 / 10;
+                args.extend(["-vf".into(), "scale=-2:'min(720,ih)'".into()]);
+            }
             args.extend([
                 "-c:v".into(),
                 req.encoder.ffmpeg_encoder().into(),

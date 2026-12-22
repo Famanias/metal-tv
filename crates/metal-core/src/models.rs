@@ -38,7 +38,10 @@ pub enum EncoderKind {
     Nvenc,
     Amf,
     Qsv,
+    /// Missing from the FFmpeg we ship: x264 is GPL.
     CpuX264,
+    /// Windows' own encoder, on the CPU.
+    MediaFoundation,
 }
 
 impl EncoderKind {
@@ -48,6 +51,7 @@ impl EncoderKind {
             Self::Amf => "h264_amf",
             Self::Qsv => "h264_qsv",
             Self::CpuX264 => "libx264",
+            Self::MediaFoundation => "h264_mf",
         }
     }
 
@@ -57,6 +61,7 @@ impl EncoderKind {
             Self::Amf => "AMF (H.264)",
             Self::Qsv => "QuickSync (H.264)",
             Self::CpuX264 => "CPU x264",
+            Self::MediaFoundation => "CPU (Windows)",
         }
     }
 }
