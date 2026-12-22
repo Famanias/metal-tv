@@ -1,7 +1,6 @@
 use metal_core::ipc::{decode_ndjson, encode_ndjson, IpcRequest, IpcResponse};
 use metal_core::models::CaptureStatus;
 use metal_daemon::ipc_server::run_ipc_server;
-use metal_daemon::win_events::parse_hotkey;
 use std::fs::OpenOptions;
 use std::io::{BufRead, BufReader, Write};
 use std::sync::atomic::AtomicBool;
@@ -34,14 +33,6 @@ fn send_ipc(pipe: &str, req: &IpcRequest) -> IpcResponse {
     let mut resp_line = String::new();
     reader.read_line(&mut resp_line).unwrap();
     decode_ndjson(&resp_line).unwrap()
-}
-
-#[test]
-fn hotkey_parser_handles_modifiers_and_fkeys() {
-    let (_, vk) = parse_hotkey("Alt+F10").unwrap();
-    assert_eq!(vk, 0x79); // VK_F10
-    let (_, vk2) = parse_hotkey("Ctrl+Shift+F9").unwrap();
-    assert_eq!(vk2, 0x78); // VK_F9
 }
 
 #[test]

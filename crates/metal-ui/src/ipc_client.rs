@@ -1,8 +1,6 @@
 use metal_core::brand::IPC_PIPE_NAME;
-use metal_core::ipc::{decode_ndjson, encode_ndjson, IpcRequest, IpcResponse};
+use metal_core::ipc::{send_request, IpcRequest, IpcResponse};
 use metal_core::models::{CaptureStatus, CaptureTargets};
-use std::fs::OpenOptions;
-use std::io::{BufRead, BufReader, Write};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -23,22 +21,7 @@ impl DaemonIpcClient {
     }
 
     pub fn send(&self, req: &IpcRequest) -> Result<IpcResponse, String> {
-        let mut file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(&self.pipe_name)
-            .map_err(|e| format!("Daemon offline: {e}"))?;
-
-        let line = encode_ndjson(req).map_err(|e| e.to_string())?;
-        file.write_all(line.as_bytes()).map_err(|e| e.to_string())?;
-        file.flush().map_err(|e| e.to_string())?;
-
-        let mut reader = BufReader::new(file);
-        let mut resp_line = String::new();
-        reader
-            .read_line(&mut resp_line)
-            .map_err(|e| e.to_string())?;
-        decode_ndjson(&resp_line).map_err(|e| e.to_string())
+        send_request(&self.pipe_name, req).map_err(|e| format!("Daemon offline: {e}"))
     }
 }
 

@@ -55,6 +55,17 @@ pub struct AppConfig {
     pub custom_game_exes: HashMap<String, String>,
     pub launch_on_startup: bool,
     pub capture_source: CaptureSource,
+    /// Hotkeys left empty are off.
+    pub bookmark_hotkey: String,
+    pub screenshot_hotkey: String,
+    pub gif_hotkey: String,
+    pub noise_gate: bool,
+    /// Microphone sound quieter than this is recorded as silence.
+    pub noise_gate_db: i32,
+    pub push_to_talk: bool,
+    pub push_to_talk_key: String,
+    pub hud_enabled: bool,
+    pub hud_corner: ToastCorner,
 }
 
 impl Default for AppConfig {
@@ -76,6 +87,15 @@ impl Default for AppConfig {
             custom_game_exes: HashMap::new(),
             launch_on_startup: false,
             capture_source: CaptureSource::Auto,
+            bookmark_hotkey: "Ctrl+F9".to_string(),
+            screenshot_hotkey: "Ctrl+F8".to_string(),
+            gif_hotkey: "Ctrl+F10".to_string(),
+            noise_gate: false,
+            noise_gate_db: -50,
+            push_to_talk: false,
+            push_to_talk_key: String::new(),
+            hud_enabled: false,
+            hud_corner: ToastCorner::TopLeft,
         }
     }
 }

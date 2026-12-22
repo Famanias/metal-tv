@@ -3,9 +3,11 @@
 use metal_core::brand::{DAEMON_MUTEX_NAME, IPC_PIPE_NAME};
 use metal_core::config::{default_config_path, AppConfig};
 use metal_core::games::GameDetector;
+use metal_core::hotkeys::HotkeyAction;
 use metal_core::ipc::{IpcRequest, IpcResponse};
 use metal_core::models::{CaptureStatus, EncoderKind};
 use metal_daemon::engine::{recover_recordings, spawn_toast, Engine, SaveJob};
+use metal_daemon::hud::Hud;
 use metal_daemon::ipc_server::run_ipc_server;
 use metal_daemon::recorder::find_unfinished_recordings;
 use metal_daemon::targets::enumerate_targets;
@@ -13,15 +15,15 @@ use metal_daemon::win_events::{DaemonEvent, WinEventLoopHandle};
 use metal_ffmpeg::discovery::discover_ffmpeg;
 use metal_ffmpeg::probe::pick_best_encoder;
 use std::fs::OpenOptions;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS};
 use windows::Win32::System::Threading::CreateMutexW;
 
-fn init_logging() {
-    let log_path = default_config_path()
+fn init_logging(config_path: &Path) {
+    let log_path = config_path
         .parent()
         .map(|p| p.join("daemon.log"))
         .unwrap_or_else(|| PathBuf::from("daemon.log"));
@@ -71,9 +73,12 @@ fn save_in_background(job: SaveJob, tx: &std::sync::mpsc::Sender<DaemonEvent>) {
     });
 }
 
-fn main() {
-    init_logging();
+fn hotkeys(config: &AppConfig) -> [String; HotkeyAction::ALL.len()] {
+    HotkeyAction::ALL.map(|a| a.key(config).to_string())
+}
 
+fn main() {
+    let mut cfg_path = default_config_path();
     let mut pipe_name = IPC_PIPE_NAME.to_string();
     let mut skip_mutex = false;
     let mut list_targets_only = false;
@@ -86,6 +91,12 @@ fn main() {
                     skip_mutex = true;
                 }
             }
+            // Keeps a test recorder away from the real settings, clips and log.
+            "--config" => {
+                if let Some(v) = args.next() {
+                    cfg_path = PathBuf::from(v);
+                }
+            }
             "--list-targets" => {
                 list_targets_only = true;
             }
@@ -93,7 +104,7 @@ fn main() {
         }
     }
 
-    let cfg_path = default_config_path();
+    init_logging(&cfg_path);
     let (config, unreadable) = AppConfig::load_or_recover(&cfg_path);
 
     if list_targets_only {
@@ -168,8 +179,7 @@ fn main() {
     let (ev_tx, ev_rx) = std::sync::mpsc::channel();
     let event_loop = Arc::new(Mutex::new(WinEventLoopHandle::spawn(
         ev_tx.clone(),
-        config.clip_hotkey.clone(),
-        config.record_hotkey.clone(),
+        hotkeys(&config),
     )));
 
     if let Some(paths) = recovery {
@@ -197,18 +207,48 @@ fn main() {
                 DaemonEvent::ForegroundChanged { exe } => {
                     st.foreground_changed(exe);
                 }
-                DaemonEvent::HotkeyRegistration {
-                    clip_ok,
-                    clip_error,
-                    record_ok,
-                    record_error,
-                } => {
-                    st.status.clip_hotkey_ok = clip_ok;
-                    st.status.clip_hotkey_error = clip_error;
-                    st.status.record_hotkey_ok = record_ok;
-                    st.status.record_hotkey_error = record_error;
+                DaemonEvent::HotkeyRegistration(errors) => {
+                    let error = |action| {
+                        errors.iter().find(|(a, _)| *a == action).map(|(_, e)| e.clone())
+                    };
+                    st.status.clip_hotkey_error = error(HotkeyAction::SaveClip);
+                    st.status.clip_hotkey_ok = st.status.clip_hotkey_error.is_none();
+                    st.status.record_hotkey_error = error(HotkeyAction::ToggleRecording);
+                    st.status.record_hotkey_ok = st.status.record_hotkey_error.is_none();
+                    st.status.hotkey_errors = errors;
                 }
-                DaemonEvent::HotkeySaveClip => {
+                DaemonEvent::Hotkey(HotkeyAction::Bookmark) => {
+                    let result = st.add_event("bookmark", "hotkey", "");
+                    let key = &st.config.bookmark_hotkey;
+                    match result {
+                        Ok(at) => {
+                            let secs = at.as_secs();
+                            let n = st.status.bookmarks;
+                            let detail = format!("Bookmark {n} at {}:{:02}", secs / 60, secs % 60);
+                            tracing::info!("{detail}");
+                            spawn_toast(&st.config, "Bookmark Added", &detail, key, false);
+                        }
+                        Err(e) => {
+                            tracing::info!("Bookmark not added: {e}");
+                            spawn_toast(&st.config, "Nothing to Bookmark", &e, key, true);
+                        }
+                    }
+                }
+                DaemonEvent::Hotkey(HotkeyAction::Screenshot) => match st.take_screenshot() {
+                    Ok(shot) => {
+                        std::thread::spawn(move || shot.save());
+                    }
+                    Err(e) => {
+                        tracing::error!("Screenshot not saved: {e}");
+                        let key = &st.config.screenshot_hotkey;
+                        spawn_toast(&st.config, "Screenshot Not Saved", &e, key, true);
+                    }
+                },
+                // Seam: the editor phase supplies the function that makes a GIF of the replay.
+                DaemonEvent::Hotkey(HotkeyAction::SaveGif) => {
+                    tracing::info!("Save GIF pressed: not connected yet");
+                }
+                DaemonEvent::Hotkey(HotkeyAction::SaveClip) => {
                     tracing::info!("Clip hotkey pressed ({})", st.config.clip_hotkey);
                     if st.is_saving() {
                         continue;
@@ -222,7 +262,7 @@ fn main() {
                         }
                     }
                 }
-                DaemonEvent::HotkeyToggleRecord => {
+                DaemonEvent::Hotkey(HotkeyAction::ToggleRecording) => {
                     tracing::info!("Record hotkey pressed ({})", st.config.record_hotkey);
                     if let Some(job) = st.end_recording() {
                         save_in_background(job, &ev_tx_jobs);
@@ -248,6 +288,8 @@ fn main() {
     let state_ipc = Arc::clone(&state);
     let event_loop_ipc = Arc::clone(&event_loop);
     let ev_tx_ipc = ev_tx;
+    let mut hud = Hud::new(pipe_name.clone());
+    hud.sync(&config);
     run_ipc_server(&pipe_name, Arc::clone(&stop), move |req| {
         let mut st = state_ipc.lock().unwrap();
         match req {
@@ -306,14 +348,16 @@ fn main() {
                     || st.config.video_bitrate_kbps != config.video_bitrate_kbps
                     || st.config.buffer_seconds != config.buffer_seconds
                     || st.config.mic_enabled != config.mic_enabled;
-                let needs_restart_hotkeys = st.config.clip_hotkey != config.clip_hotkey
-                    || st.config.record_hotkey != config.record_hotkey;
+                let keys = hotkeys(&config);
+                let needs_restart_hotkeys = hotkeys(&st.config) != keys;
 
                 st.detector = GameDetector::from_embedded(&config.custom_game_exes);
                 st.status.buffer_seconds = config.buffer_seconds;
                 st.status.fps = config.fps;
                 st.status.resolution = config.resolution;
                 st.config = *config;
+                st.mic.configure(&st.config);
+                hud.sync(&st.config);
 
                 if encoder_changed {
                     if let Some(paths) = st.ffmpeg.clone() {
@@ -325,12 +369,10 @@ fn main() {
                     st.restart_replay();
                 }
                 if needs_restart_hotkeys {
-                    let clip_hk = st.config.clip_hotkey.clone();
-                    let rec_hk = st.config.record_hotkey.clone();
                     drop(st);
                     if let Ok(mut el) = event_loop_ipc.lock() {
                         el.stop();
-                        *el = WinEventLoopHandle::spawn(ev_tx_ipc.clone(), clip_hk, rec_hk);
+                        *el = WinEventLoopHandle::spawn(ev_tx_ipc.clone(), keys);
                     }
                 }
                 IpcResponse::Ok

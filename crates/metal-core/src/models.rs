@@ -1,3 +1,4 @@
+use crate::hotkeys::HotkeyAction;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -235,6 +236,17 @@ pub struct CaptureTargets {
     pub displays: Vec<DisplayTarget>,
 }
 
+/// Whether the microphone is being recorded at this moment.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MicState {
+    #[default]
+    Off,
+    /// Recorded as silence: below the noise gate, or the push-to-talk key isn't held.
+    Muted,
+    Live,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CaptureStatus {
     pub state: CaptureState,
@@ -264,6 +276,17 @@ pub struct CaptureStatus {
     /// Goes up whenever a clip or recording is added, so the library knows to reload.
     #[serde(default)]
     pub library_version: u64,
+    /// Hotkeys that couldn't be registered, and why.
+    #[serde(default)]
+    pub hotkey_errors: Vec<(HotkeyAction, String)>,
+    /// Bookmarks in the recording in progress.
+    #[serde(default)]
+    pub bookmarks: u32,
+    #[serde(default)]
+    pub mic: MicState,
+    /// Microphone level before the noise gate, while something is being captured.
+    #[serde(default)]
+    pub mic_db: Option<i32>,
 }
 
 impl Default for CaptureStatus {
@@ -286,6 +309,10 @@ impl Default for CaptureStatus {
             last_error: None,
             waiting_for: None,
             library_version: 0,
+            hotkey_errors: Vec::new(),
+            bookmarks: 0,
+            mic: MicState::Off,
+            mic_db: None,
         }
     }
 }

@@ -1,3 +1,4 @@
+use metal_core::hotkeys::{self, HotkeyAction};
 use std::sync::mpsc::Sender;
 use std::sync::OnceLock;
 use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, WPARAM};
@@ -7,7 +8,7 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_SHIFT,
+    RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_NOREPEAT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, GetForegroundWindow, GetMessageW, GetWindowThreadProcessId, KillTimer,
@@ -15,21 +16,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WINEVENT_OUTOFCONTEXT, WM_HOTKEY, WM_QUIT, WM_TIMER,
 };
 
-pub const HOTKEY_ID_SAVE_CLIP: i32 = 1;
-pub const HOTKEY_ID_TOGGLE_RECORD: i32 = 2;
 const TIMER_ID_POLL: usize = 100;
 
 #[derive(Debug, Clone)]
 pub enum DaemonEvent {
     ForegroundChanged { exe: String },
-    HotkeySaveClip,
-    HotkeyToggleRecord,
-    HotkeyRegistration {
-        clip_ok: bool,
-        clip_error: Option<String>,
-        record_ok: bool,
-        record_error: Option<String>,
-    },
+    Hotkey(HotkeyAction),
+    /// Hotkeys have been set up; lists the ones that failed and why.
+    HotkeyRegistration(Vec<(HotkeyAction, String)>),
     /// A replay save or recording started from a hotkey has finished in the background.
     SaveFinished {
         replay: bool,
@@ -90,34 +84,17 @@ unsafe extern "system" fn win_event_proc(
     }
 }
 
-/// Parses a hotkey string like `"Alt+F10"` or `"Ctrl+Shift+F9"` into Win32 modifiers + VK code.
-pub fn parse_hotkey(spec: &str) -> Option<(HOT_KEY_MODIFIERS, u32)> {
-    let mut mods = HOT_KEY_MODIFIERS(0);
-    let mut vk: Option<u32> = None;
-
-    for part in spec.split('+').map(str::trim) {
-        match part.to_ascii_lowercase().as_str() {
-            "alt" => mods |= MOD_ALT,
-            "ctrl" | "control" => mods |= MOD_CONTROL,
-            "shift" => mods |= MOD_SHIFT,
-            key => {
-                if let Some(rest) = key.strip_prefix('f') {
-                    if let Ok(n) = rest.parse::<u32>() {
-                        if (1..=24).contains(&n) {
-                            vk = Some(0x70 + (n - 1)); // VK_F1..VK_F24
-                        }
-                    }
-                } else if key.len() == 1 {
-                    let b = key.as_bytes()[0].to_ascii_uppercase();
-                    if b.is_ascii_alphanumeric() {
-                        vk = Some(u32::from(b));
-                    }
-                }
-            }
+/// Registers one hotkey for this thread, with its place in `HotkeyAction::ALL` as the id.
+fn register(id: usize, key: &str) -> Result<(), String> {
+    let (mods, vk) = hotkeys::parse_hotkey(key).ok_or_else(|| format!("Invalid hotkey '{key}'"))?;
+    let mods = HOT_KEY_MODIFIERS(mods) | MOD_NOREPEAT;
+    unsafe { RegisterHotKey(None, id as i32, mods, vk) }.map_err(|e| {
+        if e.code().0 as u32 & 0xFFFF == 1409 {
+            format!("Hotkey {key} is already in use by another app")
+        } else {
+            format!("Failed to register hotkey {key}: {e}")
         }
-    }
-
-    vk.map(|v| (mods, v))
+    })
 }
 
 pub struct WinEventLoopHandle {
@@ -128,8 +105,7 @@ pub struct WinEventLoopHandle {
 impl WinEventLoopHandle {
     pub fn spawn(
         tx: Sender<DaemonEvent>,
-        clip_hotkey: String,
-        record_hotkey: String,
+        keys: [String; HotkeyAction::ALL.len()],
     ) -> Self {
         let lock = EVENT_TX.get_or_init(|| std::sync::Mutex::new(None));
         *lock.lock().unwrap() = Some(tx.clone());
@@ -149,62 +125,20 @@ impl WinEventLoopHandle {
                 WINEVENT_OUTOFCONTEXT,
             );
 
-            let mut clip_ok = false;
-            let mut clip_error = None;
-            match parse_hotkey(&clip_hotkey) {
-                Some((mods, vk)) => match RegisterHotKey(None, HOTKEY_ID_SAVE_CLIP, mods, vk) {
-                    Ok(()) => {
-                        clip_ok = true;
-                        tracing::info!("Registered clip hotkey '{clip_hotkey}'");
-                    }
+            let mut errors = Vec::new();
+            for (id, (action, key)) in HotkeyAction::ALL.into_iter().zip(&keys).enumerate() {
+                if key.trim().is_empty() {
+                    continue;
+                }
+                match register(id, key) {
+                    Ok(()) => tracing::info!("Registered {key} for {}", action.label()),
                     Err(e) => {
-                        let msg = if e.code().0 as u32 & 0xFFFF == 1409 {
-                            format!("Hotkey {clip_hotkey} is already in use by another app")
-                        } else {
-                            format!("Failed to register hotkey {clip_hotkey}: {e}")
-                        };
-                        tracing::error!("{msg}");
-                        clip_error = Some(msg);
+                        tracing::error!("{}: {e}", action.label());
+                        errors.push((action, e));
                     }
-                },
-                None => {
-                    let msg = format!("Invalid clip hotkey '{clip_hotkey}'");
-                    tracing::error!("{msg}");
-                    clip_error = Some(msg);
                 }
             }
-
-            let mut record_ok = false;
-            let mut record_error = None;
-            match parse_hotkey(&record_hotkey) {
-                Some((mods, vk)) => match RegisterHotKey(None, HOTKEY_ID_TOGGLE_RECORD, mods, vk) {
-                    Ok(()) => {
-                        record_ok = true;
-                        tracing::info!("Registered record hotkey '{record_hotkey}'");
-                    }
-                    Err(e) => {
-                        let msg = if e.code().0 as u32 & 0xFFFF == 1409 {
-                            format!("Hotkey {record_hotkey} is already in use by another app")
-                        } else {
-                            format!("Failed to register hotkey {record_hotkey}: {e}")
-                        };
-                        tracing::error!("{msg}");
-                        record_error = Some(msg);
-                    }
-                },
-                None => {
-                    let msg = format!("Invalid record hotkey '{record_hotkey}'");
-                    tracing::error!("{msg}");
-                    record_error = Some(msg);
-                }
-            }
-
-            let _ = tx.send(DaemonEvent::HotkeyRegistration {
-                clip_ok,
-                clip_error,
-                record_ok,
-                record_error,
-            });
+            let _ = tx.send(DaemonEvent::HotkeyRegistration(errors));
 
             let timer = SetTimer(None, TIMER_ID_POLL, 1000, None);
 
@@ -218,11 +152,8 @@ impl WinEventLoopHandle {
             while GetMessageW(&mut msg, None, 0, 0).as_bool() {
                 match msg.message {
                     WM_HOTKEY => {
-                        let id = msg.wParam.0 as i32;
-                        if id == HOTKEY_ID_SAVE_CLIP {
-                            let _ = tx.send(DaemonEvent::HotkeySaveClip);
-                        } else if id == HOTKEY_ID_TOGGLE_RECORD {
-                            let _ = tx.send(DaemonEvent::HotkeyToggleRecord);
+                        if let Some(action) = HotkeyAction::ALL.get(msg.wParam.0) {
+                            let _ = tx.send(DaemonEvent::Hotkey(*action));
                         }
                     }
                     WM_TIMER => {
@@ -238,8 +169,9 @@ impl WinEventLoopHandle {
             if timer != 0 {
                 let _ = KillTimer(None, timer);
             }
-            let _ = UnregisterHotKey(None, HOTKEY_ID_SAVE_CLIP);
-            let _ = UnregisterHotKey(None, HOTKEY_ID_TOGGLE_RECORD);
+            for id in 0..HotkeyAction::ALL.len() {
+                let _ = UnregisterHotKey(None, id as i32);
+            }
             if !hook.is_invalid() {
                 let _ = UnhookWinEvent(hook);
             }

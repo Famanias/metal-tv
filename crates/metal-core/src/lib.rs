@@ -4,6 +4,7 @@ pub mod bitrate;
 pub mod brand;
 pub mod config;
 pub mod games;
+pub mod hotkeys;
 pub mod ipc;
 pub mod library;
 pub mod models;

@@ -1,6 +1,8 @@
 use crate::config::AppConfig;
 use crate::models::{CaptureStatus, CaptureTargets, ClipMetadata};
 use serde::{Deserialize, Serialize};
+use std::io::{BufRead, BufReader, Write};
+use std::time::Duration;
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -39,6 +41,25 @@ pub enum IpcResponse {
     RecordingStopped { clip: Box<ClipMetadata> },
     Ok,
     Error { message: String },
+}
+
+/// Sends one request to the recorder on `pipe` and waits for its answer. It serves one client at
+/// a time, so this tries for a moment before giving up on reaching it.
+pub fn send_request(pipe: &str, req: &IpcRequest) -> std::io::Result<IpcResponse> {
+    let mut tries = 0;
+    let mut file = loop {
+        match std::fs::OpenOptions::new().read(true).write(true).open(pipe) {
+            Err(_) if tries < 5 => {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            opened => break opened?,
+        }
+    };
+    file.write_all(encode_ndjson(req).map_err(std::io::Error::other)?.as_bytes())?;
+    let mut line = String::new();
+    BufReader::new(file).read_line(&mut line)?;
+    decode_ndjson(&line).map_err(std::io::Error::other)
 }
 
 pub fn encode_ndjson<T: Serialize>(msg: &T) -> Result<String, IpcError> {

@@ -1,8 +1,12 @@
 pub mod engine;
+pub mod events;
+pub mod hud;
 pub mod ipc_server;
+pub mod mic;
 pub mod pipe_feeder;
 pub mod recorder;
 pub mod ring_buffer;
+pub mod screenshot;
 pub mod targets;
 pub mod wasapi;
 pub mod wgc;

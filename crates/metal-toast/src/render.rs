@@ -52,7 +52,7 @@ pub fn load_system_font(bold: bool) -> Option<Font> {
     None
 }
 
-fn rounded_rect_path(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<tiny_skia::Path> {
+pub(crate) fn rounded_rect_path(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<tiny_skia::Path> {
     let r = r.min(w * 0.5).min(h * 0.5);
     let mut pb = PathBuilder::new();
     pb.move_to(x + r, y);
@@ -68,7 +68,7 @@ fn rounded_rect_path(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<tiny_skia
     pb.finish()
 }
 
-fn draw_text(
+pub(crate) fn draw_text(
     pixmap: &mut Pixmap,
     font: &Font,
     text: &str,
@@ -120,7 +120,7 @@ fn draw_text(
     cursor_x - start_x
 }
 
-fn text_width(font: &Font, text: &str, size_px: f32) -> f32 {
+pub(crate) fn text_width(font: &Font, text: &str, size_px: f32) -> f32 {
     text.chars()
         .map(|ch| font.metrics(ch, size_px).advance_width)
         .sum()
