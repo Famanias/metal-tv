@@ -51,7 +51,8 @@ pub fn restore_main_window(window_title: &str) -> bool {
         .chain(std::iter::once(0))
         .collect();
     unsafe {
-        if let Ok(hwnd) = FindWindowW(PCWSTR::null(), PCWSTR(wide.as_ptr())) {
+        // The class of eframe's windows. By title alone it could be a folder of the same name.
+        if let Ok(hwnd) = FindWindowW(w!("Window Class"), PCWSTR(wide.as_ptr())) {
             if !hwnd.0.is_null() {
                 set_cloaked(hwnd, false);
                 let _ = ShowWindow(hwnd, SW_SHOW);

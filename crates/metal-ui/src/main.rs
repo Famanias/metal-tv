@@ -5,11 +5,14 @@ use metal_ui::app::{ActiveRoute, MetalApp};
 use metal_ui::ipc_client::daemon_is_reachable;
 use metal_ui::jobs::Then;
 use metal_ui::qa_seed::seed_qa_clips;
-use metal_ui::startup::{keep_running_while_hidden, start_hidden, TRAY_FLAG};
+use metal_ui::startup::{
+    is_already_open, keep_running_while_hidden, show_open_copy, start_hidden, TRAY_FLAG,
+};
 use metal_ui::updates::{remove_startup_entry, UpdateStatus};
 use metal_ui::views::settings::SettingsSection;
 use metal_ui::win_shell::spawn_sibling_daemon;
 use std::path::PathBuf;
+use windows::core::w;
 
 fn main() -> eframe::Result<()> {
     // Must come first: the installer runs this program for a moment when it uninstalls the app.
@@ -30,6 +33,12 @@ fn main() -> eframe::Result<()> {
             TRAY_FLAG => in_tray = true,
             _ => {}
         }
+    }
+
+    // One copy is enough: opening the app again shows the window that's there.
+    let normal = clips_dir.is_none() && qa_screen.is_none();
+    if normal && is_already_open(w!("Local\\MetalTvAppOpen")) && (in_tray || show_open_copy()) {
+        return Ok(());
     }
 
     // Auto-start sibling metal-daemon.exe on normal launch so F8 hotkey & replay buffer work immediately.

@@ -1,16 +1,19 @@
 //! Starting the app when the user signs in to Windows.
 
-use crate::win_shell::set_cloaked;
+use crate::win_shell::{restore_main_window, set_cloaked};
 use metal_core::brand::APP_NAME;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::ffi::c_void;
 use std::path::Path;
 use std::time::Duration;
 use windows::core::{w, HSTRING, PCWSTR};
-use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, HWND, LPARAM, WPARAM};
+use windows::Win32::Foundation::{
+    GetLastError, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, HWND, LPARAM, WPARAM,
+};
 use windows::Win32::System::Registry::{
     RegDeleteKeyValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ,
 };
+use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::WindowsAndMessaging::{IsWindowVisible, PostMessageW, WM_PAINT};
 
 /// Starts the app without showing its window.
@@ -26,6 +29,23 @@ pub fn startup_command(exe: &Path) -> String {
 pub fn set_launch_on_startup(on: bool) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     write_run_value(RUN_KEY, on.then(|| startup_command(&exe)).as_deref())
+}
+
+/// Whether the app is already open, told by a mutex that's held until this process ends.
+pub fn is_already_open(mutex: PCWSTR) -> bool {
+    // Left open on purpose. Windows closes it with the process.
+    unsafe { CreateMutexW(None, false, mutex).is_ok() && GetLastError() == ERROR_ALREADY_EXISTS }
+}
+
+/// Shows the window of the copy that's already open. False if it has none, so it may be stuck.
+pub fn show_open_copy() -> bool {
+    // One that has only just started needs a moment to make its window.
+    (0..30).any(|_| {
+        restore_main_window(APP_NAME) || {
+            std::thread::sleep(Duration::from_millis(100));
+            false
+        }
+    })
 }
 
 fn window_of(owner: &impl HasWindowHandle) -> Option<HWND> {
@@ -96,6 +116,13 @@ fn write_run_value(key: PCWSTR, command: Option<&str>) -> Result<(), String> {
 mod tests {
     use super::*;
     use windows::Win32::System::Registry::{RegDeleteTreeW, RegGetValueW, RRF_RT_REG_SZ};
+
+    #[test]
+    fn only_the_first_copy_opens() {
+        let mutex = w!("Local\\MetalTvOpenTest");
+        assert!(!is_already_open(mutex));
+        assert!(is_already_open(mutex));
+    }
 
     #[test]
     fn startup_entry_is_written_and_removed() {
