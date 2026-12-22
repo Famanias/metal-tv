@@ -1,6 +1,6 @@
 use chrono::{Duration, Utc};
 use metal_core::library::FsLibraryStore;
-use metal_core::models::{AudioMix, ClipMetadata};
+use metal_core::models::{AudioTrack, ClipMetadata};
 use metal_core::traits::LibraryStore;
 use std::path::Path;
 
@@ -44,10 +44,10 @@ pub fn seed_qa_clips(dir: &Path) -> Result<Vec<ClipMetadata>, String> {
             size_bytes,
             file_path: mp4,
             thumbnail_path: Some(thumb),
-            has_mic_track: true,
             is_full_recording: is_session,
-            audio_mix: AudioMix::default(),
+            tracks: AudioTrack::from_names(&["Full Mix", "Game Audio", "Voice Chat", "Microphone"]),
             made_by_us: true,
+            ..ClipMetadata::default()
         };
         store.save_sidecar(&clip).map_err(|e| e.to_string())?;
         created.push(clip);

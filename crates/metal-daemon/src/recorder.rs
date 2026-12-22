@@ -1,6 +1,6 @@
 use crate::pipe_feeder::{DropOldestQueue, OutboundNamedPipe};
 use crate::ring_buffer::{FragmentRingBuffer, RingError};
-use metal_core::models::{EncoderKind, ResolutionPreset};
+use metal_core::models::{EncoderKind, ResolutionPreset, TrackKind};
 use metal_core::traits::{AudioBackend, CaptureBackend};
 use metal_ffmpeg::discovery::FfmpegPaths;
 use metal_ffmpeg::fmp4::{Fmp4Event, Fmp4Parser};
@@ -148,8 +148,7 @@ impl CaptureSession {
     pub fn start(
         paths: &FfmpegPaths,
         mut video: Box<dyn CaptureBackend>,
-        game_audio: Box<dyn AudioBackend>,
-        mic_audio: Option<Box<dyn AudioBackend>>,
+        audio: Vec<(TrackKind, Box<dyn AudioBackend>)>,
         encoder: EncoderKind,
         resolution: ResolutionPreset,
         video_bitrate_kbps: u32,
@@ -158,24 +157,18 @@ impl CaptureSession {
     ) -> Result<Self, RecorderError> {
         let uid = uuid::Uuid::new_v4().simple();
         let v_pipe_name = format!(r"\\.\pipe\metal-tv-v-{uid}");
-        let g_pipe_name = format!(r"\\.\pipe\metal-tv-g-{uid}");
-        let m_pipe_name = mic_audio
-            .as_ref()
-            .map(|_| format!(r"\\.\pipe\metal-tv-m-{uid}"));
+        let audio_names: Vec<String> = (0..audio.len())
+            .map(|i| format!(r"\\.\pipe\metal-tv-a{i}-{uid}"))
+            .collect();
 
         // 1 MiB video pipe buffer, 64 KiB audio pipe buffers
         let v_pipe = OutboundNamedPipe::create(&v_pipe_name, 1024 * 1024)?;
-        let g_pipe = OutboundNamedPipe::create(&g_pipe_name, 64 * 1024)?;
-        let m_pipe = match &m_pipe_name {
-            Some(name) => Some(OutboundNamedPipe::create(name, 64 * 1024)?),
-            None => None,
-        };
-
-        let pipe_names = [Some(&v_pipe_name), Some(&g_pipe_name), m_pipe_name.as_ref()]
-            .into_iter()
-            .flatten()
-            .cloned()
-            .collect();
+        let audio_pipes = audio_names
+            .iter()
+            .map(|name| OutboundNamedPipe::create(name, 64 * 1024))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut pipe_names = audio_names.clone();
+        pipe_names.push(v_pipe_name.clone());
 
         let is_ring = matches!(output_mode, CaptureOutputMode::FragmentedStdout);
         let pipe_cfg = CapturePipelineConfig {
@@ -186,9 +179,8 @@ impl CaptureSession {
             resolution,
             encoder,
             video_pipe: v_pipe_name,
-            game_audio_pipe: g_pipe_name,
-            mic_audio_pipe: m_pipe_name,
-            sample_rate: game_audio.sample_rate(),
+            sample_rate: audio.first().map_or(48_000, |(_, a)| a.sample_rate()),
+            audio: audio.iter().map(|(k, _)| *k).zip(audio_names).collect(),
             output_mode,
         };
         let args = build_capture_args(&pipe_cfg);
@@ -276,9 +268,8 @@ impl CaptureSession {
             }
         }));
 
-        handles.push(spawn_audio_feeder(g_pipe, game_audio, &stop, &ended, &epoch));
-        if let (Some(m_pipe), Some(mic)) = (m_pipe, mic_audio) {
-            handles.push(spawn_audio_feeder(m_pipe, mic, &stop, &ended, &epoch));
+        for ((_, source), pipe) in audio.into_iter().zip(audio_pipes) {
+            handles.push(spawn_audio_feeder(pipe, source, &stop, &ended, &epoch));
         }
 
         // fMP4 stdout reader -> FragmentRingBuffer

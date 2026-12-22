@@ -1,6 +1,6 @@
 use crate::discovery::FfmpegPaths;
 use crate::job_object::CREATE_NO_WINDOW;
-use metal_core::models::EncoderKind;
+use metal_core::models::{AudioTrack, EncoderKind};
 use serde::Deserialize;
 use std::os::windows::process::CommandExt;
 use std::path::Path;
@@ -24,6 +24,7 @@ pub struct MediaProbe {
     pub height: u32,
     pub fps: u32,
     pub audio_streams: usize,
+    pub tracks: Vec<AudioTrack>,
     pub size_bytes: u64,
 }
 
@@ -90,6 +91,8 @@ struct FfprobeStream {
     width: Option<u32>,
     height: Option<u32>,
     r_frame_rate: Option<String>,
+    #[serde(default)]
+    tags: std::collections::HashMap<String, String>,
 }
 
 #[derive(Deserialize)]
@@ -139,7 +142,7 @@ pub fn probe_media(paths: &FfmpegPaths, media_path: &Path) -> Result<MediaProbe,
     let mut width = 1920;
     let mut height = 1080;
     let mut fps = 60;
-    let mut audio_streams = 0;
+    let mut track_names = Vec::new();
 
     for stream in &parsed.streams {
         match stream.codec_type.as_deref() {
@@ -153,7 +156,7 @@ pub fn probe_media(paths: &FfmpegPaths, media_path: &Path) -> Result<MediaProbe,
                 fps = parse_fps(stream.r_frame_rate.as_deref());
             }
             Some("audio") => {
-                audio_streams += 1;
+                track_names.push(stream.tags.get("handler_name").cloned().unwrap_or_default());
             }
             _ => {}
         }
@@ -178,7 +181,8 @@ pub fn probe_media(paths: &FfmpegPaths, media_path: &Path) -> Result<MediaProbe,
         width,
         height,
         fps,
-        audio_streams,
+        audio_streams: track_names.len(),
+        tracks: AudioTrack::from_names(&track_names),
         size_bytes,
     })
 }

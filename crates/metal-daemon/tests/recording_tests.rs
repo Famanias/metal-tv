@@ -1,4 +1,4 @@
-use metal_core::models::{EncoderKind, ResolutionPreset};
+use metal_core::models::{EncoderKind, ResolutionPreset, TrackKind};
 use metal_core::traits::{AudioBackend, CaptureBackend};
 use metal_daemon::recorder::{
     finalize_recording, find_unfinished_recordings, recording_work_path, CaptureSession,
@@ -57,8 +57,7 @@ fn record(paths: &FfmpegPaths, frames: u32, raw: &Path) -> CaptureSession {
     CaptureSession::start(
         paths,
         Box::new(Video { frames }),
-        Box::new(Quiet),
-        Some(Box::new(Quiet)),
+        vec![(TrackKind::Game, Box::new(Quiet)), (TrackKind::Mic, Box::new(Quiet))],
         EncoderKind::CpuX264,
         ResolutionPreset::Native,
         800,
@@ -82,7 +81,7 @@ fn stopped_recording_is_a_playable_file() {
 
     assert!(finalize_recording(&paths.ffmpeg, &raw, &dest).unwrap() > 1024);
     let probe = probe_media(&paths, &dest).unwrap();
-    assert_eq!(probe.audio_streams, 2);
+    assert_eq!(probe.tracks.len(), 2);
     assert!(probe.duration_secs > 2.0, "got {}s", probe.duration_secs);
     assert!(!raw.exists(), "working file should be cleaned up");
 }

@@ -1,4 +1,4 @@
-use crate::models::{AudioMix, ClipMetadata};
+use crate::models::{AudioTrack, ClipMetadata, TrackKind};
 use crate::sanitize::sanitize_filename_segment;
 use crate::traits::{LibraryStore, StoreError};
 use chrono::{DateTime, Utc};
@@ -7,6 +7,20 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone)]
 pub struct FsLibraryStore {
     root: PathBuf,
+}
+
+/// Reads a sidecar, including v1's, which only said whether there was a mic track.
+fn parse_sidecar(json: &str) -> Option<ClipMetadata> {
+    let value: serde_json::Value = serde_json::from_str(json).ok()?;
+    let v1_mic = value.get("has_mic_track").and_then(|v| v.as_bool());
+    let mut clip: ClipMetadata = serde_json::from_value(value).ok()?;
+    if let (true, Some(mic)) = (clip.tracks.is_empty(), v1_mic) {
+        clip.tracks.push(AudioTrack::new(TrackKind::Game, 0));
+        if mic {
+            clip.tracks.push(AudioTrack::new(TrackKind::Mic, 1));
+        }
+    }
+    Some(clip)
 }
 
 impl FsLibraryStore {
@@ -111,10 +125,8 @@ impl FsLibraryStore {
             size_bytes: fs_meta.len(),
             file_path: video_path.to_path_buf(),
             thumbnail_path: thumb.exists().then_some(thumb),
-            has_mic_track: false,
             is_full_recording: false,
-            audio_mix: AudioMix::default(),
-            made_by_us: false,
+            ..ClipMetadata::default()
         })
     }
 
@@ -122,7 +134,7 @@ impl FsLibraryStore {
     fn load_clip(&self, video_path: &Path) -> Result<ClipMetadata, StoreError> {
         let saved = std::fs::read_to_string(Self::sidecar_path_for(video_path))
             .ok()
-            .and_then(|s| serde_json::from_str::<ClipMetadata>(&s).ok());
+            .and_then(|s| parse_sidecar(&s));
         let Some(mut clip) = saved else {
             return self.infer_metadata(video_path);
         };

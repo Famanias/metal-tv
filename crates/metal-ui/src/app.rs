@@ -1,4 +1,4 @@
-use crate::audio_player::DualTrackMixer;
+use crate::audio_player::TrackMixer;
 use crate::ipc_client::BackgroundDaemonClient;
 use crate::player::ClipPlayer;
 use crate::theme::{
@@ -23,7 +23,7 @@ use crate::win_shell::{
 use metal_core::config::{default_config_path, AppConfig};
 use metal_core::ipc::IpcRequest;
 use metal_core::library::FsLibraryStore;
-use metal_core::models::{AudioMix, CaptureStatus, ClipMetadata, ExportRequest};
+use metal_core::models::{AudioTrack, CaptureStatus, ClipMetadata, ExportRequest, TrackKind};
 use metal_core::sanitize::resolve_unique_path;
 use metal_core::traits::LibraryStore;
 use metal_ffmpeg::discovery::discover_ffmpeg;
@@ -74,7 +74,7 @@ pub struct MetalApp {
     pub export_rx: Option<std::sync::mpsc::Receiver<(bool, String)>>,
     pub folder_picker_rx: Option<std::sync::mpsc::Receiver<Result<Option<PathBuf>, String>>>,
     pub folder_picker_hook: Option<FolderPickerHook>,
-    pub mixer: Arc<DualTrackMixer>,
+    pub mixer: Arc<TrackMixer>,
     pub tray: TrayHandle,
 }
 
@@ -127,7 +127,7 @@ impl MetalApp {
             export_rx: None,
             folder_picker_rx: None,
             folder_picker_hook: None,
-            mixer: DualTrackMixer::new(),
+            mixer: TrackMixer::new(),
             tray,
         };
         if let Some(backup) = unreadable {
@@ -174,7 +174,7 @@ impl MetalApp {
                             clip.width = probe.width;
                             clip.height = probe.height;
                             clip.fps = probe.fps;
-                            clip.has_mic_track = probe.audio_streams >= 2;
+                            clip.tracks = probe.tracks;
                             clip.size_bytes = probe.size_bytes;
                             changed = true;
                         }
@@ -254,7 +254,7 @@ impl MetalApp {
                             self.clips[idx].width = probe.width;
                             self.clips[idx].height = probe.height;
                             self.clips[idx].fps = probe.fps;
-                            self.clips[idx].has_mic_track = probe.audio_streams >= 2;
+                            self.clips[idx].tracks = probe.tracks;
                             let _ = self.store.save_sidecar(&self.clips[idx]);
                         }
                     }
@@ -266,7 +266,7 @@ impl MetalApp {
                 clip.file_path,
                 clip.duration_secs,
                 clip.fps,
-                clip.has_mic_track,
+                clip.tracks.iter().map(|t| t.stream).collect(),
                 Arc::clone(&self.mixer),
             ));
             self.route = ActiveRoute::Viewer(clip.id);
@@ -288,8 +288,7 @@ impl MetalApp {
             trim_start_secs: v.trim_start_secs,
             trim_end_secs: v.trim_end_secs,
             target: v.target,
-            audio_mix: v.audio_mix,
-            has_mic_track: clip.has_mic_track,
+            tracks: v.tracks.clone(),
             encoder: self.status.encoder,
         };
         let store = FsLibraryStore::new(self.config.clips_dir.clone());
@@ -300,10 +299,9 @@ impl MetalApp {
             duration_secs: v.trimmed_duration(),
             file_path: out_path.clone(),
             thumbnail_path: None,
-            // Exports mix both tracks into one.
-            has_mic_track: false,
+            // Exports mix every track into one.
+            tracks: vec![AudioTrack::new(TrackKind::Mix, 0)],
             is_full_recording: false,
-            audio_mix: AudioMix::default(),
             made_by_us: true,
             ..clip.clone()
         };
@@ -318,7 +316,7 @@ impl MetalApp {
         // Run FFmpeg export on a background thread so the UI thread never freezes
         std::thread::spawn(move || {
             let msg = match (discover_ffmpeg(), JobObject::new()) {
-                (Ok(paths), Ok(job)) => match run_export(&paths, &job, &req, |_| {}) {
+                (Ok(paths), Ok(job)) => match run_export(&paths, &job, &req, |_| true) {
                     Ok(()) => {
                         let _ = store.save_sidecar(&exported);
                         if copy_to_clipboard {
@@ -625,11 +623,11 @@ impl MetalApp {
                                 clip.file_path.clone(),
                                 clip.duration_secs,
                                 clip.fps,
-                                clip.has_mic_track,
+                                clip.tracks.iter().map(|t| t.stream).collect(),
                                 Arc::clone(&self.mixer),
                             ));
                         }
-                        self.mixer.set_mix(vs.audio_mix);
+                        self.mixer.set_tracks(&vs.tracks);
 
                         if let Some(player) = self.player.as_mut() {
                             if let Some(ts) = player.poll_textures(ctx) {
@@ -658,8 +656,7 @@ impl MetalApp {
                             vs,
                             self.status.encoder,
                             self.export_rx.is_some(),
-                            self.mixer.game_peak(),
-                            self.mixer.mic_peak(),
+                            &self.mixer,
                             live_tex,
                             strip_slice,
                             &mut self.thumbs,

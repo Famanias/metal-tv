@@ -1,7 +1,7 @@
 //! Drives the recorder's decisions with a pretend window, so no game or screen is needed.
 
 use metal_core::config::AppConfig;
-use metal_core::models::{CaptureSource, CaptureState, CaptureStatus, EncoderKind, ResolutionPreset};
+use metal_core::models::{CaptureSource, CaptureState, CaptureStatus, EncoderKind, ResolutionPreset, TrackKind};
 use metal_core::traits::{AudioBackend, CaptureBackend};
 use metal_daemon::engine::Engine;
 use metal_daemon::recorder::CaptureSession;
@@ -102,8 +102,7 @@ fn engine(clips_dir: &Path, ffmpeg: FfmpegPaths, change: impl FnOnce(&mut AppCon
             let session = CaptureSession::start(
                 engine.ffmpeg.as_ref().unwrap(),
                 Box::new(Video(Arc::clone(&alive))),
-                Box::new(Quiet),
-                Some(Box::new(Quiet)),
+                vec![(TrackKind::Game, Box::new(Quiet)), (TrackKind::Mic, Box::new(Quiet))],
                 EncoderKind::CpuX264,
                 ResolutionPreset::Native,
                 800,
@@ -176,7 +175,7 @@ fn saved_clip_is_filed_under_its_game_and_marked_as_ours() {
     assert_eq!(engine.status.library_version, 1);
     assert_eq!(clip.game, "Game");
     assert_eq!(clip.file_path.parent().unwrap(), dir.path().join("Game"));
-    assert!(clip.made_by_us && clip.has_mic_track && !clip.is_full_recording);
+    assert!(clip.made_by_us && clip.tracks.len() == 2 && !clip.is_full_recording);
     engine.stop_replay();
 }
 

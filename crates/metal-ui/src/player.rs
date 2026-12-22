@@ -1,4 +1,4 @@
-use crate::audio_player::DualTrackMixer;
+use crate::audio_player::{Frame, TrackMixer, MAX_TRACKS};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use metal_ffmpeg::discovery::{discover_ffmpeg, FfmpegPaths};
 use metal_ffmpeg::job_object::JobObject;
@@ -27,15 +27,16 @@ pub struct DecodedFrame {
     pub generation: u64,
 }
 
-/// Real FFmpeg-backed video + dual-track audio clip player with instant seek and filmstrip extraction.
+/// Real FFmpeg-backed video + multi-track audio clip player with instant seek and filmstrip extraction.
 /// All child FFmpeg processes run inside Win32 `JobObject`s so stopping or dropping guarantees 0 orphans.
 pub struct ClipPlayer {
     pub clip_path: PathBuf,
     pub duration_secs: f64,
     pub fps: u32,
-    pub has_mic_track: bool,
+    /// Audio streams to play, in mixer order.
+    streams: Vec<u32>,
     paths: Option<FfmpegPaths>,
-    mixer: Arc<DualTrackMixer>,
+    mixer: Arc<TrackMixer>,
     _audio_stream: Option<cpal::Stream>,
     stop_stream: Arc<AtomicBool>,
     generation: Arc<AtomicU64>,
@@ -52,9 +53,10 @@ impl ClipPlayer {
         clip_path: PathBuf,
         duration_secs: f64,
         fps: u32,
-        has_mic_track: bool,
-        mixer: Arc<DualTrackMixer>,
+        mut streams: Vec<u32>,
+        mixer: Arc<TrackMixer>,
     ) -> Self {
+        streams.truncate(MAX_TRACKS);
         let paths = discover_ffmpeg().ok();
         let resolved_duration = if duration_secs > 0.1 {
             duration_secs
@@ -71,7 +73,7 @@ impl ClipPlayer {
             clip_path: clip_path.clone(),
             duration_secs: resolved_duration.max(0.2),
             fps: fps.clamp(15, 60),
-            has_mic_track,
+            streams,
             paths: paths.clone(),
             mixer,
             _audio_stream: audio_stream,
@@ -113,7 +115,7 @@ impl ClipPlayer {
         player
     }
 
-    fn try_open_cpal_output(mixer: Arc<DualTrackMixer>) -> Option<cpal::Stream> {
+    fn try_open_cpal_output(mixer: Arc<TrackMixer>) -> Option<cpal::Stream> {
         let host = cpal::default_host();
         let device = host.default_output_device()?;
         let config = cpal::StreamConfig {
@@ -152,7 +154,7 @@ impl ClipPlayer {
 
         let media = self.clip_path.clone();
         let fps = self.fps.min(30); // 30fps preview is smooth and lightweight
-        let has_mic = self.has_mic_track;
+        let streams = self.streams.clone();
         let latest = Arc::clone(&self.latest_frame);
         let gen = Arc::clone(&self.generation);
         let mixer = Arc::clone(&self.mixer);
@@ -227,18 +229,22 @@ impl ClipPlayer {
             }
         });
 
-        // Audio streaming thread (4-channel f32le -> DualTrackMixer)
+        if streams.is_empty() {
+            return;
+        }
+        // Audio streaming thread (f32le, two channels per track -> TrackMixer)
         let stop_a = Arc::clone(&stop);
         std::thread::spawn(move || {
             let mut cur_start = start_secs.clamp(trim_start, trim_end);
-            let mut chunk = vec![0u8; 1024 * 16]; // 1024 frames * 4ch * 4 bytes
+            let frame_bytes = streams.len() * 2 * 4;
+            let mut chunk = vec![0u8; 1024 * frame_bytes];
 
             loop {
                 if stop_a.load(Ordering::Relaxed) {
                     break;
                 }
                 let Ok(job) = JobObject::new() else { break };
-                let Ok(mut child) = spawn_audio_preview(&paths, &job, &media, cur_start, has_mic)
+                let Ok(mut child) = spawn_audio_preview(&paths, &job, &media, cur_start, &streams)
                 else {
                     break;
                 };
@@ -259,16 +265,17 @@ impl ClipPlayer {
                     if stdout.read_exact(&mut chunk).is_err() {
                         break;
                     }
-                    let mut frames = Vec::with_capacity(1024);
-                    for f in chunk.chunks_exact(16) {
-                        frames.push([
-                            f32::from_le_bytes(f[0..4].try_into().unwrap()),
-                            f32::from_le_bytes(f[4..8].try_into().unwrap()),
-                            f32::from_le_bytes(f[8..12].try_into().unwrap()),
-                            f32::from_le_bytes(f[12..16].try_into().unwrap()),
-                        ]);
-                    }
-                    mixer.push_interleaved_4ch(&frames);
+                    let frames: Vec<Frame> = chunk
+                        .chunks_exact(frame_bytes)
+                        .map(|bytes| {
+                            let mut frame = Frame::default();
+                            for (sample, b) in frame.iter_mut().zip(bytes.chunks_exact(4)) {
+                                *sample = f32::from_le_bytes(b.try_into().unwrap());
+                            }
+                            frame
+                        })
+                        .collect();
+                    mixer.push(&frames);
                 }
 
                 let _ = child.kill();

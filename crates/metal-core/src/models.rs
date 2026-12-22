@@ -60,26 +60,92 @@ impl EncoderKind {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub struct AudioMix {
-    pub game_gain: f32,
-    pub mic_gain: f32,
-    pub game_muted: bool,
-    pub mic_muted: bool,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TrackKind {
+    /// Everything together, stored first because most players only play the first track.
+    Mix,
+    Game,
+    Voice,
+    Mic,
 }
 
-impl Default for AudioMix {
-    fn default() -> Self {
-        Self {
-            game_gain: 1.0,
-            mic_gain: 1.0,
-            game_muted: false,
-            mic_muted: false,
+impl TrackKind {
+    const ALL: [Self; 4] = [Self::Mix, Self::Game, Self::Voice, Self::Mic];
+
+    /// Shown in the app, and written into the video as the track's name.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Mix => "Full Mix",
+            Self::Game => "Game Audio",
+            Self::Voice => "Voice Chat",
+            Self::Mic => "Microphone",
         }
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// One adjustable audio track of a clip.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct AudioTrack {
+    pub kind: TrackKind,
+    /// Position among the file's audio streams.
+    pub stream: u32,
+    pub gain: f32,
+    pub muted: bool,
+}
+
+impl AudioTrack {
+    pub fn new(kind: TrackKind, stream: u32) -> Self {
+        Self {
+            kind,
+            stream,
+            gain: 1.0,
+            muted: false,
+        }
+    }
+
+    /// Volume to apply, with mute taken into account.
+    pub fn volume(&self) -> f32 {
+        if self.muted {
+            0.0
+        } else {
+            self.gain.clamp(0.0, 2.0)
+        }
+    }
+
+    /// Works out the adjustable tracks from the names stored in a video. The mix is left out when
+    /// its parts are there too. Files without our names are v1 clips (game, then mic) or not ours.
+    pub fn from_names<S: AsRef<str>>(names: &[S]) -> Vec<Self> {
+        let kinds: Option<Vec<TrackKind>> = names
+            .iter()
+            .map(|n| TrackKind::ALL.into_iter().find(|k| k.label() == n.as_ref()))
+            .collect();
+        let kinds = kinds.unwrap_or_else(|| match names.len() {
+            2 => vec![TrackKind::Game, TrackKind::Mic],
+            _ => vec![TrackKind::Game],
+        });
+        let only_one = kinds.len() == 1;
+        (0u32..)
+            .zip(kinds)
+            .filter(|(_, kind)| only_one || *kind != TrackKind::Mix)
+            .map(|(stream, kind)| Self::new(kind, stream))
+            .collect()
+    }
+}
+
+/// A moment marked during a recording.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionEvent {
+    pub at_ms: u64,
+    /// What happened: `bookmark` for a hotkey press.
+    pub kind: String,
+    /// What reported it: `hotkey`, or later a game integration.
+    pub source: String,
+    #[serde(default)]
+    pub label: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ClipMetadata {
     pub id: String,
     pub title: String,
@@ -92,9 +158,16 @@ pub struct ClipMetadata {
     pub size_bytes: u64,
     pub file_path: PathBuf,
     pub thumbnail_path: Option<PathBuf>,
-    pub has_mic_track: bool,
     pub is_full_recording: bool,
-    pub audio_mix: AudioMix,
+    #[serde(default)]
+    pub tracks: Vec<AudioTrack>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    /// Never deleted by the storage limit.
+    #[serde(default)]
+    pub favorite: bool,
+    #[serde(default)]
+    pub events: Vec<SessionEvent>,
     /// Made by Metal TV. The storage limit only ever deletes these: a clips folder can hold
     /// other videos, and those get a sidecar too once they've been listed.
     #[serde(default)]
@@ -256,8 +329,7 @@ pub struct ExportRequest {
     pub trim_start_secs: f64,
     pub trim_end_secs: f64,
     pub target: ExportTarget,
-    pub audio_mix: AudioMix,
-    pub has_mic_track: bool,
+    pub tracks: Vec<AudioTrack>,
     pub encoder: EncoderKind,
 }
 

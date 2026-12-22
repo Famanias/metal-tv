@@ -1,4 +1,4 @@
-use metal_core::models::{EncoderKind, ResolutionPreset};
+use metal_core::models::{EncoderKind, ResolutionPreset, TrackKind};
 use std::path::PathBuf;
 
 #[derive(Debug, Clone)]
@@ -10,8 +10,8 @@ pub struct CapturePipelineConfig {
     pub resolution: ResolutionPreset,
     pub encoder: EncoderKind,
     pub video_pipe: String,
-    pub game_audio_pipe: String,
-    pub mic_audio_pipe: Option<String>,
+    /// One stereo `f32le` pipe per track, in file order.
+    pub audio: Vec<(TrackKind, String)>,
     pub sample_rate: u32,
     pub output_mode: CaptureOutputMode,
 }
@@ -55,26 +55,8 @@ pub fn build_capture_args(cfg: &CapturePipelineConfig) -> Vec<String> {
         cfg.video_pipe.clone(),
     ]);
 
-    // Input 1: game audio f32le stereo pipe
-    args.extend([
-        "-probesize".into(),
-        "32".into(),
-        "-analyzeduration".into(),
-        "0".into(),
-        "-thread_queue_size".into(),
-        "64".into(),
-        "-f".into(),
-        "f32le".into(),
-        "-ar".into(),
-        cfg.sample_rate.to_string(),
-        "-ac".into(),
-        "2".into(),
-        "-i".into(),
-        cfg.game_audio_pipe.clone(),
-    ]);
-
-    // Optional Input 2: mic audio f32le stereo pipe
-    if let Some(mic_pipe) = &cfg.mic_audio_pipe {
+    // Then one f32le stereo pipe per audio track
+    for (_, pipe) in &cfg.audio {
         args.extend([
             "-probesize".into(),
             "32".into(),
@@ -89,14 +71,33 @@ pub fn build_capture_args(cfg: &CapturePipelineConfig) -> Vec<String> {
             "-ac".into(),
             "2".into(),
             "-i".into(),
-            mic_pipe.clone(),
+            pipe.clone(),
         ]);
     }
 
-    // Stream mapping
-    args.extend(["-map".into(), "0:v:0".into(), "-map".into(), "1:a:0".into()]);
-    if cfg.mic_audio_pipe.is_some() {
-        args.extend(["-map".into(), "2:a:0".into()]);
+    // Stream mapping: video, the mix if there's more than one track, then each track by itself
+    let count = cfg.audio.len();
+    let mut names: Vec<TrackKind> = cfg.audio.iter().map(|(kind, _)| *kind).collect();
+    args.extend(["-map".into(), "0:v:0".into()]);
+    if count > 1 {
+        let inputs: String = (1..=count).map(|i| format!("[{i}:a]")).collect();
+        args.extend([
+            "-filter_complex".into(),
+            format!("{inputs}amix=inputs={count}:dropout_transition=0:normalize=0[mix]"),
+            "-map".into(),
+            "[mix]".into(),
+        ]);
+        names.insert(0, TrackKind::Mix);
+    }
+    for i in 1..=count {
+        args.extend(["-map".into(), format!("{i}:a:0")]);
+    }
+    // `handler_name` is the only track name that survives the remux to a normal MP4.
+    for (i, kind) in names.iter().enumerate() {
+        args.extend([
+            format!("-metadata:s:a:{i}"),
+            format!("handler_name={}", kind.label()),
+        ]);
     }
 
     // Optional scaling filter

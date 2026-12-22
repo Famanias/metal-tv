@@ -1,5 +1,5 @@
 use chrono::Utc;
-use metal_core::models::{AudioMix, ClipMetadata};
+use metal_core::models::ClipMetadata;
 use metal_ui::theme::{format_buffer_length, format_bytes, format_duration, format_when};
 use metal_ui::views::library::{filter_clips, ClipTypeFilter, LibraryFilterState};
 use metal_ui::widgets::elide_middle;
@@ -18,10 +18,9 @@ fn sample_clip(id: &str, game: &str, title: &str, is_session: bool) -> ClipMetad
         size_bytes: 10 * 1024 * 1024,
         file_path: PathBuf::from("clip.mp4"),
         thumbnail_path: None,
-        has_mic_track: true,
         is_full_recording: is_session,
-        audio_mix: AudioMix::default(),
         made_by_us: true,
+        ..ClipMetadata::default()
     }
 }
 

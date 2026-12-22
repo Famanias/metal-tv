@@ -1,4 +1,4 @@
-use metal_core::models::{EncoderKind, ResolutionPreset};
+use metal_core::models::{EncoderKind, ResolutionPreset, TrackKind};
 use metal_core::traits::{AudioBackend, CaptureBackend};
 use metal_daemon::pipe_feeder::DropOldestQueue;
 use metal_daemon::recorder::CaptureSession;
@@ -71,6 +71,14 @@ impl AudioBackend for SineAudio {
     }
 }
 
+fn sine(freq: f32) -> Box<dyn AudioBackend> {
+    Box::new(SineAudio {
+        freq,
+        sample_rate: 48_000,
+        phase: 0.0,
+    })
+}
+
 #[test]
 fn ring_buffer_evicts_oldest_and_flushes_atomically() {
     let mut ring = FragmentRingBuffer::new(2); // one fragment per second
@@ -123,16 +131,10 @@ fn real_three_pipe_capture_produces_playable_two_track_mp4() {
             fps: 30,
             frame_idx: 0,
         }),
-        Box::new(SineAudio {
-            freq: 440.0,
-            sample_rate: 48_000,
-            phase: 0.0,
-        }),
-        Some(Box::new(SineAudio {
-            freq: 880.0,
-            sample_rate: 48_000,
-            phase: 0.0,
-        })),
+        vec![
+            (TrackKind::Game, sine(440.0)),
+            (TrackKind::Mic, sine(880.0)),
+        ],
         EncoderKind::CpuX264,
         ResolutionPreset::Native,
         1500,
@@ -160,7 +162,9 @@ fn real_three_pipe_capture_produces_playable_two_track_mp4() {
     let probe = probe_media(&paths, &out_mp4).unwrap();
     assert_eq!(probe.width, 320);
     assert_eq!(probe.height, 180);
-    assert_eq!(probe.audio_streams, 2);
+    let kinds: Vec<TrackKind> = probe.tracks.iter().map(|t| t.kind).collect();
+    assert_eq!(kinds, [TrackKind::Game, TrackKind::Mic]);
+    assert_eq!(probe.audio_streams, 3, "the mix comes first");
 }
 
 #[test]
@@ -175,12 +179,7 @@ fn evicted_ring_buffer_remux_rebases_timestamps_to_zero() {
             fps: 30,
             frame_idx: 0,
         }),
-        Box::new(SineAudio {
-            freq: 440.0,
-            sample_rate: 48_000,
-            phase: 0.0,
-        }),
-        None,
+        vec![(TrackKind::Game, sine(440.0))],
         EncoderKind::CpuX264,
         ResolutionPreset::Native,
         1000,

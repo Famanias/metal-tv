@@ -9,7 +9,10 @@ use metal_core::config::AppConfig;
 use metal_core::games::GameDetector;
 use metal_core::ipc::IpcResponse;
 use metal_core::library::FsLibraryStore;
-use metal_core::models::{AudioMix, CaptureSource, CaptureState, CaptureStatus, ClipMetadata};
+use metal_core::models::{
+    CaptureSource, CaptureState, CaptureStatus, ClipMetadata, TrackKind,
+};
+use metal_core::traits::AudioBackend;
 use metal_core::sanitize::{build_clip_filename, resolve_unique_path, sanitize_filename_segment};
 use metal_core::traits::LibraryStore;
 use metal_ffmpeg::discovery::FfmpegPaths;
@@ -151,10 +154,9 @@ impl SaveJob {
             size_bytes,
             file_path: self.dest,
             thumbnail_path: None,
-            has_mic_track: self.config.mic_enabled,
             is_full_recording,
-            audio_mix: AudioMix::default(),
             made_by_us: true,
+            ..ClipMetadata::default()
         };
         describe_clip(&mut clip, &self.ffmpeg);
 
@@ -176,7 +178,7 @@ fn describe_clip(clip: &mut ClipMetadata, paths: &FfmpegPaths) {
         clip.width = probe.width;
         clip.height = probe.height;
         clip.fps = probe.fps;
-        clip.has_mic_track = probe.audio_streams >= 2;
+        clip.tracks = probe.tracks;
     }
     if let Ok(job) = JobObject::new() {
         let thumb = FsLibraryStore::thumbnail_path_for(&clip.file_path);
@@ -482,16 +484,20 @@ fn open_real_session(
     let video = WgcCapture::for_target(source.target, engine.config.fps)
         .map_err(|e| format!("Couldn't capture {}: {}", source.label, e.message()))?;
     let size = video.source_size();
-    let mic: Option<Box<dyn metal_core::traits::AudioBackend>> = if engine.config.mic_enabled {
-        Some(Box::new(WasapiAudioCapture::new_microphone(48_000)))
-    } else {
-        None
-    };
+    let mut audio: Vec<(TrackKind, Box<dyn AudioBackend>)> = vec![(
+        TrackKind::Game,
+        Box::new(WasapiAudioCapture::new_loopback(48_000)),
+    )];
+    if engine.config.mic_enabled {
+        audio.push((
+            TrackKind::Mic,
+            Box::new(WasapiAudioCapture::new_microphone(48_000)),
+        ));
+    }
     let session = CaptureSession::start(
         paths,
         Box::new(video),
-        Box::new(WasapiAudioCapture::new_loopback(48_000)),
-        mic,
+        audio,
         engine.status.encoder,
         engine.config.resolution,
         engine.config.video_bitrate_kbps,
@@ -529,10 +535,9 @@ pub fn recover_recordings(found: Vec<PathBuf>, clips_dir: &Path, ffmpeg: &Ffmpeg
             size_bytes: std::fs::metadata(&dest).map_or(0, |m| m.len()),
             file_path: dest,
             thumbnail_path: None,
-            has_mic_track: false,
             is_full_recording: true,
-            audio_mix: AudioMix::default(),
             made_by_us: true,
+            ..ClipMetadata::default()
         };
         describe_clip(&mut clip, ffmpeg);
         let _ = FsLibraryStore::new(clips_dir.to_path_buf()).save_sidecar(&clip);

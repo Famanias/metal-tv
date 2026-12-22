@@ -430,7 +430,7 @@ fn deleting_a_clip_requires_confirmation() {
 fn trim_handle_stays_grabbed_through_a_fast_drag() {
     let dir = tempdir().unwrap();
     let (ctx, mut app) = open_first_clip(dir.path());
-    let y = 588.0;
+    let y = 558.0;
 
     // One large jump per frame: the pointer is nowhere near the handle by the second frame.
     drag(

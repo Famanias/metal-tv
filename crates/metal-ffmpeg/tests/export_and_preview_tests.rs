@@ -1,4 +1,6 @@
-use metal_core::models::{AudioMix, EncoderKind, ExportRequest, ExportTarget, ResolutionPreset};
+use metal_core::models::{
+    AudioTrack, EncoderKind, ExportRequest, ExportTarget, ResolutionPreset, TrackKind,
+};
 use metal_ffmpeg::discovery::discover_ffmpeg;
 use metal_ffmpeg::export::run_export;
 use metal_ffmpeg::job_object::JobObject;
@@ -69,8 +71,10 @@ fn pipeline_args_include_low_latency_pipe_flags() {
         resolution: ResolutionPreset::P1080,
         encoder: EncoderKind::CpuX264,
         video_pipe: r"\\.\pipe\v".into(),
-        game_audio_pipe: r"\\.\pipe\g".into(),
-        mic_audio_pipe: Some(r"\\.\pipe\m".into()),
+        audio: vec![
+            (TrackKind::Game, r"\\.\pipe\g".into()),
+            (TrackKind::Mic, r"\\.\pipe\m".into()),
+        ],
         sample_rate: 48_000,
         output_mode: CaptureOutputMode::FragmentedStdout,
     };
@@ -109,13 +113,13 @@ fn real_ffmpeg_probe_thumbnail_export_and_preview() {
         trim_start_secs: 0.2,
         trim_end_secs: 1.5,
         target: ExportTarget::Discord10Mb,
-        audio_mix: AudioMix {
-            game_gain: 0.8,
-            mic_gain: 1.0,
-            game_muted: false,
-            mic_muted: false,
-        },
-        has_mic_track: true,
+        tracks: vec![
+            AudioTrack {
+                gain: 0.8,
+                ..AudioTrack::new(TrackKind::Game, 0)
+            },
+            AudioTrack::new(TrackKind::Mic, 1),
+        ],
         encoder: EncoderKind::CpuX264,
     };
     let mut saw_done = false;
@@ -123,12 +127,17 @@ fn real_ffmpeg_probe_thumbnail_export_and_preview() {
         if p.done {
             saw_done = true;
         }
+        true
     })
     .unwrap();
     assert!(saw_done);
     let exp_probe = probe_media(&paths, &exported).unwrap();
-    assert_eq!(exp_probe.audio_streams, 1);
     assert!(exp_probe.size_bytes < 10 * 1024 * 1024);
+    assert_eq!(exp_probe.tracks, [AudioTrack::new(TrackKind::Mix, 0)]);
+
+    let cancelled = run_export(&paths, &job, &req, |_| false);
+    assert!(matches!(cancelled, Err(metal_ffmpeg::export::ExportError::Cancelled)));
+    assert!(!exported.exists(), "a cancelled export leaves nothing behind");
 
     // 4. Video preview frame decode
     let mut vchild = spawn_video_preview(&paths, &job, &src_mp4, 0.0, 160, 90, 15).unwrap();
@@ -139,7 +148,7 @@ fn real_ffmpeg_probe_thumbnail_export_and_preview() {
     let _ = vchild.wait();
 
     // 5. 4-channel f32le audio preview decode
-    let mut achild = spawn_audio_preview(&paths, &job, &src_mp4, 0.0, true).unwrap();
+    let mut achild = spawn_audio_preview(&paths, &job, &src_mp4, 0.0, &[0, 1]).unwrap();
     let mut aout = achild.stdout.take().unwrap();
     let mut pcm_bytes = vec![0u8; 4096 * 4 * 4];
     aout.read_exact(&mut pcm_bytes).unwrap();

@@ -143,43 +143,36 @@ pub fn extract_filmstrip_rgba(
     frames
 }
 
-/// Spawns a single FFmpeg process that outputs interleaved 4-channel `f32le` PCM at 48 kHz
-/// (`[game_L, game_R, mic_L, mic_R]`). If `has_mic_track` is false, channels 2-3 are silence.
+/// Spawns a single FFmpeg process that outputs the given audio streams as interleaved `f32le` PCM
+/// at 48 kHz: left and right of the first stream, then of the second, and so on.
 pub fn spawn_audio_preview(
     paths: &FfmpegPaths,
     job: &JobObject,
     media_path: &Path,
     start_secs: f64,
-    has_mic_track: bool,
+    streams: &[u32],
 ) -> Result<Child, JobError> {
-    let mut cmd = Command::new(&paths.ffmpeg);
-    cmd.args([
-        "-hide_banner",
-        "-loglevel",
-        "error",
-        "-ss",
-        &format!("{:.3}", start_secs.max(0.0)),
-        "-i",
-        &media_path.to_string_lossy(),
-    ]);
-
-    if has_mic_track {
-        cmd.args([
-            "-filter_complex",
-            "[0:a:0]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo[g];[0:a:1]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo[m];[g][m]amerge=inputs=2[aout]",
-            "-map",
-            "[aout]",
-        ]);
-    } else {
-        cmd.args([
-            "-filter_complex",
-            "[0:a:0]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,pan=4c|c0=c0|c1=c1|c2=0*c0|c3=0*c1[aout]",
-            "-map",
-            "[aout]",
-        ]);
+    let count = streams.len();
+    let mut filter = String::new();
+    let mut merged = String::new();
+    for (i, stream) in streams.iter().enumerate() {
+        filter += &format!(
+            "[0:a:{stream}]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo[t{i}];"
+        );
+        merged += &format!("[t{i}]");
     }
+    filter += &match count {
+        1 => format!("{merged}anull[aout]"),
+        _ => format!("{merged}amerge=inputs={count}[aout]"),
+    };
 
-    cmd.args(["-f", "f32le", "-ar", "48000", "-ac", "4", "pipe:1"])
+    let mut cmd = Command::new(&paths.ffmpeg);
+    cmd.args(["-hide_banner", "-loglevel", "error", "-ss"])
+        .arg(format!("{:.3}", start_secs.max(0.0)))
+        .arg("-i")
+        .arg(media_path)
+        .args(["-filter_complex", &filter, "-map", "[aout]"])
+        .args(["-f", "f32le", "-ar", "48000", "-ac", &(count * 2).to_string(), "pipe:1"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());

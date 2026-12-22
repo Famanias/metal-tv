@@ -1,29 +1,25 @@
-use metal_core::models::{AudioMix, ExportTarget};
-use metal_ui::audio_player::DualTrackMixer;
+use metal_core::models::{AudioTrack, ExportTarget};
+use metal_ui::audio_player::TrackMixer;
 use metal_ui::views::prep_share::SharePlatform;
 use metal_ui::win_shell::{copy_file_to_clipboard_hdrop, open_url, validate_https_url};
 use tempfile::tempdir;
 
 #[test]
-fn dual_track_mixer_applies_live_gains_mutes_and_peaks() {
-    let mixer = DualTrackMixer::new();
-    mixer.push_interleaved_4ch(&[
-        [0.4, 0.4, 0.2, 0.2],
-        [0.4, 0.4, 0.2, 0.2],
-    ]);
-    assert_eq!(mixer.buffered_frames(), 2);
+fn mixer_applies_each_tracks_volume_and_mute() {
+    let mixer = TrackMixer::new();
+    let mut tracks =
+        AudioTrack::from_names(&["Full Mix", "Game Audio", "Voice Chat", "Microphone"]);
+    tracks[0].gain = 0.5;
+    tracks[2].muted = true;
+    mixer.set_tracks(&tracks);
+    mixer.push(&[[0.4, 0.4, 0.2, 0.1, 0.3, 0.3]]);
 
-    mixer.set_mix(AudioMix {
-        game_gain: 1.0,
-        mic_gain: 1.0,
-        game_muted: false,
-        mic_muted: true,
-    });
-    let mut out = [0.0_f32; 4];
+    let mut out = [9.0_f32; 4];
     mixer.render_stereo(&mut out);
-    assert!((out[0] - 0.4).abs() < 1e-5);
-    assert!((mixer.game_peak() - 0.4).abs() < 1e-5);
-    assert!(mixer.mic_peak() < 1e-5);
+    let expected = [0.4, 0.3, 0.0, 0.0]; // game halved + voice; then silence
+    assert!(out.iter().zip(expected).all(|(a, b)| (a - b).abs() < 1e-5), "{out:?}");
+    assert!((mixer.peak(1) - 0.2).abs() < 1e-5);
+    assert_eq!(mixer.peak(2), 0.0);
 }
 
 #[test]

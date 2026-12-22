@@ -7,7 +7,7 @@ use metal_core::config::AppConfig;
 use metal_core::games::GameDetector;
 use metal_core::ipc::{decode_ndjson, encode_ndjson, IpcRequest, IpcResponse};
 use metal_core::library::FsLibraryStore;
-use metal_core::models::{AudioMix, CaptureStatus, ClipMetadata, EncoderKind, ResolutionPreset};
+use metal_core::models::{CaptureStatus, ClipMetadata, EncoderKind, ResolutionPreset};
 use metal_core::sanitize::{build_clip_filename, resolve_unique_path, sanitize_filename_segment};
 use metal_core::traits::LibraryStore;
 use std::collections::HashMap;
@@ -127,10 +127,9 @@ fn library_store_scan_rename_delete_and_cap() {
         size_bytes: 2048,
         file_path: clip1_path.clone(),
         thumbnail_path: None,
-        has_mic_track: true,
         is_full_recording: false,
-        audio_mix: AudioMix::default(),
         made_by_us: true,
+        ..ClipMetadata::default()
     };
     let meta2 = ClipMetadata {
         id: "id-2".into(),
@@ -144,10 +143,9 @@ fn library_store_scan_rename_delete_and_cap() {
         size_bytes: 2048,
         file_path: clip2_path.clone(),
         thumbnail_path: None,
-        has_mic_track: true,
         is_full_recording: false,
-        audio_mix: AudioMix::default(),
         made_by_us: true,
+        ..ClipMetadata::default()
     };
     store.save_sidecar(&meta1).unwrap();
     store.save_sidecar(&meta2).unwrap();
@@ -251,4 +249,39 @@ fn missing_or_broken_settings_never_wipe_the_file_silently() {
     let (loaded, backup) = AppConfig::load_or_recover(&path);
     assert_eq!(loaded, AppConfig::default());
     assert_eq!(std::fs::read_to_string(backup.unwrap()).unwrap(), broken);
+}
+
+#[test]
+fn tracks_are_recognised_from_the_file_or_a_v1_sidecar() {
+    use metal_core::library::FsLibraryStore;
+    use metal_core::models::{AudioTrack, TrackKind};
+    use metal_core::traits::LibraryStore;
+    let found = |names: &[&str]| -> Vec<(TrackKind, u32)> {
+        AudioTrack::from_names(names)
+            .iter()
+            .map(|t| (t.kind, t.stream))
+            .collect()
+    };
+    use TrackKind::{Game, Mic, Mix, Voice};
+    assert_eq!(
+        found(&["Full Mix", "Game Audio", "Voice Chat", "Microphone"]),
+        [(Game, 1), (Voice, 2), (Mic, 3)]
+    );
+    assert_eq!(found(&["Full Mix"]), [(Mix, 0)], "an export");
+    assert_eq!(found(&["SoundHandler", "SoundHandler"]), [(Game, 0), (Mic, 1)], "v1");
+    assert_eq!(found(&["a", "b", "c"]), [(Game, 0)], "not ours");
+    assert_eq!(found(&[]), []);
+
+    let dir = tempfile::tempdir().unwrap();
+    let video = dir.path().join("old.mp4");
+    std::fs::write(&video, b"x").unwrap();
+    let v1 = r#"{"id":"1","title":"Old","game":"VALORANT","created_at":"2026-12-22T03:23:27Z",
+        "duration_secs":60.0,"width":1920,"height":1080,"fps":60,"size_bytes":1,"file_path":"old.mp4",
+        "thumbnail_path":null,"has_mic_track":true,"is_full_recording":false,
+        "audio_mix":{"game_gain":1.0,"mic_gain":1.0,"game_muted":false,"mic_muted":false}}"#;
+    std::fs::write(FsLibraryStore::sidecar_path_for(&video), v1).unwrap();
+    let clip = &FsLibraryStore::new(dir.path().to_path_buf()).list_clips().unwrap()[0];
+    assert_eq!(clip.title, "Old");
+    let kinds: Vec<TrackKind> = clip.tracks.iter().map(|t| t.kind).collect();
+    assert_eq!(kinds, [Game, Mic]);
 }

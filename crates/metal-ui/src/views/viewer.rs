@@ -1,3 +1,4 @@
+use crate::audio_player::TrackMixer;
 use crate::icons::{ghost_icon_button, paint_level_meter, VectorIcon};
 use crate::theme::{
     format_bytes, mono, ACCENT_AMBER, BG_CANVAS, BG_CONTROL, BG_HOVER, BG_SURFACE,
@@ -12,7 +13,7 @@ use egui::{
     vec2, Align, Color32, CornerRadius, FontId, Layout, Pos2, Rect, Sense, Stroke, StrokeKind,
     TextureHandle, Ui, UiBuilder,
 };
-use metal_core::models::{AudioMix, ClipMetadata, EncoderKind, ExportTarget};
+use metal_core::models::{AudioTrack, ClipMetadata, EncoderKind, ExportTarget, TrackKind};
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -34,7 +35,7 @@ pub struct ViewerState {
     pub trim_end_secs: f64,
     pub playing: bool,
     pub looping: bool,
-    pub audio_mix: AudioMix,
+    pub tracks: Vec<AudioTrack>,
     pub target: ExportTarget,
     pub status_message: Option<String>,
     pub drag: Option<TimelineDrag>,
@@ -51,7 +52,7 @@ impl ViewerState {
             trim_end_secs: dur,
             playing: true,
             looping: true,
-            audio_mix: clip.audio_mix,
+            tracks: clip.tracks.clone(),
             target: ExportTarget::Discord20Mb,
             status_message: None,
             drag: None,
@@ -91,6 +92,8 @@ pub const TARGET_OPTIONS: [(ExportTarget, &str); 5] = [
 const GAP: f32 = 12.0;
 const TRANSPORT_H: f32 = 40.0;
 const TIMELINE_H: f32 = 64.0;
+const TRACK_ROW_H: f32 = 30.0;
+/// Height of the audio and export cards with two tracks or fewer.
 const CARDS_H: f32 = 112.0;
 const HANDLE_W: f32 = 10.0;
 
@@ -116,8 +119,7 @@ pub fn show_viewer(
     state: &mut ViewerState,
     encoder: EncoderKind,
     exporting: bool,
-    game_level: f32,
-    mic_level: f32,
+    mixer: &TrackMixer,
     live_video: Option<&TextureHandle>,
     filmstrip: &[TextureHandle],
     thumbs: &mut HashMap<PathBuf, TextureHandle>,
@@ -127,7 +129,9 @@ pub fn show_viewer(
     // The panels under the video have fixed heights; the video takes everything that's left.
     let area = ui.available_rect_before_wrap();
     ui.allocate_rect(area, Sense::hover());
-    let cards = Rect::from_min_max(Pos2::new(area.left(), area.bottom() - CARDS_H), area.max);
+    let extra_rows = state.tracks.len().saturating_sub(2) as f32;
+    let cards_h = CARDS_H + extra_rows * TRACK_ROW_H;
+    let cards = Rect::from_min_max(Pos2::new(area.left(), area.bottom() - cards_h), area.max);
     let timeline = Rect::from_min_size(
         Pos2::new(area.left(), cards.top() - GAP - TIMELINE_H),
         vec2(area.width(), TIMELINE_H),
@@ -175,13 +179,13 @@ pub fn show_viewer(
 
     // Audio and export
     let half = ((cards.width() - GAP) * 0.5).floor();
-    let left = Rect::from_min_size(cards.min, vec2(half, CARDS_H));
+    let left = Rect::from_min_size(cards.min, vec2(half, cards_h));
     let right = Rect::from_min_max(Pos2::new(left.right() + GAP, cards.top()), cards.max);
     paint_panel(ui, left);
     paint_panel(ui, right);
     let column = Layout::top_down(Align::Min);
     let mut audio_ui = child(ui, left.shrink2(vec2(14.0, 12.0)), column);
-    audio_card(&mut audio_ui, clip, state, game_level, mic_level);
+    audio_card(&mut audio_ui, state, mixer);
     let mut export_ui = child(ui, right.shrink2(vec2(14.0, 12.0)), column);
     export_card(&mut export_ui, clip, state, encoder, exporting, &mut action);
 
@@ -430,14 +434,13 @@ fn show_timeline(
     }
 }
 
-fn track_row(
-    ui: &mut Ui,
-    label: &str,
-    icons: (VectorIcon, VectorIcon),
-    muted: &mut bool,
-    gain: &mut f32,
-    level: f32,
-) {
+fn track_row(ui: &mut Ui, track: &mut AudioTrack, level: f32) {
+    let label = track.kind.label();
+    let icons = match track.kind {
+        TrackKind::Mic => (VectorIcon::Mic, VectorIcon::MicMuted),
+        _ => (VectorIcon::Speaker, VectorIcon::SpeakerMuted),
+    };
+    let AudioTrack { gain, muted, .. } = track;
     ui.horizontal(|ui| {
         ui.set_height(28.0);
         let (icon, tip) = if *muted {
@@ -482,34 +485,15 @@ fn track_row(
     });
 }
 
-fn audio_card(
-    ui: &mut Ui,
-    clip: &ClipMetadata,
-    state: &mut ViewerState,
-    game_level: f32,
-    mic_level: f32,
-) {
+fn audio_card(ui: &mut Ui, state: &mut ViewerState, mixer: &TrackMixer) {
     section_label(ui, "AUDIO TRACKS");
     ui.spacing_mut().item_spacing.y = 2.0;
-    let mix = &mut state.audio_mix;
-    track_row(
-        ui,
-        "Game Audio",
-        (VectorIcon::Speaker, VectorIcon::SpeakerMuted),
-        &mut mix.game_muted,
-        &mut mix.game_gain,
-        game_level,
-    );
-    ui.add_enabled_ui(clip.has_mic_track, |ui| {
-        track_row(
-            ui,
-            "Microphone",
-            (VectorIcon::Mic, VectorIcon::MicMuted),
-            &mut mix.mic_muted,
-            &mut mix.mic_gain,
-            mic_level,
-        );
-    });
+    if state.tracks.is_empty() {
+        ui.label("This video has no sound.");
+    }
+    for (i, track) in state.tracks.iter_mut().enumerate() {
+        track_row(ui, track, mixer.peak(i));
+    }
 }
 
 fn export_card(

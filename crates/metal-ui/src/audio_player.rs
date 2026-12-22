@@ -1,100 +1,71 @@
-use metal_core::models::AudioMix;
+use metal_core::models::AudioTrack;
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
-/// Bounded 4-channel f32le PCM ring buffer (< 1.5 MB) with lock-free live gain/mute
-/// and peak level meters for Game (ch 0..1) and Mic (ch 2..3).
-pub struct DualTrackMixer {
-    // 4 floats per frame (16 bytes). 65,536 frames = 1,048,576 bytes (~1.0 MB < 1.5 MB).
-    ring: Mutex<VecDeque<[f32; 4]>>,
-    max_frames: usize,
-    game_gain_bits: AtomicU32,
-    mic_gain_bits: AtomicU32,
-    game_muted: AtomicBool,
-    mic_muted: AtomicBool,
-    game_peak_bits: AtomicU32,
-    mic_peak_bits: AtomicU32,
+/// Game, voice chat and microphone.
+pub const MAX_TRACKS: usize = 3;
+
+/// One moment of every track: left and right of the first, then of the second, and so on.
+pub type Frame = [f32; MAX_TRACKS * 2];
+
+/// Bounded PCM ring buffer with live per-track volume and peak level meters. Tracks are numbered
+/// by their position in the clip's list.
+#[derive(Default)]
+pub struct TrackMixer {
+    ring: Mutex<VecDeque<Frame>>,
+    volumes: [AtomicU32; MAX_TRACKS],
+    peaks: [AtomicU32; MAX_TRACKS],
 }
 
-impl DualTrackMixer {
+/// About 1.4 seconds.
+const MAX_FRAMES: usize = 65_536;
+
+impl TrackMixer {
     pub fn new() -> Arc<Self> {
-        Arc::new(Self {
-            ring: Mutex::new(VecDeque::with_capacity(65_536)),
-            max_frames: 65_536,
-            game_gain_bits: AtomicU32::new(1.0_f32.to_bits()),
-            mic_gain_bits: AtomicU32::new(1.0_f32.to_bits()),
-            game_muted: AtomicBool::new(false),
-            mic_muted: AtomicBool::new(false),
-            game_peak_bits: AtomicU32::new(0.0_f32.to_bits()),
-            mic_peak_bits: AtomicU32::new(0.0_f32.to_bits()),
-        })
+        Arc::default()
     }
 
-    pub fn set_mix(&self, mix: AudioMix) {
-        self.game_gain_bits
-            .store(mix.game_gain.clamp(0.0, 2.0).to_bits(), Ordering::Relaxed);
-        self.mic_gain_bits
-            .store(mix.mic_gain.clamp(0.0, 2.0).to_bits(), Ordering::Relaxed);
-        self.game_muted.store(mix.game_muted, Ordering::Relaxed);
-        self.mic_muted.store(mix.mic_muted, Ordering::Relaxed);
-    }
-
-    pub fn push_interleaved_4ch(&self, frames: &[[f32; 4]]) {
-        let mut guard = self.ring.lock().unwrap();
-        for &f in frames {
-            if guard.len() >= self.max_frames {
-                guard.pop_front();
-            }
-            guard.push_back(f);
+    pub fn set_tracks(&self, tracks: &[AudioTrack]) {
+        for (slot, track) in self.volumes.iter().zip(tracks) {
+            slot.store(track.volume().to_bits(), Ordering::Relaxed);
         }
     }
 
-    /// Mixes next stereo output buffer (`out` has L, R interleaved) using live atomic gains/mutes.
+    pub fn push(&self, frames: &[Frame]) {
+        let mut guard = self.ring.lock().unwrap();
+        guard.extend(frames);
+        let extra = guard.len().saturating_sub(MAX_FRAMES);
+        guard.drain(..extra);
+    }
+
+    /// Mixes the next stereo output buffer (L, R interleaved).
     pub fn render_stereo(&self, out: &mut [f32]) {
-        let g_gain = if self.game_muted.load(Ordering::Relaxed) {
-            0.0
-        } else {
-            f32::from_bits(self.game_gain_bits.load(Ordering::Relaxed))
-        };
-        let m_gain = if self.mic_muted.load(Ordering::Relaxed) {
-            0.0
-        } else {
-            f32::from_bits(self.mic_gain_bits.load(Ordering::Relaxed))
-        };
-
-        let mut g_peak = 0.0_f32;
-        let mut m_peak = 0.0_f32;
+        let volumes: [f32; MAX_TRACKS] =
+            std::array::from_fn(|i| f32::from_bits(self.volumes[i].load(Ordering::Relaxed)));
+        let mut peaks = [0.0_f32; MAX_TRACKS];
         let mut guard = self.ring.lock().unwrap();
-
         for lr in out.chunks_exact_mut(2) {
-            if let Some([gl, gr, ml, mr]) = guard.pop_front() {
-                let gls = gl * g_gain;
-                let grs = gr * g_gain;
-                let mls = ml * m_gain;
-                let mrs = mr * m_gain;
-                g_peak = g_peak.max(gls.abs()).max(grs.abs());
-                m_peak = m_peak.max(mls.abs()).max(mrs.abs());
-                lr[0] = (gls + mls).clamp(-1.0, 1.0);
-                lr[1] = (grs + mrs).clamp(-1.0, 1.0);
-            } else {
-                lr[0] = 0.0;
-                lr[1] = 0.0;
+            let frame = guard.pop_front().unwrap_or_default();
+            let (mut left, mut right) = (0.0, 0.0);
+            for (i, track) in frame.chunks_exact(2).enumerate() {
+                let (l, r) = (track[0] * volumes[i], track[1] * volumes[i]);
+                peaks[i] = peaks[i].max(l.abs()).max(r.abs());
+                left += l;
+                right += r;
             }
+            lr[0] = left.clamp(-1.0, 1.0);
+            lr[1] = right.clamp(-1.0, 1.0);
         }
-
-        self.game_peak_bits
-            .store(g_peak.min(1.0).to_bits(), Ordering::Relaxed);
-        self.mic_peak_bits
-            .store(m_peak.min(1.0).to_bits(), Ordering::Relaxed);
+        for (slot, peak) in self.peaks.iter().zip(peaks) {
+            slot.store(peak.min(1.0).to_bits(), Ordering::Relaxed);
+        }
     }
 
-    pub fn game_peak(&self) -> f32 {
-        f32::from_bits(self.game_peak_bits.load(Ordering::Relaxed))
-    }
-
-    pub fn mic_peak(&self) -> f32 {
-        f32::from_bits(self.mic_peak_bits.load(Ordering::Relaxed))
+    pub fn peak(&self, track: usize) -> f32 {
+        self.peaks
+            .get(track)
+            .map_or(0.0, |p| f32::from_bits(p.load(Ordering::Relaxed)))
     }
 
     pub fn buffered_frames(&self) -> usize {

@@ -1,7 +1,7 @@
 use crate::discovery::FfmpegPaths;
 use crate::job_object::{JobError, JobObject};
 use metal_core::bitrate::compute_target_bitrate_kbps;
-use metal_core::models::{AudioMix, ExportProgress, ExportRequest, ExportTarget};
+use metal_core::models::{ExportProgress, ExportRequest, ExportTarget, TrackKind};
 use std::io::{BufRead, BufReader};
 use std::process::{Command, Stdio};
 use thiserror::Error;
@@ -16,16 +16,12 @@ pub enum ExportError {
     InvalidTrim(f64, f64),
     #[error("FFmpeg export failed with exit code {0:?}")]
     Failed(Option<i32>),
+    #[error("Export cancelled")]
+    Cancelled,
 }
 
-fn is_default_unmuted_mix(mix: &AudioMix) -> bool {
-    !mix.game_muted
-        && !mix.mic_muted
-        && (mix.game_gain - 1.0).abs() < 0.01
-        && (mix.mic_gain - 1.0).abs() < 0.01
-}
-
-/// Runs a clip export (trim + optional target-size compression + dual-track audio mixdown).
+/// Runs a clip export (trim + optional target-size compression + all tracks mixed into one).
+/// `on_progress` returns `false` to cancel, which removes the unfinished file.
 pub fn run_export<F>(
     paths: &FfmpegPaths,
     job: &JobObject,
@@ -33,7 +29,7 @@ pub fn run_export<F>(
     mut on_progress: F,
 ) -> Result<(), ExportError>
 where
-    F: FnMut(ExportProgress),
+    F: FnMut(ExportProgress) -> bool,
 {
     let duration = req.trim_end_secs - req.trim_start_secs;
     if duration <= 0.05 {
@@ -60,8 +56,8 @@ where
         format!("{duration:.3}"),
     ];
 
-    let lossless =
-        req.target == ExportTarget::Original && !req.has_mic_track && is_default_unmuted_mix(&req.audio_mix);
+    let untouched = req.tracks.iter().all(|t| (t.volume() - 1.0).abs() < 0.01);
+    let lossless = req.target == ExportTarget::Original && req.tracks.len() <= 1 && untouched;
 
     if lossless {
         args.extend([
@@ -93,37 +89,25 @@ where
         }
 
         // Audio mixdown
-        let g_vol = if req.audio_mix.game_muted {
-            0.0
-        } else {
-            req.audio_mix.game_gain.clamp(0.0, 2.0)
-        };
-        let m_vol = if req.audio_mix.mic_muted {
-            0.0
-        } else {
-            req.audio_mix.mic_gain.clamp(0.0, 2.0)
-        };
-
-        if req.has_mic_track {
-            let filter = format!(
-                "[0:a:0]volume={g_vol:.3}[g];[0:a:1]volume={m_vol:.3}[m];[g][m]amix=inputs=2:duration=longest:dropout_transition=0:normalize=0[aout]"
+        args.extend(["-map".into(), "0:v:0".into()]);
+        if !req.tracks.is_empty() {
+            let mut filter = String::new();
+            let mut mixed = String::new();
+            for (i, t) in req.tracks.iter().enumerate() {
+                filter += &format!("[0:a:{}]volume={:.3}[t{i}];", t.stream, t.volume());
+                mixed += &format!("[t{i}]");
+            }
+            let count = req.tracks.len();
+            filter += &format!(
+                "{mixed}amix=inputs={count}:duration=longest:dropout_transition=0:normalize=0[aout]"
             );
             args.extend([
                 "-filter_complex".into(),
                 filter,
                 "-map".into(),
-                "0:v:0".into(),
-                "-map".into(),
                 "[aout]".into(),
-            ]);
-        } else {
-            args.extend([
-                "-af".into(),
-                format!("volume={g_vol:.3}"),
-                "-map".into(),
-                "0:v:0".into(),
-                "-map".into(),
-                "0:a:0?".into(),
+                "-metadata:s:a:0".into(),
+                format!("handler_name={}", TrackKind::Mix.label()),
             ]);
         }
 
@@ -157,11 +141,17 @@ where
                 if let Ok(us) = val.trim().parse::<f64>() {
                     let secs = (us / 1_000_000.0).max(0.0);
                     let frac = (secs / duration).clamp(0.0, 1.0) as f32;
-                    on_progress(ExportProgress {
+                    let keep_going = on_progress(ExportProgress {
                         fraction: frac,
                         out_time_secs: secs,
                         done: false,
                     });
+                    if !keep_going {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        let _ = std::fs::remove_file(&req.output_path);
+                        return Err(ExportError::Cancelled);
+                    }
                 }
             }
         }
