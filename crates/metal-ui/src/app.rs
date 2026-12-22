@@ -29,7 +29,7 @@ use metal_core::traits::LibraryStore;
 use metal_ffmpeg::discovery::discover_ffmpeg;
 use metal_ffmpeg::export::run_export;
 use metal_ffmpeg::job_object::JobObject;
-use metal_ffmpeg::probe::probe_media;
+use metal_ffmpeg::probe::{pick_best_encoder, probe_media};
 use metal_ffmpeg::thumbnail::generate_thumbnail;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -282,7 +282,7 @@ impl MetalApp {
         let _ = std::fs::create_dir_all(&exports_dir);
         let out_path = resolve_unique_path(&exports_dir, &format!("{}_export", clip.title), "mp4");
 
-        let req = ExportRequest {
+        let mut req = ExportRequest {
             input_path: clip.file_path.clone(),
             output_path: out_path.clone(),
             trim_start_secs: v.trim_start_secs,
@@ -313,8 +313,15 @@ impl MetalApp {
             vs.status_message = Some("Exporting clip in background...".into());
         }
 
+        // Without the recorder, nobody has checked yet which encoders work here.
+        let unchecked = !self.daemon_online;
+        let encoder_override = self.config.encoder_override;
+
         // Run FFmpeg export on a background thread so the UI thread never freezes
         std::thread::spawn(move || {
+            if let (true, Ok(paths)) = (unchecked, discover_ffmpeg()) {
+                req.encoder = pick_best_encoder(&paths, encoder_override);
+            }
             let msg = match (discover_ffmpeg(), JobObject::new()) {
                 (Ok(paths), Ok(job)) => match run_export(&paths, &job, &req, |_| true) {
                     Ok(()) => {

@@ -405,6 +405,7 @@ fn show_replay_video_card(ui: &mut Ui, config: &mut AppConfig) {
                     EncoderKind::Amf,
                     EncoderKind::Qsv,
                     EncoderKind::CpuX264,
+                    EncoderKind::MediaFoundation,
                 ] {
                     let selected = config.encoder_override == Some(kind);
                     if ui.selectable_label(selected, kind.display_name()).clicked() {

@@ -179,3 +179,37 @@ fn real_ffmpeg_probe_thumbnail_export_and_preview() {
     assert!(strip.len() >= 4, "expected at least 4 filmstrip frames, got {}", strip.len());
     assert_eq!(strip[0].len(), 96 * 54 * 4);
 }
+
+/// Noisy 1080p60 is the worst case for Windows' encoder, which ignores low bitrates at that size.
+#[test]
+fn windows_encoder_makes_a_playable_export_within_the_size_limit() {
+    let paths = discover_ffmpeg().expect("ffmpeg.exe required");
+    let job = JobObject::new().unwrap();
+    let dir = tempdir().unwrap();
+    let src = dir.path().join("noisy.mp4");
+    let made = Command::new(&paths.ffmpeg)
+        .args(["-loglevel", "error", "-f", "lavfi", "-i"])
+        .arg("testsrc2=s=1920x1080:r=60:d=5,noise=alls=12:allf=t")
+        .args(["-c:v", "libx264", "-preset", "ultrafast", "-crf", "24"])
+        .arg(&src)
+        .status()
+        .unwrap();
+    assert!(made.success());
+
+    let out = dir.path().join("small.mp4");
+    let req = ExportRequest {
+        input_path: src,
+        output_path: out.clone(),
+        trim_start_secs: 0.0,
+        trim_end_secs: 5.0,
+        target: ExportTarget::CustomMb(2),
+        tracks: Vec::new(),
+        encoder: EncoderKind::MediaFoundation,
+    };
+    run_export(&paths, &job, &req, |_| true).unwrap();
+
+    let probe = probe_media(&paths, &out).unwrap();
+    assert!(probe.size_bytes < 2 * 1024 * 1024, "got {} bytes", probe.size_bytes);
+    assert!((probe.duration_secs - 5.0).abs() < 0.1);
+    assert!(decode_single_frame_rgba(&paths, &job, &out, 2.5, 160, 90).is_some());
+}

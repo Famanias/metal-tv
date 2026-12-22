@@ -1,8 +1,8 @@
 use metal_core::models::EncoderKind;
-use metal_ffmpeg::discovery::discover_ffmpeg;
+use metal_ffmpeg::discovery::{discover_ffmpeg, FfmpegPaths};
 use metal_ffmpeg::fmp4::{Fmp4Event, Fmp4Parser};
 use metal_ffmpeg::job_object::JobObject;
-use metal_ffmpeg::probe::probe_encoders;
+use metal_ffmpeg::probe::{pick_best_encoder, probe_encoders};
 use std::process::{Command, Stdio};
 
 fn make_box(box_type: &[u8; 4], payload: &[u8]) -> Vec<u8> {
@@ -30,6 +30,16 @@ fn discover_and_probe_encoders() {
     assert!(paths.ffmpeg.is_file());
     let encoders = probe_encoders(&paths);
     assert!(encoders.contains(&EncoderKind::CpuX264));
+    assert_eq!(encoders.last(), Some(&EncoderKind::MediaFoundation), "the last resort");
+
+    // A build without a working encoder must not claim one, even if the settings ask for it.
+    let none = FfmpegPaths {
+        ffmpeg: r"C:\Windows\System32\where.exe".into(),
+        ffprobe: None,
+    };
+    assert!(probe_encoders(&none).is_empty());
+    let picked = pick_best_encoder(&none, Some(EncoderKind::CpuX264));
+    assert_eq!(picked, EncoderKind::MediaFoundation);
 }
 
 #[test]
