@@ -3,7 +3,7 @@ use crate::theme::{
     mono, semibold, ACCENT_AMBER, ACCENT_TINT, BG_CANVAS, BG_CONTROL, BG_HOVER, BORDER_ACTIVE,
     BORDER_SUBTLE, TEXT_PRIMARY, TEXT_SECONDARY,
 };
-use crate::views::viewer::{size_estimate, TARGET_OPTIONS};
+use crate::views::viewer::{frame_toggle, output_label, size_estimate, TARGET_OPTIONS};
 use crate::widgets::{
     elide_middle, fit_text, hint, modal, paint_text_left, section_label, segmented, Button,
     ButtonKind,
@@ -12,6 +12,7 @@ use egui::{
     vec2, Align, CornerRadius, Frame, Layout, Margin, Pos2, RichText, Sense, Stroke, StrokeKind,
     Ui, WidgetInfo, WidgetType,
 };
+use metal_core::edit::FrameShape;
 use metal_core::models::{ClipMetadata, EncoderKind, ExportTarget};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -127,6 +128,7 @@ pub fn show_prep_share_modal(
     exporting: bool,
     platform: &mut SharePlatform,
     target: &mut ExportTarget,
+    frame: &mut FrameShape,
     status_msg: Option<&str>,
 ) -> PrepShareAction {
     let (mut action, dismissed) = modal(ctx, "prep_share_modal", MODAL_W, |ui| {
@@ -193,13 +195,13 @@ pub fn show_prep_share_modal(
                         *target = t;
                     }
                 });
+                summary_row(ui, "Vertical Video", |ui| frame_toggle(ui, frame));
                 summary_row(ui, "Output Size", |ui| {
                     ui.label(
                         RichText::new(format!(
-                            "{} • {}p{} ({})",
+                            "{} • {} ({})",
                             size_estimate(clip, trimmed_secs, *target),
-                            clip.height,
-                            clip.fps,
+                            output_label(clip, *frame),
                             encoder.display_name()
                         ))
                         .font(mono(12.0))

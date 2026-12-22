@@ -1,3 +1,4 @@
+use crate::edit::EditList;
 use crate::models::{AudioTrack, ClipMetadata, TrackKind};
 use crate::sanitize::sanitize_filename_segment;
 use crate::traits::{LibraryStore, StoreError};
@@ -37,6 +38,13 @@ impl FsLibraryStore {
     pub fn thumbnail_path_for(video_path: &Path) -> PathBuf {
         let mut s = video_path.as_os_str().to_os_string();
         s.push(".thumb.jpg");
+        PathBuf::from(s)
+    }
+
+    /// Loudness of each track over time, drawn on the timeline. Only a cache.
+    pub fn waveform_path_for(video_path: &Path) -> PathBuf {
+        let mut s = video_path.as_os_str().to_os_string();
+        s.push(".peaks");
         PathBuf::from(s)
     }
 
@@ -237,7 +245,23 @@ impl LibraryStore for FsLibraryStore {
             let old_sidecar = Self::sidecar_path_for(&clip.file_path);
             let old_thumb = Self::thumbnail_path_for(&clip.file_path);
 
-            std::fs::rename(&clip.file_path, &new_video)?;
+            // The saved edit goes first: a clip that lost it would forget what has to stay hidden.
+            let old_edit = EditList::path_for(&clip.file_path);
+            let new_edit = EditList::path_for(&new_video);
+            let has_edit = old_edit.exists();
+            if has_edit {
+                std::fs::rename(&old_edit, &new_edit)?;
+            }
+            if let Err(e) = std::fs::rename(&clip.file_path, &new_video) {
+                if has_edit {
+                    let _ = std::fs::rename(&new_edit, &old_edit);
+                }
+                return Err(e.into());
+            }
+            let _ = std::fs::rename(
+                Self::waveform_path_for(&clip.file_path),
+                Self::waveform_path_for(&new_video),
+            );
             if old_sidecar.exists() {
                 let _ = std::fs::remove_file(&old_sidecar);
             }
@@ -264,6 +288,8 @@ impl LibraryStore for FsLibraryStore {
         if thumb.exists() {
             let _ = std::fs::remove_file(thumb);
         }
+        let _ = std::fs::remove_file(EditList::path_for(&clip.file_path));
+        let _ = std::fs::remove_file(Self::waveform_path_for(&clip.file_path));
         Ok(())
     }
 

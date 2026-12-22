@@ -283,12 +283,12 @@ impl MetalApp {
         let out_path = resolve_unique_path(&exports_dir, &format!("{}_export", clip.title), "mp4");
 
         let req = ExportRequest {
-            input_path: clip.file_path.clone(),
+            segments: v.output_segments(&clip.file_path),
             output_path: out_path.clone(),
-            trim_start_secs: v.trim_start_secs,
-            trim_end_secs: v.trim_end_secs,
             target: v.target,
             tracks: v.tracks.clone(),
+            frame: v.frame,
+            blur: v.edit.blur.clone(),
             encoder: self.status.encoder,
         };
         let store = FsLibraryStore::new(self.config.clips_dir.clone());
@@ -297,6 +297,8 @@ impl MetalApp {
             title: format!("{} (export)", clip.title),
             created_at: chrono::Utc::now(),
             duration_secs: v.trimmed_duration(),
+            // Its moments are at other times in the new file.
+            events: Vec::new(),
             file_path: out_path.clone(),
             thumbnail_path: None,
             // Exports mix every track into one.
@@ -744,6 +746,7 @@ impl MetalApp {
                         self.export_rx.is_some(),
                         &mut self.share_platform,
                         &mut vs.target,
+                        &mut vs.frame,
                         self.share_status.as_deref(),
                     );
                     match act {

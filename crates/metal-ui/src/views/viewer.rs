@@ -13,9 +13,10 @@ use egui::{
     vec2, Align, Color32, CornerRadius, FontId, Layout, Pos2, Rect, Sense, Stroke, StrokeKind,
     TextureHandle, Ui, UiBuilder,
 };
+use metal_core::edit::{EditList, FrameShape, Segment};
 use metal_core::models::{AudioTrack, ClipMetadata, EncoderKind, ExportTarget, TrackKind};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// What a press on the timeline grabbed. Held for the whole drag, so a fast pointer can't
 /// slip off a trim handle and a scrub can't pick one up on the way past.
@@ -37,6 +38,9 @@ pub struct ViewerState {
     pub looping: bool,
     pub tracks: Vec<AudioTrack>,
     pub target: ExportTarget,
+    pub frame: FrameShape,
+    /// Cuts and blur, saved beside the clip.
+    pub edit: EditList,
     pub status_message: Option<String>,
     pub drag: Option<TimelineDrag>,
 }
@@ -54,6 +58,8 @@ impl ViewerState {
             looping: true,
             tracks: clip.tracks.clone(),
             target: ExportTarget::Discord20Mb,
+            frame: FrameShape::Original,
+            edit: EditList::default(),
             status_message: None,
             drag: None,
         }
@@ -61,6 +67,11 @@ impl ViewerState {
 
     pub fn trimmed_duration(&self) -> f64 {
         (self.trim_end_secs - self.trim_start_secs).max(0.1)
+    }
+
+    /// The parts an export joins.
+    pub fn output_segments(&self, clip: &Path) -> Vec<Segment> {
+        vec![Segment::new(clip, self.trim_start_secs, self.trim_end_secs)]
     }
 }
 
@@ -506,9 +517,12 @@ fn export_card(
 ) {
     section_label(ui, "COMPRESS & EXPORT");
     ui.spacing_mut().item_spacing.y = 6.0;
-    if let Some(target) = segmented(ui, &TARGET_OPTIONS, Some(state.target)) {
-        state.target = target;
-    }
+    ui.horizontal(|ui| {
+        if let Some(target) = segmented(ui, &TARGET_OPTIONS, Some(state.target)) {
+            state.target = target;
+        }
+        frame_toggle(ui, &mut state.frame);
+    });
 
     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
         if primary_button(ui, "Prep & Share").clicked() {
@@ -528,7 +542,7 @@ fn export_card(
                 let secs = state.trimmed_duration();
                 let est = size_estimate(clip, secs, state.target);
                 let name = encoder.display_name();
-                let text = format!("{est} • {name} • {}p{}", clip.height, clip.fps);
+                let text = format!("{est} • {name} • {}", output_label(clip, state.frame));
                 (text, TEXT_SECONDARY)
             }
         };
@@ -541,6 +555,24 @@ fn export_card(
             resp.on_hover_text(text);
         }
     });
+}
+
+/// One click for a vertical video, another to go back.
+pub fn frame_toggle(ui: &mut Ui, frame: &mut FrameShape) {
+    let picked = segmented(ui, &[(FrameShape::Vertical, "9:16")], Some(*frame));
+    if picked.is_some() {
+        *frame = match frame {
+            FrameShape::Original => FrameShape::Vertical,
+            FrameShape::Vertical => FrameShape::Original,
+        };
+    }
+}
+
+pub fn output_label(clip: &ClipMetadata, frame: FrameShape) -> String {
+    match frame {
+        FrameShape::Original => format!("{}p{}", clip.height, clip.fps),
+        FrameShape::Vertical => format!("1080x1920 {} fps", clip.fps),
+    }
 }
 
 /// Expected export size. A size target is a ceiling, not a prediction: simple footage comes out

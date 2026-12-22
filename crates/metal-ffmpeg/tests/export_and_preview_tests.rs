@@ -1,3 +1,4 @@
+use metal_core::edit::{FrameShape, Segment};
 use metal_core::models::{
     AudioTrack, EncoderKind, ExportRequest, ExportTarget, ResolutionPreset, TrackKind,
 };
@@ -108,10 +109,8 @@ fn real_ffmpeg_probe_thumbnail_export_and_preview() {
     // 3. Export with trim + target size + dual-track mix
     let exported = dir.path().join("exported.mp4");
     let req = ExportRequest {
-        input_path: src_mp4.clone(),
+        segments: vec![Segment::new(&src_mp4, 0.2, 1.5)],
         output_path: exported.clone(),
-        trim_start_secs: 0.2,
-        trim_end_secs: 1.5,
         target: ExportTarget::Discord10Mb,
         tracks: vec![
             AudioTrack {
@@ -120,6 +119,8 @@ fn real_ffmpeg_probe_thumbnail_export_and_preview() {
             },
             AudioTrack::new(TrackKind::Mic, 1),
         ],
+        frame: FrameShape::Original,
+        blur: vec![],
         encoder: EncoderKind::CpuX264,
     };
     let mut saw_done = false;

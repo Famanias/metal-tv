@@ -92,7 +92,14 @@ struct FfprobeStream {
     height: Option<u32>,
     r_frame_rate: Option<String>,
     #[serde(default)]
+    side_data_list: Vec<FfprobeSideData>,
+    #[serde(default)]
     tags: std::collections::HashMap<String, String>,
+}
+
+#[derive(Deserialize)]
+struct FfprobeSideData {
+    rotation: Option<f64>,
 }
 
 #[derive(Deserialize)]
@@ -152,6 +159,11 @@ pub fn probe_media(paths: &FfmpegPaths, media_path: &Path) -> Result<MediaProbe,
                 }
                 if let Some(h) = stream.height {
                     height = h;
+                }
+                // Phone videos are stored sideways with a note to turn them.
+                let turned = stream.side_data_list.iter().find_map(|d| d.rotation);
+                if turned.is_some_and(|r| (r / 90.0).round() as i64 % 2 != 0) {
+                    std::mem::swap(&mut width, &mut height);
                 }
                 fps = parse_fps(stream.r_frame_rate.as_deref());
             }

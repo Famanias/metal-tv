@@ -1,0 +1,194 @@
+//! What the editor saves beside a clip: which parts to keep, and what to hide. The clip itself is
+//! never changed; everything here is applied when a new file is made from it.
+
+use serde::{Deserialize, Serialize};
+use std::io::{Error, ErrorKind};
+use std::path::{Path, PathBuf};
+
+/// A stretch of one video, in seconds from its start.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Segment {
+    pub source: PathBuf,
+    #[serde(rename = "in")]
+    pub start: f64,
+    #[serde(rename = "out")]
+    pub end: f64,
+}
+
+impl Segment {
+    pub fn new(source: impl Into<PathBuf>, start: f64, end: f64) -> Self {
+        Self {
+            source: source.into(),
+            start,
+            end,
+        }
+    }
+
+    pub fn duration(&self) -> f64 {
+        (self.end - self.start).max(0.0)
+    }
+}
+
+pub fn total_duration(segments: &[Segment]) -> f64 {
+    segments.iter().map(Segment::duration).sum()
+}
+
+/// Shape of the exported picture.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FrameShape {
+    #[default]
+    Original,
+    /// 1080x1920, the picture centred over a blurred copy of itself.
+    Vertical,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BlurStyle {
+    #[default]
+    Heavy,
+    /// A plain black box, for text: nothing of what's under it is left.
+    Solid,
+}
+
+/// Part of the picture to hide, as fractions of its width and height.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct BlurBox {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    #[serde(default)]
+    pub style: BlurStyle,
+}
+
+/// Shortest part the editor makes.
+pub const MIN_SEGMENT_SECS: f64 = 0.1;
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct EditList {
+    /// Parts to join, in order. Empty while the clip hasn't been cut.
+    #[serde(default)]
+    pub segments: Vec<Segment>,
+    #[serde(default)]
+    pub blur: Vec<BlurBox>,
+}
+
+impl EditList {
+    pub fn path_for(video: &Path) -> PathBuf {
+        let mut s = video.as_os_str().to_os_string();
+        s.push(".edit.json");
+        PathBuf::from(s)
+    }
+
+    /// A clip with no saved edit gives an empty list. A saved one that can't be read is an error,
+    /// because it may say what has to be hidden.
+    pub fn load(video: &Path) -> std::io::Result<Self> {
+        let json = match std::fs::read_to_string(Self::path_for(video)) {
+            Ok(json) => json,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Self::default()),
+            Err(e) => return Err(e),
+        };
+        let mut edit: Self = serde_json::from_str(&json).map_err(Error::other)?;
+        for segment in &mut edit.segments {
+            if segment.source.as_os_str().is_empty() {
+                segment.source = video.to_path_buf();
+            }
+        }
+        edit.segments.retain(|s| s.duration() > 0.0);
+        Ok(edit)
+    }
+
+    /// Saves beside the clip, or removes the file when there's nothing to remember.
+    pub fn save(&self, video: &Path) -> std::io::Result<()> {
+        let path = Self::path_for(video);
+        if *self == Self::default() {
+            return match std::fs::remove_file(path) {
+                Err(e) if e.kind() != ErrorKind::NotFound => Err(e),
+                _ => Ok(()),
+            };
+        }
+        let mut stored = self.clone();
+        for segment in &mut stored.segments {
+            // The clip's own parts are stored without a path, so they survive a rename.
+            if segment.source == video {
+                segment.source = PathBuf::new();
+            }
+        }
+        write_json(&path, &stored)
+    }
+
+    /// Part playing at `at` seconds into the joined result, and where that part starts.
+    pub fn locate(&self, at: f64) -> Option<(usize, f64)> {
+        let mut from = 0.0;
+        for (i, segment) in self.segments.iter().enumerate() {
+            let to = from + segment.duration();
+            if at < to || i + 1 == self.segments.len() {
+                return Some((i, from));
+            }
+            from = to;
+        }
+        None
+    }
+
+    /// Cuts the part at `at` in two. False when that would leave a sliver.
+    pub fn split(&mut self, at: f64, fps: u32) -> bool {
+        let Some((i, from)) = self.locate(at) else {
+            return false;
+        };
+        let segment = self.segments[i].clone();
+        let cut = snap_to_frame(segment.start + at - from, fps);
+        if cut - segment.start < MIN_SEGMENT_SECS || segment.end - cut < MIN_SEGMENT_SECS {
+            return false;
+        }
+        self.segments[i].end = cut;
+        self.segments.insert(i + 1, Segment { start: cut, ..segment });
+        true
+    }
+}
+
+pub fn snap_to_frame(secs: f64, fps: u32) -> f64 {
+    let fps = f64::from(fps.max(1));
+    (secs * fps).round() / fps
+}
+
+/// Whether the clip's own file may leave this PC. False while the clip has blur on, or if that
+/// can't be told: then only an export may be shared, copied or uploaded.
+pub fn original_is_shareable(video: &Path) -> bool {
+    EditList::load(video).is_ok_and(|edit| edit.blur.is_empty())
+}
+
+/// A named set of boxes, kept for reuse on other clips.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BlurPreset {
+    pub name: String,
+    /// Offered only for this game's clips, or for every clip when not set.
+    #[serde(default)]
+    pub game: Option<String>,
+    pub boxes: Vec<BlurBox>,
+}
+
+/// Presets are kept in their own file next to the settings.
+pub fn blur_presets_path(config_path: &Path) -> PathBuf {
+    config_path.with_file_name("blur-presets.json")
+}
+
+pub fn load_blur_presets(path: &Path) -> std::io::Result<Vec<BlurPreset>> {
+    match std::fs::read_to_string(path) {
+        Ok(json) => serde_json::from_str(&json).map_err(Error::other),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(e),
+    }
+}
+
+pub fn save_blur_presets(path: &Path, presets: &[BlurPreset]) -> std::io::Result<()> {
+    write_json(path, &presets)
+}
+
+fn write_json(path: &Path, value: &impl Serialize) -> std::io::Result<()> {
+    let json = serde_json::to_string_pretty(value).map_err(Error::other)?;
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, json)?;
+    std::fs::rename(&tmp, path)
+}
