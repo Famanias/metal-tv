@@ -67,10 +67,18 @@ static SAVES: Mutex<Vec<std::thread::JoinHandle<()>>> = Mutex::new(Vec::new());
 
 /// Runs a save on its own thread and reports back through the event loop.
 fn save_in_background(job: SaveJob, tx: &std::sync::mpsc::Sender<DaemonEvent>) {
+    let replay = job.is_replay();
+    in_background(replay, tx, move || job.run().err());
+}
+
+fn in_background(
+    replay: bool,
+    tx: &std::sync::mpsc::Sender<DaemonEvent>,
+    work: impl FnOnce() -> Option<String> + Send + 'static,
+) {
     let tx = tx.clone();
     let save = std::thread::spawn(move || {
-        let replay = job.is_replay();
-        let error = job.run().err();
+        let error = work();
         let _ = tx.send(DaemonEvent::SaveFinished { replay, error });
     });
     let mut saves = SAVES.lock().unwrap();
@@ -249,9 +257,19 @@ fn main() {
                         spawn_toast(&st.config, "Screenshot Not Saved", &e, key, true);
                     }
                 },
-                // Seam: the editor phase supplies the function that makes a GIF of the replay.
                 DaemonEvent::Hotkey(HotkeyAction::SaveGif) => {
-                    tracing::info!("Save GIF pressed: not connected yet");
+                    tracing::info!("GIF hotkey pressed ({})", st.config.gif_hotkey);
+                    if st.is_saving() {
+                        continue;
+                    }
+                    match st.begin_gif() {
+                        Ok(job) => in_background(true, &ev_tx_jobs, move || job.run().err()),
+                        Err(e) => {
+                            tracing::error!("GIF not saved: {e}");
+                            let key = &st.config.gif_hotkey;
+                            spawn_toast(&st.config, "GIF Not Saved", &e, key, true);
+                        }
+                    }
                 }
                 DaemonEvent::Hotkey(HotkeyAction::SaveClip) => {
                     tracing::info!("Clip hotkey pressed ({})", st.config.clip_hotkey);

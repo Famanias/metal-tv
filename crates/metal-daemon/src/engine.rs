@@ -23,6 +23,7 @@ use metal_core::models::{
 use metal_core::traits::AudioBackend;
 use metal_core::sanitize::{build_clip_filename, resolve_unique_path, sanitize_filename_segment};
 use metal_core::traits::LibraryStore;
+use metal_ffmpeg::animation::{animate_last, AnimationFormat, MAX_ANIMATION_SECS};
 use metal_ffmpeg::discovery::FfmpegPaths;
 use metal_ffmpeg::job_object::{JobObject, CREATE_NO_WINDOW};
 use metal_ffmpeg::pipeline::CaptureOutputMode;
@@ -185,6 +186,45 @@ impl SaveJob {
             let _ = store.enforce_storage_cap(u64::from(cap_gb) * 1024 * 1024 * 1024);
         }
         Ok(clip)
+    }
+}
+
+/// Makes a GIF of the end of the replay.
+pub struct GifJob {
+    replay: ReplayHandle,
+    dest: PathBuf,
+    config: AppConfig,
+    ffmpeg: FfmpegPaths,
+}
+
+impl GifJob {
+    pub fn run(self) -> Result<PathBuf, String> {
+        let result = self.write();
+        let key = &self.config.gif_hotkey;
+        match &result {
+            Ok(()) => {
+                tracing::info!("GIF saved: {}", self.dest.display());
+                spawn_toast(&self.config, "GIF Saved", "In your exports folder", key, false);
+            }
+            Err(e) => {
+                tracing::error!("GIF not saved: {e}");
+                spawn_toast(&self.config, "GIF Not Saved", e, key, true);
+            }
+        }
+        result.map(|()| self.dest)
+    }
+
+    fn write(&self) -> Result<(), String> {
+        // Always the same name, so one left by a crash is replaced by the next.
+        let whole = self.dest.with_file_name("gif-replay.tmp");
+        let made = self.replay.flush_clip(&whole).map_err(|e| e.to_string()).and_then(|_| {
+            let job = JobObject::new().map_err(|e| e.to_string())?;
+            let secs = MAX_ANIMATION_SECS;
+            animate_last(&self.ffmpeg, &job, &whole, &self.dest, secs, AnimationFormat::Gif)
+                .map_err(|e| e.to_string())
+        });
+        let _ = std::fs::remove_file(&whole);
+        made
     }
 }
 
@@ -366,6 +406,17 @@ impl Engine {
         };
         self.saving = true;
         Ok(job)
+    }
+
+    pub fn begin_gif(&mut self) -> Result<GifJob, String> {
+        let job = self.begin_save(None)?;
+        let SaveSource::Replay(replay) = job.source else {
+            return Err(self.why_no_replay());
+        };
+        let name = job.dest.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        let dir = self.config.clips_dir.join(FsLibraryStore::EXPORTS_DIR);
+        let dest = resolve_unique_path(&dir, &name, "gif");
+        Ok(GifJob { replay, dest, config: job.config, ffmpeg: job.ffmpeg })
     }
 
     pub fn finish_save(&mut self, replay: bool, error: Option<String>) {

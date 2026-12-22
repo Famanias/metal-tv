@@ -1,0 +1,84 @@
+use metal_core::edit::{
+    load_blur_presets, locate, original_is_shareable, save_blur_presets, total_duration, BlurBox,
+    BlurPreset, BlurStyle, EditList, Segment,
+};
+use metal_core::library::FsLibraryStore;
+use metal_core::models::ClipMetadata;
+use metal_core::traits::LibraryStore;
+use tempfile::tempdir;
+
+const BOX: BlurBox = BlurBox {
+    x: 0.1,
+    y: 0.2,
+    w: 0.3,
+    h: 0.1,
+    style: BlurStyle::Solid,
+};
+
+#[test]
+fn splitting_lands_on_a_frame_and_keeps_the_total() {
+    let mut edit = EditList {
+        segments: vec![Segment::new("a.mp4", 10.0, 20.0), Segment::new("b.mp4", 0.0, 5.0)],
+        blur: vec![],
+    };
+    assert!(edit.split(12.004, 60), "12 s in is 2 s into the second part");
+    assert_eq!(edit.segments.len(), 3);
+    assert_eq!(edit.segments[1], Segment::new("b.mp4", 0.0, 2.0));
+    assert_eq!(edit.segments[2], Segment::new("b.mp4", 2.0, 5.0));
+    assert!((total_duration(&edit.segments) - 15.0).abs() < 1e-9);
+    assert!(!edit.split(12.0, 60), "there's already a cut there");
+    assert_eq!(locate(&edit.segments, 10.0), Some((1, 10.0)), "a cut belongs to the part after it");
+    assert_eq!(locate(&edit.segments, 99.0), Some((2, 12.0)));
+}
+
+#[test]
+fn a_blurred_clip_is_never_shareable_and_stays_so_after_a_rename() {
+    let dir = tempdir().unwrap();
+    let store = FsLibraryStore::new(dir.path().to_path_buf());
+    let video = dir.path().join("clip.mp4");
+    std::fs::write(&video, b"x").unwrap();
+    assert!(original_is_shareable(&video));
+
+    let edit = EditList {
+        segments: vec![Segment::new(&video, 1.0, 2.0), Segment::new("other.mp4", 0.0, 1.0)],
+        blur: vec![BOX],
+    };
+    edit.save(&video).unwrap();
+    assert_eq!(EditList::load(&video).unwrap(), edit);
+    assert!(!original_is_shareable(&video));
+
+    let clip = ClipMetadata {
+        file_path: video.clone(),
+        ..ClipMetadata::default()
+    };
+    let renamed = store.rename_clip(&clip, "ace").unwrap();
+    assert!(!original_is_shareable(&renamed.file_path));
+    let moved = EditList::load(&renamed.file_path).unwrap();
+    assert_eq!(moved.segments[0].source, renamed.file_path, "its own parts follow it");
+
+    // An unreadable edit may have been hiding something.
+    std::fs::write(EditList::path_for(&renamed.file_path), "{").unwrap();
+    assert!(!original_is_shareable(&renamed.file_path));
+
+    store.delete_clip(&renamed).unwrap();
+    assert!(!EditList::path_for(&renamed.file_path).exists());
+
+    // Nothing left to remember means no file.
+    edit.save(&video).unwrap();
+    EditList::default().save(&video).unwrap();
+    assert!(!EditList::path_for(&video).exists());
+}
+
+#[test]
+fn blur_presets_round_trip() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("blur-presets.json");
+    assert_eq!(load_blur_presets(&path).unwrap(), []);
+    let presets = [BlurPreset {
+        name: "Chat".into(),
+        game: Some("VALORANT".into()),
+        boxes: vec![BOX],
+    }];
+    save_blur_presets(&path, &presets).unwrap();
+    assert_eq!(load_blur_presets(&path).unwrap(), presets);
+}

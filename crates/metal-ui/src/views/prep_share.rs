@@ -6,7 +6,7 @@ use crate::theme::{
     BORDER_SUBTLE, TEXT_PRIMARY, TEXT_SECONDARY,
 };
 use crate::views::jobs::{show_job, JobAction};
-use crate::views::viewer::{size_estimate, TARGET_OPTIONS};
+use crate::views::viewer::{frame_toggle, output_label, size_estimate, TARGET_OPTIONS};
 use crate::widgets::{
     elide_middle, fit_text, hint, modal, paint_text_left, section_label, segmented, Button,
     ButtonKind,
@@ -15,6 +15,8 @@ use egui::{
     vec2, Align, CornerRadius, Frame, Layout, Margin, Pos2, RichText, Sense, Stroke, StrokeKind,
     Ui, WidgetInfo, WidgetType,
 };
+use metal_core::edit::FrameShape;
+use std::path::Path;
 use metal_core::models::{ClipMetadata, EncoderKind, ExportTarget};
 use metal_core::share::{ShareConfig, ShareService};
 
@@ -132,6 +134,9 @@ pub fn show_prep_share_modal(
     encoder: EncoderKind,
     platform: &mut SharePlatform,
     target: &mut ExportTarget,
+    frame: &mut FrameShape,
+    // The file that may leave this PC, if there is one.
+    shareable: Option<&Path>,
     share: &ShareConfig,
     // What still has to be set up before uploading.
     share_problem: Option<&str>,
@@ -206,13 +211,13 @@ pub fn show_prep_share_modal(
                         *target = t;
                     }
                 });
+                summary_row(ui, "Vertical Video", |ui| frame_toggle(ui, frame));
                 summary_row(ui, "Output Size", |ui| {
                     ui.label(
                         RichText::new(format!(
-                            "{} • {}p{} ({})",
+                            "{} • {} ({})",
                             size_estimate(clip, trimmed_secs, *target),
-                            clip.height,
-                            clip.fps,
+                            output_label(clip, *frame),
                             encoder.display_name()
                         ))
                         .font(mono(12.0))
@@ -220,7 +225,11 @@ pub fn show_prep_share_modal(
                     );
                 });
                 summary_row(ui, "Local File", |ui| {
-                    let path = clip.file_path.to_string_lossy();
+                    let Some(path) = shareable.map(Path::to_string_lossy) else {
+                        let text = "Parts are hidden, so export it first";
+                        ui.label(RichText::new(text).size(12.0).color(ACCENT_AMBER));
+                        return;
+                    };
                     ui.label(
                         RichText::new(elide_middle(&path, 56))
                             .font(mono(11.0))
@@ -266,7 +275,7 @@ pub fn show_prep_share_modal(
                 .icon(VectorIcon::Folder)
                 .width(w)
                 .height(34.0);
-            if ui.add(reveal).clicked() {
+            if ui.add_enabled(shareable.is_some(), reveal).clicked() {
                 action = PrepShareAction::RevealInExplorer;
             }
             let web = Button::new(ButtonKind::Secondary, "Open Web Uploader")

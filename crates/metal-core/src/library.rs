@@ -1,3 +1,4 @@
+use crate::edit::EditList;
 use crate::models::{AudioTrack, ClipMetadata, TrackKind};
 use crate::sanitize::{resolve_unique_path, sanitize_filename_segment};
 use crate::traits::{LibraryStore, StoreError};
@@ -13,11 +14,12 @@ pub struct FsLibraryStore {
 
 const SIDECAR_SUFFIX: &str = ".meta.json";
 const THUMBNAIL_SUFFIX: &str = ".thumb.jpg";
+const WAVEFORM_SUFFIX: &str = ".peaks";
 
 /// Files kept beside a clip, named `<clip>.mp4<suffix>`. Delete and rename both work from this
 /// list, so a new kind of file only has to be added here.
-pub const COMPANION_SUFFIXES: [&str; 4] =
-    [SIDECAR_SUFFIX, THUMBNAIL_SUFFIX, ".events.jsonl", ".edit.json"];
+pub const COMPANION_SUFFIXES: [&str; 5] =
+    [SIDECAR_SUFFIX, THUMBNAIL_SUFFIX, ".events.jsonl", ".edit.json", WAVEFORM_SUFFIX];
 
 /// What enforcing the storage limit came to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,6 +81,17 @@ impl FsLibraryStore {
         Self { root }
     }
 
+    /// Points edits that join parts of a renamed clip at its new name.
+    fn relink_edits(&self, old: &Path, new: &Path) {
+        for clip in self.list_clips().unwrap_or_default() {
+            if let Ok(mut edit) = EditList::load(&clip.file_path) {
+                if edit.replace_source(old, new) {
+                    let _ = edit.save(&clip.file_path);
+                }
+            }
+        }
+    }
+
     pub fn companion_path(video_path: &Path, suffix: &str) -> PathBuf {
         let mut s = video_path.as_os_str().to_os_string();
         s.push(suffix);
@@ -91,6 +104,11 @@ impl FsLibraryStore {
 
     pub fn thumbnail_path_for(video_path: &Path) -> PathBuf {
         Self::companion_path(video_path, THUMBNAIL_SUFFIX)
+    }
+
+    /// Loudness of each track over time, drawn on the timeline. Only a cache.
+    pub fn waveform_path_for(video_path: &Path) -> PathBuf {
+        Self::companion_path(video_path, WAVEFORM_SUFFIX)
     }
 
     /// Exported copies live in this folder inside the library.
@@ -344,7 +362,18 @@ impl LibraryStore for FsLibraryStore {
             resolve_unique_path(parent, &stem, "mp4")
         };
         if new != *old {
-            wait_until_released(|| std::fs::rename(old, &new))?;
+            // The saved edit goes first: a clip that lost it would forget what has to stay hidden.
+            let (old_edit, new_edit) = (EditList::path_for(old), EditList::path_for(&new));
+            let has_edit = old_edit.exists();
+            if has_edit {
+                std::fs::rename(&old_edit, &new_edit)?;
+            }
+            if let Err(e) = wait_until_released(|| std::fs::rename(old, &new)) {
+                if has_edit {
+                    let _ = std::fs::rename(&new_edit, &old_edit);
+                }
+                return Err(e.into());
+            }
             for suffix in COMPANION_SUFFIXES {
                 let _ = std::fs::rename(
                     Self::companion_path(old, suffix),
@@ -353,6 +382,7 @@ impl LibraryStore for FsLibraryStore {
             }
             let thumb = Self::thumbnail_path_for(&new);
             updated.thumbnail_path = thumb.exists().then_some(thumb);
+            self.relink_edits(old, &new);
             updated.file_path = new;
         }
         self.save_sidecar(&updated)?;

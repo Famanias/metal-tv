@@ -1,21 +1,28 @@
 use crate::audio_player::TrackMixer;
 use crate::icons::{ghost_icon_button, paint_level_meter, VectorIcon};
 use crate::theme::{
-    format_bytes, mono, ACCENT_AMBER, BG_CANVAS, BG_CONTROL, BG_HOVER, BG_SURFACE,
+    format_bytes, mono, ACCENT_AMBER, BG_CANVAS, BG_HOVER, BG_SURFACE,
     BORDER_ACTIVE, BORDER_SUBTLE, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+};
+use crate::player::ClipPlayer;
+use crate::views::blur::{blur_card, show_blur_overlay, BlurUi};
+use crate::views::editor::{
+    editor_height, paint_frames, paint_playhead, paint_waveform, show_editor, show_markers, track_color, EditorUi,
+    Scale,
 };
 use crate::views::library::get_or_load_thumbnail;
 use crate::widgets::{
-    fit_text, paint_image_contain, paint_image_cover, paint_text_left, primary_button,
+    fit_text, paint_image_contain, paint_text_left, primary_button,
     secondary_button, section_label, segmented,
 };
 use egui::{
     vec2, Align, Color32, CornerRadius, FontId, Layout, Pos2, Rect, Sense, Stroke, StrokeKind,
     TextureHandle, Ui, UiBuilder,
 };
-use metal_core::models::{
-    AudioTrack, ClipMetadata, EncoderKind, ExportTarget, SessionEvent, TrackKind,
-};
+use metal_core::edit::{snap_to_frame, BlurPreset, EditList, FrameShape, Segment};
+use metal_core::models::{AudioTrack, ClipMetadata, EncoderKind, ExportTarget, TrackKind};
+use metal_ffmpeg::animation::{AnimationFormat, MAX_ANIMATION_SECS};
+use metal_ffmpeg::render::fit;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -39,6 +46,17 @@ pub struct ViewerState {
     pub looping: bool,
     pub tracks: Vec<AudioTrack>,
     pub target: ExportTarget,
+    pub frame: FrameShape,
+    /// Cuts and blur, saved beside the clip.
+    pub edit: EditList,
+    /// The edit as last saved. `None` if the saved one couldn't be read: it may hide something,
+    /// so it isn't replaced until something is hidden again.
+    pub saved_edit: Option<EditList>,
+    pub undo: Vec<EditList>,
+    pub editor: EditorUi,
+    pub blur: BlurUi,
+    /// Last export of the edit as it is now.
+    pub exported: Option<PathBuf>,
     pub status_message: Option<String>,
     pub drag: Option<TimelineDrag>,
     pub title_draft: String,
@@ -58,6 +76,13 @@ impl ViewerState {
             looping: true,
             tracks: clip.tracks.clone(),
             target: ExportTarget::Discord20Mb,
+            frame: FrameShape::Original,
+            edit: EditList::default(),
+            saved_edit: Some(EditList::default()),
+            undo: Vec::new(),
+            editor: EditorUi::default(),
+            blur: BlurUi::default(),
+            exported: None,
             status_message: None,
             drag: None,
             title_draft: clip.title.clone(),
@@ -66,7 +91,8 @@ impl ViewerState {
     }
 
     pub fn trimmed_duration(&self) -> f64 {
-        (self.trim_end_secs - self.trim_start_secs).max(0.1)
+        let (start, end) = self.range();
+        (end - start).max(0.1)
     }
 }
 
@@ -76,10 +102,13 @@ pub enum ViewerAction {
     TogglePlay,
     Seek(f64),
     SaveTrim,
+    SaveAnimation(AnimationFormat),
     OpenPrepShare,
+    AddClip,
+    SavePresets,
 }
 
-fn format_timestamp_precise(secs: f64) -> String {
+pub fn format_timestamp_precise(secs: f64) -> String {
     let clamped = secs.max(0.0);
     let mins = (clamped / 60.0).floor() as u64;
     let rem = clamped - (mins as f64 * 60.0);
@@ -102,9 +131,8 @@ const TRACK_ROW_H: f32 = 30.0;
 /// Height of the audio and export cards with two tracks or fewer.
 const CARDS_H: f32 = 112.0;
 const HANDLE_W: f32 = 10.0;
-const MARKER_H: f32 = 14.0;
 
-fn paint_panel(ui: &Ui, rect: Rect) {
+pub fn paint_panel(ui: &Ui, rect: Rect) {
     ui.painter().rect(
         rect,
         8.0,
@@ -127,9 +155,9 @@ pub fn show_viewer(
     encoder: EncoderKind,
     exporting: bool,
     mixer: &TrackMixer,
-    live_video: Option<&TextureHandle>,
-    filmstrip: &[TextureHandle],
+    player: &mut ClipPlayer,
     thumbs: &mut HashMap<PathBuf, TextureHandle>,
+    presets: &mut Vec<BlurPreset>,
 ) -> ViewerAction {
     let mut action = ViewerAction::None;
 
@@ -139,37 +167,44 @@ pub fn show_viewer(
     let extra_rows = state.tracks.len().saturating_sub(2) as f32;
     let cards_h = CARDS_H + extra_rows * TRACK_ROW_H;
     let cards = Rect::from_min_max(Pos2::new(area.left(), area.bottom() - cards_h), area.max);
+    let timeline_h = match state.is_editing() {
+        true => editor_height(state.tracks.len()),
+        false => TIMELINE_H,
+    };
     let timeline = Rect::from_min_size(
-        Pos2::new(area.left(), cards.top() - GAP - TIMELINE_H),
-        vec2(area.width(), TIMELINE_H),
+        Pos2::new(area.left(), cards.top() - GAP - timeline_h),
+        vec2(area.width(), timeline_h),
     );
     let max_video_h = (timeline.top() - GAP - TRANSPORT_H - area.top()).max(120.0);
     let video_w = (max_video_h * 16.0 / 9.0).min(area.width()).round();
     let video_h = (video_w * 9.0 / 16.0).round();
-    let player = Rect::from_min_size(
+    let stage = Rect::from_min_size(
         Pos2::new((area.center().x - video_w * 0.5).round(), area.top()),
         vec2(video_w, video_h + TRANSPORT_H),
     );
-    let video = Rect::from_min_size(player.min, vec2(video_w, video_h));
+    let video = Rect::from_min_size(stage.min, vec2(video_w, video_h));
 
     // Video
-    paint_panel(ui, player);
+    paint_panel(ui, stage);
     let top = CornerRadius { nw: 8, ne: 8, sw: 0, se: 0 };
     ui.painter().rect_filled(video, top, Color32::BLACK);
-    let still = match (live_video, &clip.thumbnail_path) {
+    let live_video = player.video_texture.clone();
+    let still = match (&live_video, &clip.thumbnail_path) {
         (None, Some(path)) => get_or_load_thumbnail(ctx, thumbs, path),
         _ => None,
     };
-    if let Some(tex) = live_video.or(still) {
+    if let Some(tex) = live_video.as_ref().or(still) {
         paint_image_contain(ui, tex, video, top);
     }
     ui.painter().rect_stroke(
-        player,
+        stage,
         8.0,
         Stroke::new(1.0_f32, BORDER_SUBTLE),
         StrokeKind::Inside,
     );
-    if ui
+    if state.blur.open {
+        show_blur_overlay(ui, picture_rect(video, state, player), state);
+    } else if ui
         .interact(video, ui.id().with("video_stage"), Sense::click())
         .clicked()
     {
@@ -178,11 +213,19 @@ pub fn show_viewer(
     }
 
     // Transport
-    let bar = Rect::from_min_max(video.left_bottom(), player.max).shrink2(vec2(8.0, 0.0));
+    let bar = Rect::from_min_max(video.left_bottom(), stage.max).shrink2(vec2(8.0, 0.0));
     let mut bar_ui = child(ui, bar, Layout::left_to_right(Align::Center));
     transport(&mut bar_ui, clip, state, &mut action);
 
-    show_timeline(ui, timeline, clip, state, filmstrip, &mut action);
+    let typing = ui.memory(|m| m.focused().is_some());
+    if !typing && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z)) {
+        state.undo();
+    }
+    if state.is_editing() {
+        show_editor(ui, timeline, clip, state, player, &mut action);
+    } else {
+        show_timeline(ui, timeline, clip, state, player, &mut action);
+    }
 
     // Audio and export
     let half = ((cards.width() - GAP) * 0.5).floor();
@@ -192,11 +235,39 @@ pub fn show_viewer(
     paint_panel(ui, right);
     let column = Layout::top_down(Align::Min);
     let mut audio_ui = child(ui, left.shrink2(vec2(14.0, 12.0)), column);
-    audio_card(&mut audio_ui, state, mixer);
+    if state.blur.open {
+        if blur_card(&mut audio_ui, &clip.game, state, presets) {
+            action = ViewerAction::SavePresets;
+        }
+    } else {
+        audio_card(&mut audio_ui, state, mixer);
+    }
     let mut export_ui = child(ui, right.shrink2(vec2(14.0, 12.0)), column);
     export_card(&mut export_ui, clip, state, encoder, exporting, &mut action);
 
     action
+}
+
+/// Where the current part's own picture is inside the video area.
+fn picture_rect(video: Rect, state: &ViewerState, player: &ClipPlayer) -> Rect {
+    let inside = |area: Rect, size: (u32, u32)| {
+        let shape = vec2(size.0 as f32, size.1 as f32);
+        let scale = (area.width() / shape.x).min(area.height() / shape.y);
+        Rect::from_center_size(area.center(), shape * scale)
+    };
+    let timeline = player.timeline();
+    let canvas = timeline.canvas();
+    let on_screen = inside(video, canvas);
+    let part = metal_core::edit::locate(&timeline.segments, state.playhead_secs)
+        .and_then(|(i, _)| timeline.sources.get(&timeline.segments[i].source));
+    match part {
+        Some(source) => {
+            let (w, h) = fit(source.size, canvas);
+            let scale = on_screen.width() / canvas.0 as f32;
+            Rect::from_center_size(on_screen.center(), vec2(w as f32, h as f32) * scale)
+        }
+        None => on_screen,
+    }
 }
 
 fn transport(ui: &mut Ui, clip: &ClipMetadata, state: &mut ViewerState, action: &mut ViewerAction) {
@@ -216,7 +287,8 @@ fn transport(ui: &mut Ui, clip: &ClipMetadata, state: &mut ViewerState, action: 
         .clicked()
     {
         state.playing = false;
-        state.playhead_secs = (state.playhead_secs - frame_step).max(state.trim_start_secs);
+        let back = snap_to_frame(state.playhead_secs - frame_step, clip.fps);
+        state.playhead_secs = back.max(state.range().0);
         *action = ViewerAction::Seek(state.playhead_secs);
     }
     if ghost_icon_button(
@@ -230,7 +302,8 @@ fn transport(ui: &mut Ui, clip: &ClipMetadata, state: &mut ViewerState, action: 
     .clicked()
     {
         state.playing = false;
-        state.playhead_secs = (state.playhead_secs + frame_step).min(state.trim_end_secs);
+        let on = snap_to_frame(state.playhead_secs + frame_step, clip.fps);
+        state.playhead_secs = on.min(state.range().1);
         *action = ViewerAction::Seek(state.playhead_secs);
     }
     let (loop_color, loop_tip) = if state.looping {
@@ -241,11 +314,32 @@ fn transport(ui: &mut Ui, clip: &ClipMetadata, state: &mut ViewerState, action: 
     if ghost_icon_button(ui, VectorIcon::Loop, 28.0, loop_color, BG_HOVER, loop_tip).clicked() {
         state.looping = !state.looping;
     }
+    ui.add_space(8.0);
+    if !state.is_editing() {
+        let tip = "Split, reorder and join clips";
+        let cut = ghost_icon_button(ui, VectorIcon::Scissors, 28.0, TEXT_SECONDARY, BG_HOVER, tip);
+        if cut.clicked() {
+            state.start_editing(clip);
+        }
+    }
+    let (color, tip) = match (state.blur.open, state.edit.blur.is_empty()) {
+        (true, _) => (ACCENT_AMBER, "Finish hiding parts of the picture"),
+        (_, false) => (ACCENT_AMBER, "Parts of the picture are hidden. Only exports can be shared."),
+        _ => (TEXT_SECONDARY, "Hide parts of the picture"),
+    };
+    if ghost_icon_button(ui, VectorIcon::EyeOff, 28.0, color, BG_HOVER, tip).clicked() {
+        state.blur.open = !state.blur.open;
+        if state.blur.open && state.playing {
+            state.playing = false;
+            *action = ViewerAction::TogglePlay;
+        }
+    }
 
     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
         ui.add_space(6.0);
         ui.spacing_mut().item_spacing.x = 8.0;
-        let total = clip.duration_secs.max(0.2);
+        let full = clip.duration_secs.max(0.2);
+        let total = if state.is_editing() { state.trimmed_duration() } else { full };
         let mut readout = |text: String, color| {
             let g = fit_text(ui, &text, mono(12.0), color, ui.available_width());
             let (r, _) = ui.allocate_exact_size(vec2(g.size().x, 20.0), Sense::hover());
@@ -259,25 +353,12 @@ fn transport(ui: &mut Ui, clip: &ClipMetadata, state: &mut ViewerState, action: 
     });
 }
 
-/// The events inside a trimmed range, timed from its start.
-pub fn events_between(events: &[SessionEvent], start: f64, end: f64) -> Vec<SessionEvent> {
-    let (start, end) = ((start * 1000.0) as u64, (end * 1000.0) as u64);
-    events
-        .iter()
-        .filter(|e| (start..=end).contains(&e.at_ms))
-        .map(|e| SessionEvent {
-            at_ms: e.at_ms - start,
-            ..e.clone()
-        })
-        .collect()
-}
-
 fn show_timeline(
     ui: &mut Ui,
     panel: Rect,
     clip: &ClipMetadata,
     state: &mut ViewerState,
-    filmstrip: &[TextureHandle],
+    player: &mut ClipPlayer,
     action: &mut ViewerAction,
 ) {
     let total = clip.duration_secs.max(0.2);
@@ -292,16 +373,6 @@ fn show_timeline(
     let x_of = |secs: f64| strip.left() + (secs / total).clamp(0.0, 1.0) as f32 * strip.width();
     let secs_at =
         |x: f32| f64::from(((x - strip.left()) / strip.width().max(1.0)).clamp(0.0, 1.0)) * total;
-
-    // Event markers are flags along the bottom edge of the strip.
-    let event_secs = |e: &SessionEvent| (e.at_ms as f64 / 1000.0).min(total);
-    let marker_at = |pos: Pos2| {
-        let away = |e: &SessionEvent| (x_of(event_secs(e)) - pos.x).abs();
-        clip.events
-            .iter()
-            .filter(|e| pos.y >= strip.bottom() - MARKER_H && away(e) <= 7.0)
-            .min_by(|a, b| away(a).total_cmp(&away(b)))
-    };
 
     // Input first, so what's painted below is never a frame behind the pointer.
     let near = |x: f32| {
@@ -324,8 +395,7 @@ fn show_timeline(
     let hover_target = resp.hover_pos().map(|p| near(p.x));
     if (resp.dragged() || resp.clicked()) && strip.width() > 1.0 {
         if let Some(pos) = resp.interact_pointer_pos() {
-            let marker = marker_at(pos).filter(|_| resp.clicked());
-            let secs = marker.map_or_else(|| secs_at(pos.x), event_secs);
+            let secs = secs_at(pos.x);
             let target = if resp.clicked() {
                 TimelineDrag::Playhead
             } else {
@@ -353,30 +423,23 @@ fn show_timeline(
             }
         }
     }
-    if resp.drag_stopped() {
-        state.drag = None;
+    if resp.drag_stopped() && state.drag.take() == Some(TimelineDrag::Playhead) {
+        *action = ViewerAction::Seek(state.playhead_secs);
     }
     let grabbed = state.drag.or(hover_target);
     if matches!(grabbed, Some(TimelineDrag::TrimStart | TimelineDrag::TrimEnd)) {
         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
     }
 
-    // Frames
-    let cells = if filmstrip.is_empty() { 9 } else { filmstrip.len() };
-    let cell_w = strip.width() / cells as f32;
-    for i in 0..cells {
-        let cell = Rect::from_min_max(
-            Pos2::new(strip.left() + i as f32 * cell_w, strip.top()),
-            Pos2::new(strip.left() + (i + 1) as f32 * cell_w, strip.bottom()),
-        );
-        match filmstrip.get(i) {
-            Some(tex) => paint_image_cover(ui, tex, cell, CornerRadius::ZERO),
-            None => {
-                ui.painter()
-                    .rect_filled(cell.shrink2(vec2(1.0, 0.0)), 2.0, BG_CONTROL);
-            }
-        }
-    }
+    let scale = Scale { area: strip, start: 0.0, secs: total };
+    let whole = Segment::new(&clip.file_path, 0.0, total);
+    paint_frames(ui, player, scale, 0.0, &whole);
+    let sound = strip.with_min_y(strip.bottom() - 18.0);
+    ui.painter().rect_filled(sound, 0.0, Color32::from_black_alpha(130));
+    let heard: Vec<TrackKind> =
+        state.tracks.iter().filter(|t| t.volume() > 0.0).map(|t| t.kind).collect();
+    let color = Color32::from_white_alpha(190);
+    paint_waveform(ui, player, scale, 0.0, &whole, sound, &heard, color);
 
     let (in_x, out_x) = (x_of(state.trim_start_secs), x_of(state.trim_end_secs));
     let p = ui.painter();
@@ -413,53 +476,17 @@ fn show_timeline(
         }
     }
 
-    for event in &clip.events {
-        let (x, bottom) = (x_of(event_secs(event)), strip.bottom());
-        p.vline(x, strip.y_range(), Stroke::new(1.0_f32, ACCENT_AMBER));
-        p.add(egui::Shape::convex_polygon(
-            vec![
-                Pos2::new(x - 5.0, bottom),
-                Pos2::new(x - 5.0, bottom - MARKER_H + 5.0),
-                Pos2::new(x, bottom - MARKER_H),
-                Pos2::new(x + 5.0, bottom - MARKER_H + 5.0),
-                Pos2::new(x + 5.0, bottom),
-            ],
-            ACCENT_AMBER,
-            Stroke::new(1.0_f32, BG_CANVAS),
-        ));
-    }
-
-    // Playhead
-    let x = x_of(state.playhead_secs);
-    p.vline(
-        x,
-        (strip.top() - 2.0)..=(strip.bottom() + 2.0),
-        Stroke::new(2.0_f32, TEXT_PRIMARY),
-    );
-    p.add(egui::Shape::convex_polygon(
-        vec![
-            Pos2::new(x - 5.0, strip.top() - 6.0),
-            Pos2::new(x + 5.0, strip.top() - 6.0),
-            Pos2::new(x, strip.top() + 1.0),
-        ],
-        TEXT_PRIMARY,
-        Stroke::NONE,
-    ));
+    let playhead = x_of(state.playhead_secs);
+    show_markers(ui, scale, strip.top() + 12.0, clip, state, action);
+    paint_playhead(ui, playhead, strip.top(), strip.bottom());
 
     // Time under the pointer. Hovering never moves the playhead.
     state.hover_secs = None;
     if let Some(pos) = resp.hover_pos() {
-        let marker = marker_at(pos);
-        let secs = marker.map_or_else(|| secs_at(pos.x), event_secs);
+        let secs = secs_at(pos.x);
         state.hover_secs = Some(secs);
         let x = x_of(secs);
-        let time = format_timestamp_precise(secs);
-        let text = match marker {
-            Some(e) if !e.label.is_empty() => format!("{} • {time}", e.label),
-            Some(e) if e.kind == "bookmark" => format!("Bookmark • {time}"),
-            Some(e) => format!("{} • {time}", e.kind),
-            None => time,
-        };
+        let text = format_timestamp_precise(secs);
         let text = fit_text(ui, &text, mono(11.0), TEXT_PRIMARY, 260.0);
         let tip_w = (text.size().x + 16.0).max(72.0);
         let p = ui.painter();
@@ -487,7 +514,7 @@ fn show_timeline(
     }
 }
 
-fn track_row(ui: &mut Ui, track: &mut AudioTrack, level: f32) {
+fn track_row(ui: &mut Ui, track: &mut AudioTrack, level: f32, tint: Color32) {
     let label = track.kind.label();
     let icons = match track.kind {
         TrackKind::Mic => (VectorIcon::Mic, VectorIcon::MicMuted),
@@ -501,7 +528,7 @@ fn track_row(ui: &mut Ui, track: &mut AudioTrack, level: f32) {
         } else {
             (icons.0, format!("Mute {label}"))
         };
-        if ghost_icon_button(ui, icon, 28.0, TEXT_SECONDARY, BG_HOVER, &tip).clicked() {
+        if ghost_icon_button(ui, icon, 28.0, tint, BG_HOVER, &tip).clicked() {
             *muted = !*muted;
         }
         let color = if *muted { TEXT_MUTED } else { TEXT_PRIMARY };
@@ -544,8 +571,11 @@ fn audio_card(ui: &mut Ui, state: &mut ViewerState, mixer: &TrackMixer) {
     if state.tracks.is_empty() {
         ui.label("This video has no sound.");
     }
+    let editing = state.is_editing();
     for (i, track) in state.tracks.iter_mut().enumerate() {
-        track_row(ui, track, mixer.peak(i));
+        // The colour of its waveform in the editor.
+        let tint = if editing { track_color(track.kind) } else { TEXT_SECONDARY };
+        track_row(ui, track, mixer.peak(i), tint);
     }
 }
 
@@ -559,19 +589,27 @@ fn export_card(
 ) {
     section_label(ui, "COMPRESS & EXPORT");
     ui.spacing_mut().item_spacing.y = 6.0;
-    if let Some(target) = segmented(ui, &TARGET_OPTIONS, Some(state.target)) {
-        state.target = target;
-    }
+    ui.horizontal(|ui| {
+        if let Some(target) = segmented(ui, &TARGET_OPTIONS, Some(state.target)) {
+            state.target = target;
+        }
+        frame_toggle(ui, &mut state.frame);
+    });
 
     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
         if primary_button(ui, "Prep & Share").clicked() {
             *action = ViewerAction::OpenPrepShare;
         }
         ui.add_enabled_ui(!exporting, |ui| {
-            let label = if exporting { "Saving..." } else { "Save Trim" };
+            let label = match (exporting, state.is_editing()) {
+                (true, _) => "Saving...",
+                (_, true) => "Save Edit",
+                _ => "Save Trim",
+            };
             if secondary_button(ui, label).clicked() {
                 *action = ViewerAction::SaveTrim;
             }
+            animation_menu(ui, state, action);
         });
 
         // The left side reports the last export, or the estimate when there's nothing to report.
@@ -581,7 +619,10 @@ fn export_card(
                 let secs = state.trimmed_duration();
                 let est = size_estimate(clip, secs, state.target);
                 let name = encoder.display_name();
-                let text = format!("{est} • {name} • {}p{}", clip.height, clip.fps);
+                let mut text = format!("{est} • {name} • {}", output_label(clip, state.frame));
+                if !state.edit.blur.is_empty() {
+                    text = format!("Parts hidden • {text}");
+                }
                 (text, TEXT_SECONDARY)
             }
         };
@@ -594,6 +635,51 @@ fn export_card(
             resp.on_hover_text(text);
         }
     });
+}
+
+fn animation_menu(ui: &mut Ui, state: &ViewerState, action: &mut ViewerAction) {
+    let popup = ui.id().with("animation_menu");
+    let resp = secondary_button(ui, "GIF");
+    if resp.clicked() {
+        ui.memory_mut(|m| m.toggle_popup(popup));
+    }
+    let above = egui::AboveOrBelow::Above;
+    let close = egui::PopupCloseBehavior::CloseOnClick;
+    egui::popup_above_or_below_widget(ui, popup, &resp, above, close, |ui| {
+        ui.set_min_width(230.0);
+        for (format, text) in [
+            (AnimationFormat::Webp, "Copy as WebP (small)"),
+            (AnimationFormat::Gif, "Copy as GIF (works everywhere)"),
+        ] {
+            if ui.button(text).clicked() {
+                *action = ViewerAction::SaveAnimation(format);
+            }
+        }
+        let note = if state.trimmed_duration() > MAX_ANIMATION_SECS {
+            format!("Only the first {MAX_ANIMATION_SECS:.0} seconds. No sound.")
+        } else {
+            "No sound.".to_owned()
+        };
+        crate::widgets::hint(ui, &note);
+    });
+}
+
+/// One click for a vertical video, another to go back.
+pub fn frame_toggle(ui: &mut Ui, frame: &mut FrameShape) {
+    let picked = segmented(ui, &[(FrameShape::Vertical, "9:16")], Some(*frame));
+    if picked.is_some() {
+        *frame = match frame {
+            FrameShape::Original => FrameShape::Vertical,
+            FrameShape::Vertical => FrameShape::Original,
+        };
+    }
+}
+
+pub fn output_label(clip: &ClipMetadata, frame: FrameShape) -> String {
+    match frame {
+        FrameShape::Original => format!("{}p{}", clip.height, clip.fps),
+        FrameShape::Vertical => format!("1080x1920 {} fps", clip.fps),
+    }
 }
 
 /// Expected export size. A size target is a ceiling, not a prediction: simple footage comes out

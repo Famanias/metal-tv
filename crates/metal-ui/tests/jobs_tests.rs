@@ -92,7 +92,9 @@ fn setup(title: &str, secs: u32) -> Setup {
     app.secrets = SecretStore::named(&format!("MetalTV-test-{}", uuid::Uuid::new_v4()));
     app.jobs = JobQueue::new(app.secrets.clone(), fake_desktop());
     app.open_clip_viewer("clip");
-    app.viewer.as_mut().unwrap().target = ExportTarget::Original;
+    let viewer = app.viewer.as_mut().unwrap();
+    viewer.target = ExportTarget::Original;
+    viewer.playing = false;
     let ctx = egui::Context::default();
     apply_theme(&ctx);
     Setup { app, ctx, dir }
@@ -316,4 +318,53 @@ fn saving_settings_puts_the_secret_only_in_credential_manager() {
     }
     let config = std::fs::read_to_string(&s.app.config_path).unwrap();
     assert!(config.contains("service = \"discord\""));
+}
+
+#[test]
+fn hiding_something_after_an_export_makes_a_new_one_before_it_is_uploaded() {
+    use metal_core::edit::{BlurBox, BlurStyle, EditList};
+    let mut s = setup("Hidden later", 2);
+    let exports = s.dir.path().join("exports");
+    std::fs::create_dir_all(&exports).unwrap();
+    let left_by_a_crash = exports.join("old_export.part");
+    std::fs::write(&left_by_a_crash, b"half").unwrap();
+
+    let (url, server) = server(vec![("400 Bad Request", usize::MAX), ("200 OK", usize::MAX)]);
+    s.share_to(url);
+    s.app.share_current_clip();
+    let job = s.wait(ended);
+    assert!(matches!(job.state, JobState::Failed(_)), "{:?}", job.state);
+    assert!(!left_by_a_crash.exists());
+    let first = s.exports();
+    assert_eq!(first.len(), 1);
+
+    let whole = BlurBox { x: 0.0, y: 0.0, w: 1.0, h: 1.0, style: BlurStyle::Solid };
+    let video = s.dir.path().join("clip.mp4");
+    EditList { blur: vec![whole], ..EditList::default() }.save(&video).unwrap();
+    s.app.jobs.retry(job.id, &s.app.config.share);
+    let job = s.wait(ended);
+    assert!(matches!(job.state, JobState::Done { link: Some(_), .. }), "{:?}", job.state);
+
+    let bodies = server.join().unwrap();
+    let second = s.exports().into_iter().find(|p| !first.contains(p)).expect("exported again");
+    assert_eq!(bodies[1], std::fs::read(second).unwrap(), "the one with it hidden was uploaded");
+    assert_ne!(bodies[0], bodies[1]);
+}
+
+#[test]
+fn a_gif_is_copied_and_an_unreadable_edit_stops_everything() {
+    use metal_core::edit::EditList;
+    use metal_ffmpeg::animation::AnimationFormat;
+    let mut s = setup("Moving", 2);
+    s.app.queue_export(Then::CopyFile, Some(AnimationFormat::Gif));
+    let job = s.wait(ended);
+    assert!(matches!(&job.state, JobState::Done { message, .. } if message.starts_with("GIF")), "{:?}", job.state);
+    assert!(happened("Moving_export.gif"));
+    assert!(s.exports().is_empty(), "it isn't listed as a video");
+
+    std::fs::write(EditList::path_for(&s.dir.path().join("clip.mp4")), "{").unwrap();
+    s.app.export_current_clip(Then::CopyFile);
+    let job = s.wait(ended);
+    assert!(matches!(job.state, JobState::Failed(_)), "{:?}", job.state);
+    assert!(!happened("Moving_export.mp4"));
 }

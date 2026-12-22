@@ -9,6 +9,7 @@ use crate::theme::{
     format_bytes, format_duration, BG_CANVAS, BG_TITLEBAR,
 };
 use crate::tray::{TrayCommand, TrayHandle};
+use crate::views::add_clip_modal::{show_add_clip_modal, AddClipAction};
 use crate::views::delete_modal::{show_delete_modal, DeleteModalAction};
 use crate::views::details::{add_tag, show_details, ClipEdit};
 use crate::views::empty_state::{show_empty_state, EmptyStateAction};
@@ -30,12 +31,17 @@ use crate::win_shell::{
     spawn_sibling_daemon,
 };
 use metal_core::config::{default_config_path, AppConfig};
+use metal_core::edit::{
+    blur_presets_path, load_blur_presets, original_is_shareable, save_blur_presets, BlurPreset,
+    EditList,
+};
 use metal_core::hotkeys::key_problem;
 use metal_core::ipc::IpcRequest;
 use metal_core::library::{protected_bytes, FsLibraryStore};
 use metal_core::models::{CaptureStatus, ClipMetadata, ExportRequest};
 use metal_core::share::ShareService;
 use metal_core::traits::LibraryStore;
+use metal_ffmpeg::animation::AnimationFormat;
 use metal_ffmpeg::discovery::discover_ffmpeg;
 use metal_ffmpeg::job_object::JobObject;
 use metal_ffmpeg::probe::probe_media;
@@ -89,6 +95,8 @@ pub struct MetalApp {
     pub share_status: Option<String>,
     pub show_storage_modal: bool,
     pub show_prep_share: bool,
+    pub show_add_clip: bool,
+    pub blur_presets: Vec<BlurPreset>,
     /// Clip waiting on the delete confirmation.
     pub pending_delete: Option<String>,
     /// The daemon's `library_version` this list of clips reflects.
@@ -161,6 +169,8 @@ impl MetalApp {
             share_status: None,
             show_storage_modal: false,
             show_prep_share: false,
+            show_add_clip: false,
+            blur_presets: Vec::new(),
             pending_delete: None,
             library_version: 0,
             thumbs: HashMap::new(),
@@ -189,6 +199,14 @@ impl MetalApp {
                 backup.display()
             ));
             app.route = ActiveRoute::Settings;
+        }
+        match load_blur_presets(&blur_presets_path(&app.config_path)) {
+            Ok(presets) => app.blur_presets = presets,
+            Err(_) => {
+                // The next save would replace it, so keep the unreadable one.
+                let path = blur_presets_path(&app.config_path);
+                let _ = std::fs::rename(&path, path.with_extension("unreadable.json"));
+            }
         }
         app.refresh_library();
         app.refresh_share();
@@ -329,6 +347,11 @@ impl MetalApp {
         };
         let failed = match result {
             Ok(saved) => {
+                if let Some(vs) = self.viewer.as_mut().filter(|vs| vs.clip_id == clip_id) {
+                    for edit in vs.undo.iter_mut().chain(&mut vs.saved_edit).chain([&mut vs.edit]) {
+                        edit.replace_source(&path, &saved.file_path);
+                    }
+                }
                 self.clips[idx] = saved;
                 self.count_storage();
                 false
@@ -366,20 +389,77 @@ impl MetalApp {
                 }
             }
             let clip = self.clips[idx].clone();
-            self.viewer = Some(ViewerState::for_clip(&clip));
-            self.player = Some(ClipPlayer::open(
-                clip.file_path,
-                clip.duration_secs,
-                clip.fps,
-                clip.tracks.iter().map(|t| t.stream).collect(),
-                Arc::clone(&self.mixer),
-            ));
+            let mut viewer = ViewerState::for_clip(&clip);
+            match EditList::load(&clip.file_path) {
+                Ok(edit) => {
+                    // Joined clips can have tracks this one doesn't.
+                    let joined = edit.segments.iter().map(|s| &s.source);
+                    let joined: Vec<&PathBuf> = joined.collect();
+                    let others = self.clips.iter().filter(|c| joined.contains(&&c.file_path));
+                    others.for_each(|other| viewer.hear(other));
+                    viewer.edit = edit.clone();
+                    viewer.saved_edit = Some(edit);
+                }
+                Err(_) => {
+                    viewer.saved_edit = None;
+                    viewer.status_message = Some(
+                        "This clip's saved edit can't be read, so it can't be shared until you \
+                         hide the parts again."
+                            .into(),
+                    );
+                }
+            }
+            self.viewer = Some(viewer);
+            self.open_player(&clip);
             self.route = ActiveRoute::Viewer(clip.id);
         }
     }
 
-    /// Queues an export of the trimmed range as set up in the viewer.
+    fn open_player(&mut self, clip: &ClipMetadata) {
+        if let Some(vs) = &self.viewer {
+            let timeline = vs.timeline(clip, &self.clips);
+            let mixer = Arc::clone(&self.mixer);
+            let mut player = ClipPlayer::open(clip.file_path.clone(), timeline, mixer);
+            if !vs.playing {
+                player.show(vs.playhead_secs);
+            }
+            self.player = Some(player);
+        }
+    }
+
+    /// Keeps the open clip's cuts and blur beside it as they change.
+    fn save_edit(&mut self, clip: &ClipMetadata) {
+        let Some(vs) = self.viewer.as_mut() else { return };
+        let edit = vs.edit_to_save(clip);
+        let current = match &vs.saved_edit {
+            Some(saved) => *saved == edit,
+            None => edit.blur.is_empty(),
+        };
+        if current {
+            return;
+        }
+        if let Err(e) = edit.save(&clip.file_path) {
+            vs.status_message = Some(format!("Your edit couldn't be saved: {e}"));
+        }
+        // Not tried again until the next change.
+        vs.saved_edit = Some(edit);
+    }
+
+    /// A file of the open clip that may leave this PC: its own, or an export if parts are hidden.
+    pub fn shareable_file(&self, clip: &ClipMetadata) -> Option<PathBuf> {
+        let vs = self.viewer.as_ref()?;
+        if vs.edit.blur.is_empty() && original_is_shareable(&clip.file_path) {
+            return Some(clip.file_path.clone());
+        }
+        vs.exported.clone().filter(|p| p.exists())
+    }
+
+    /// Queues an export of what's set up in the viewer.
     pub fn export_current_clip(&mut self, then: Then) {
+        self.queue_export(then, None);
+    }
+
+    pub fn queue_export(&mut self, then: Then, animation: Option<AnimationFormat>) {
         let Some(v) = &self.viewer else { return };
         let Some(clip) = self.clips.iter().find(|c| c.id == v.clip_id) else {
             return;
@@ -388,14 +468,15 @@ impl MetalApp {
         self.jobs.add(ExportJob {
             clip: clip.clone(),
             request: ExportRequest {
-                input_path: clip.file_path.clone(),
+                segments: v.output_segments(&clip.file_path),
                 output_path: PathBuf::new(),
-                trim_start_secs: v.trim_start_secs,
-                trim_end_secs: v.trim_end_secs,
                 target: v.target,
                 tracks: v.tracks.clone(),
+                frame: v.frame,
+                blur: v.edit.blur.clone(),
                 encoder: self.status.encoder,
             },
+            animation,
             encoder_checked: self.daemon_online,
             encoder_override: self.config.encoder_override,
             library: self.config.clips_dir.clone(),
@@ -566,6 +647,13 @@ impl MetalApp {
         let exports = self.jobs.exports_made();
         if exports != self.exports_seen {
             self.exports_seen = exports;
+            if let Some(vs) = self.viewer.as_mut() {
+                let clip = self.clips.iter().find(|c| c.id == vs.clip_id);
+                let made = clip.and_then(|c| {
+                    self.jobs.export_of(&c.id, &vs.output_segments(&c.file_path), &vs.edit.blur)
+                });
+                vs.exported = made.or(vs.exported.take());
+            }
             self.reload_library();
         }
     }
@@ -775,55 +863,46 @@ impl MetalApp {
                 ActiveRoute::Viewer(id) => {
                     if let Some(clip) = self.clips.iter().find(|c| c.id == id).cloned() {
                         let exporting = jobs.iter().any(|j| j.clip_id == id && j.is_active());
-                        let vs = self
-                            .viewer
-                            .get_or_insert_with(|| ViewerState::for_clip(&clip));
-                        if self
-                            .player
-                            .as_ref()
-                            .is_none_or(|p| !p.is_same_clip(&clip.file_path))
-                        {
-                            self.player = Some(ClipPlayer::open(
-                                clip.file_path.clone(),
-                                clip.duration_secs,
-                                clip.fps,
-                                clip.tracks.iter().map(|t| t.stream).collect(),
-                                Arc::clone(&self.mixer),
-                            ));
-                            // Renaming the clip reopens it: carry on from the same moment.
-                            if let Some(player) = self.player.as_mut().filter(|_| vs.playhead_secs > 0.0) {
-                                if !vs.playing {
-                                    player.stop_playback();
-                                }
-                                player.seek(
-                                    vs.playhead_secs,
-                                    vs.trim_start_secs,
-                                    vs.trim_end_secs,
-                                    vs.looping,
-                                );
-                            }
+                        if self.viewer.is_none() {
+                            self.open_clip_viewer(&clip.id);
                         }
+                        let ready = self.player.as_ref();
+                        if !ready.is_some_and(|p| p.is_same_clip(&clip.file_path)) {
+                            self.open_player(&clip);
+                        }
+                        self.save_edit(&clip);
+                        let (Some(vs), Some(player)) = (self.viewer.as_mut(), self.player.as_mut())
+                        else {
+                            return;
+                        };
                         self.mixer.set_tracks(&vs.tracks);
 
-                        if let Some(player) = self.player.as_mut() {
-                            if let Some(ts) = player.poll_textures(ctx) {
-                                if vs.playing {
-                                    vs.playhead_secs = ts;
-                                }
-                            }
-                            if vs.playing || player.filmstrip_textures.is_empty() {
-                                ctx.request_repaint_after(std::time::Duration::from_millis(16));
-                            }
+                        // The player follows the edit: whatever changed it, show the result.
+                        let changed = !vs.matches(&player.timeline(), &clip);
+                        if changed {
+                            player.set_timeline(vs.timeline(&clip, &self.clips));
                         }
-
-                        let live_tex = self
-                            .player
-                            .as_ref()
-                            .and_then(|p| p.video_texture.as_ref());
-                        let strip_slice = self
-                            .player
-                            .as_ref()
-                            .map_or(&[][..], |p| p.filmstrip_textures.as_slice());
+                        let wanted = (vs.range(), vs.looping);
+                        if vs.playing && vs.drag.is_none() {
+                            if changed || player.playing() != Some(wanted) {
+                                player.play_from(vs.playhead_secs, wanted.0, wanted.1);
+                            }
+                        } else if changed {
+                            player.show(vs.playhead_secs);
+                        }
+                        if let Some(at) = player.poll(ctx) {
+                            vs.playhead_secs = at;
+                        }
+                        if player.finished() {
+                            player.stop_playback();
+                            vs.playing = false;
+                        }
+                        let loading = player.thumbs.poll(ctx) || player.waveforms.is_scanning();
+                        if vs.playing || player.video_texture.is_none() {
+                            ctx.request_repaint_after(std::time::Duration::from_millis(16));
+                        } else if loading || exporting {
+                            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+                        }
 
                         let edit = show_details(ui, &clip, vs);
                         let act = show_viewer(
@@ -834,34 +913,26 @@ impl MetalApp {
                             self.status.encoder,
                             exporting,
                             &self.mixer,
-                            live_tex,
-                            strip_slice,
+                            player,
                             &mut self.thumbs,
+                            &mut self.blur_presets,
                         );
                         match act {
-                            ViewerAction::TogglePlay => {
-                                if let Some(player) = self.player.as_mut() {
-                                    if vs.playing {
-                                        player.play_from(
-                                            vs.playhead_secs,
-                                            vs.trim_start_secs,
-                                            vs.trim_end_secs,
-                                            vs.looping,
-                                        );
-                                    } else {
-                                        player.stop_playback();
-                                    }
+                            // Playing starts at the top of the next frame.
+                            ViewerAction::TogglePlay if !vs.playing => player.stop_playback(),
+                            ViewerAction::Seek(at) if vs.playing && vs.drag.is_none() => {
+                                player.play_from(at, vs.range(), vs.looping);
+                            }
+                            ViewerAction::Seek(at) => player.show(at),
+                            ViewerAction::AddClip => self.show_add_clip = true,
+                            ViewerAction::SavePresets => {
+                                let path = blur_presets_path(&self.config_path);
+                                if let Err(e) = save_blur_presets(&path, &self.blur_presets) {
+                                    vs.status_message = Some(format!("Preset not saved: {e}"));
                                 }
                             }
-                            ViewerAction::Seek(secs) => {
-                                if let Some(player) = self.player.as_mut() {
-                                    player.seek(
-                                        secs,
-                                        vs.trim_start_secs,
-                                        vs.trim_end_secs,
-                                        vs.looping,
-                                    );
-                                }
+                            ViewerAction::SaveAnimation(format) => {
+                                self.queue_export(Then::CopyFile, Some(format));
                             }
                             ViewerAction::SaveTrim => self.export_current_clip(Then::Keep),
                             ViewerAction::OpenPrepShare => {
@@ -869,8 +940,9 @@ impl MetalApp {
                                 self.share_status = None;
                                 self.refresh_share();
                             }
-                            ViewerAction::None => {}
+                            ViewerAction::TogglePlay | ViewerAction::None => {}
                         }
+                        self.save_edit(&clip);
                         if let Some(edit) = edit {
                             self.edit_clip(&clip.id, edit);
                         }
@@ -965,9 +1037,30 @@ impl MetalApp {
                 }
             });
 
+        if self.show_add_clip {
+            let open = open_clip.as_ref().zip(self.viewer.as_mut());
+            if let Some((clip, vs)) = open {
+                match show_add_clip_modal(ctx, &clip.game, &self.clips, &mut self.thumbs) {
+                    AddClipAction::Add(id) => {
+                        self.show_add_clip = false;
+                        if let Some(added) = self.clips.iter().find(|c| c.id == id) {
+                            vs.add_clip(clip, added);
+                        }
+                    }
+                    AddClipAction::Close => self.show_add_clip = false,
+                    AddClipAction::None => {}
+                }
+            } else {
+                self.show_add_clip = false;
+            }
+        }
+
         if self.show_prep_share {
+            let open = self.viewer.as_ref().map(|vs| vs.clip_id.clone());
+            let open = self.clips.iter().find(|c| Some(&c.id) == open.as_ref()).cloned();
+            let shareable = open.as_ref().and_then(|clip| self.shareable_file(clip));
             if let Some(vs) = self.viewer.as_mut() {
-                if let Some(clip) = self.clips.iter().find(|c| c.id == vs.clip_id).cloned() {
+                if let Some(clip) = open {
                     let trimmed = vs.trimmed_duration();
                     let act = show_prep_share_modal(
                         ctx,
@@ -976,6 +1069,8 @@ impl MetalApp {
                         self.status.encoder,
                         &mut self.share_platform,
                         &mut vs.target,
+                        &mut vs.frame,
+                        shareable.as_deref(),
                         &self.config.share,
                         self.share_problem.as_deref(),
                         jobs.iter().rev().find(|j| j.clip_id == clip.id),
@@ -987,7 +1082,9 @@ impl MetalApp {
                         PrepShareAction::Upload => self.share_current_clip(),
                         PrepShareAction::Job(action) => self.apply_job_action(action),
                         PrepShareAction::RevealInExplorer => {
-                            let _ = reveal_in_explorer(&clip.file_path);
+                            if let Some(file) = &shareable {
+                                let _ = reveal_in_explorer(file);
+                            }
                         }
                         PrepShareAction::OpenWebUploader => {
                             if let Err(e) = open_url(self.share_platform.uploader_url()) {

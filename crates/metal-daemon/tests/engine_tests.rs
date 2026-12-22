@@ -176,6 +176,12 @@ fn saved_clip_is_filed_under_its_game_and_marked_as_ours() {
     assert_eq!(clip.game, "Game");
     assert_eq!(clip.file_path.parent().unwrap(), dir.path().join("Game"));
     assert!(clip.made_by_us && clip.tracks.len() == 2 && !clip.is_full_recording);
+
+    let gif = engine.begin_gif().unwrap().run().unwrap();
+    engine.finish_save(true, None);
+    assert!(std::fs::read(&gif).unwrap().starts_with(b"GIF89a"));
+    let exports: Vec<_> = std::fs::read_dir(dir.path().join("exports")).unwrap().collect();
+    assert_eq!(exports.len(), 1, "only the GIF is left");
     engine.stop_replay();
 }
 

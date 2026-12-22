@@ -1,5 +1,8 @@
+pub mod add_clip_modal;
+pub mod blur;
 pub mod delete_modal;
 pub mod details;
+pub mod editor;
 pub mod empty_state;
 pub mod ingame_settings;
 pub mod jobs;

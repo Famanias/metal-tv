@@ -4,18 +4,20 @@
 use crate::share::http::SendError;
 use crate::share::secrets::SecretStore;
 use crate::share::{service_name, upload, Step};
-use crate::views::viewer::events_between;
+use crate::editing::events_in;
 use crate::win_shell::{copy_file_to_clipboard_hdrop, copy_text_to_clipboard, show_toast};
 use metal_core::config::ToastCorner;
+use metal_core::edit::{total_duration, BlurBox, EditList, Segment};
 use metal_core::library::FsLibraryStore;
-use metal_core::models::{EncoderKind, AudioTrack, ClipMetadata, ExportRequest, TrackKind};
+use metal_core::models::{AudioTrack, ClipMetadata, EncoderKind, ExportRequest, TrackKind};
 use metal_core::sanitize::resolve_unique_path;
 use metal_core::share::ShareConfig;
 use metal_core::traits::LibraryStore;
+use metal_ffmpeg::animation::{render_edit_animation, AnimationFormat};
 use metal_ffmpeg::discovery::discover_ffmpeg;
-use metal_ffmpeg::export::{run_export, ExportError};
+use metal_ffmpeg::export::{run_export, ExportError, UNFINISHED};
 use metal_ffmpeg::job_object::JobObject;
-use metal_ffmpeg::probe::pick_best_encoder;
+use metal_ffmpeg::probe::{pick_best_encoder, probe_media};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -37,6 +39,8 @@ pub struct ExportJob {
     pub clip: ClipMetadata,
     /// `output_path` is chosen when the job starts, so waiting jobs can't pick the same name.
     pub request: ExportRequest,
+    /// Make this instead of a video.
+    pub animation: Option<AnimationFormat>,
     /// False without the recorder: nobody has checked yet which encoders work here.
     pub encoder_checked: bool,
     pub encoder_override: Option<EncoderKind>,
@@ -77,8 +81,15 @@ struct Job {
     state: JobState,
     cancel: Arc<AtomicBool>,
     /// The finished export, so trying an upload again doesn't encode the clip again.
-    exported: Option<PathBuf>,
+    exported: Option<Export>,
     ended: Option<Instant>,
+}
+
+#[derive(Clone)]
+struct Export {
+    file: PathBuf,
+    /// What the clips' saved edits hid when this was made.
+    hidden: Vec<BlurBox>,
 }
 
 #[derive(Default)]
@@ -212,7 +223,22 @@ impl JobQueue {
     /// Whether a job still needs this video file where it is.
     pub fn needs(&self, video: &Path) -> bool {
         let queue = self.lock();
-        queue.jobs.iter().any(|j| j.ended.is_none() && j.work.request.input_path == video)
+        queue.jobs.iter().any(|j| {
+            j.ended.is_none() && j.work.request.segments.iter().any(|s| s.source == video)
+        })
+    }
+
+    /// A finished video of exactly these parts of a clip, with these boxes hidden.
+    pub fn export_of(&self, clip_id: &str, parts: &[Segment], blur: &[BlurBox]) -> Option<PathBuf> {
+        let queue = self.lock();
+        let same = |j: &&Job| {
+            let made = &j.work.request;
+            j.work.clip.id == clip_id
+                && j.work.animation.is_none()
+                && made.segments == parts
+                && made.blur == blur
+        };
+        queue.jobs.iter().rev().filter(same).find_map(|j| Some(j.exported.as_ref()?.file.clone()))
     }
 
     /// Goes up with every finished export, so the library knows to reload.
@@ -267,33 +293,40 @@ impl JobQueue {
         id: u64,
         work: &ExportJob,
         cancel: &AtomicBool,
-        exported: Option<PathBuf>,
+        exported: Option<Export>,
     ) -> Result<JobState, SendError> {
         let failed = SendError::Failed;
         let progress = |doing: String, fraction: f32| {
             self.with_job(id, |job| job.state = JobState::Running { doing, fraction });
             !cancel.load(Ordering::Relaxed)
         };
-        let file = match exported.filter(|f| f.is_file()) {
-            Some(file) => file,
+        let reusable = |e: &Export| e.file.is_file() && check_may_leave(work, e).is_ok();
+        let export = match exported.filter(reusable) {
+            Some(export) => export,
             None => {
-                let file = export(work, |fraction| progress("Exporting".into(), fraction))?;
+                let export = export(work, |fraction| progress("Exporting".into(), fraction))?;
                 let mut queue = self.lock();
                 queue.exports_made += 1;
                 if let Some(job) = queue.jobs.iter_mut().find(|j| j.id == id) {
-                    job.exported = Some(file.clone());
+                    job.exported = Some(export.clone());
                 }
-                file
+                export
             }
         };
         let done = |message: String, link| Ok(JobState::Done { message, link });
         if work.then == Then::Keep {
             return done("Saved to your exports folder".into(), None);
         }
-        check_may_leave(work, &file).map_err(failed)?;
+        check_may_leave(work, &export).map_err(failed)?;
+        let file = export.file;
         let Then::Share(share) = &work.then else {
             (self.desktop.copy_file)(&file).map_err(failed)?;
-            return done("Video copied. Paste it with Ctrl+V.".into(), None);
+            let what = match work.animation {
+                Some(AnimationFormat::Gif) => "GIF",
+                Some(AnimationFormat::Webp) => "WebP",
+                None => "Video",
+            };
+            return done(format!("{what} copied. Paste it with Ctrl+V."), None);
         };
 
         let secret = self.secrets.load(share.service).map_err(failed)?.unwrap_or_default();
@@ -310,57 +343,99 @@ impl JobQueue {
     }
 }
 
-/// Every video that's copied or uploaded passes through here first, with the exact file that will
-/// leave the app. This is the one place to refuse, for example when the clip needs blur and this
-/// export was made without it.
-fn check_may_leave(_work: &ExportJob, file: &Path) -> Result<(), String> {
-    if FsLibraryStore::is_export(file) {
-        Ok(())
-    } else {
-        Err("Only exported videos can be shared.".into())
+/// Everything the saved edits of these clips hide. An error if one can't be read, because there's
+/// no telling what it hides.
+fn hidden_parts(work: &ExportJob) -> Result<Vec<BlurBox>, String> {
+    let mut hidden = Vec::new();
+    for segment in &work.request.segments {
+        let edit = EditList::load(&segment.source)
+            .map_err(|_| "What's hidden in this clip can't be read. Hide the parts again.")?;
+        hidden.extend(edit.blur);
+    }
+    Ok(hidden)
+}
+
+/// Everything that's copied or uploaded passes through here first, with the exact file that will
+/// leave the app. Exports hide what the saved edits said at the time; if that has changed since,
+/// the file may show something it shouldn't.
+fn check_may_leave(work: &ExportJob, export: &Export) -> Result<(), String> {
+    if !FsLibraryStore::is_export(&export.file) {
+        return Err("Only exported videos can be shared.".into());
+    }
+    if hidden_parts(work)? != export.hidden {
+        return Err("The hidden parts were changed. Try again to export it with them.".into());
+    }
+    Ok(())
+}
+
+/// Removes what an export left when the app or the PC went down in the middle of it.
+fn remove_unfinished(exports: &Path) {
+    for entry in std::fs::read_dir(exports).into_iter().flatten().flatten() {
+        // One that's still being written is locked, so it stays.
+        if entry.path().extension().is_some_and(|e| e == UNFINISHED) {
+            let _ = std::fs::remove_file(entry.path());
+        }
     }
 }
 
 /// Makes the export and lists it in the library. Nothing is left behind if it doesn't finish.
-fn export(work: &ExportJob, mut on_progress: impl FnMut(f32) -> bool) -> Result<PathBuf, SendError> {
+fn export(work: &ExportJob, mut on_progress: impl FnMut(f32) -> bool) -> Result<Export, SendError> {
     let failed = |e: String| SendError::Failed(e);
     let paths = discover_ffmpeg().map_err(|_| failed("ffmpeg.exe not found".into()))?;
     let job = JobObject::new().map_err(|e| failed(format!("Export failed: {e}")))?;
     let clip = &work.clip;
     let dir = work.library.join(FsLibraryStore::EXPORTS_DIR);
     std::fs::create_dir_all(&dir).map_err(|e| failed(format!("Couldn't make the exports folder: {e}")))?;
-    let file = resolve_unique_path(&dir, &format!("{}_export", clip.title), "mp4");
-    let mut request = ExportRequest { output_path: file.clone(), ..work.request.clone() };
-    if !work.encoder_checked {
-        request.encoder = pick_best_encoder(&paths, work.encoder_override);
-    }
+    remove_unfinished(&dir);
+    let ending = work.animation.map_or("mp4", AnimationFormat::extension);
+    let file = resolve_unique_path(&dir, &format!("{}_export", clip.title), ending);
+    let made = Export { file: file.clone(), hidden: hidden_parts(work).map_err(failed)? };
 
     if !on_progress(0.0) {
         return Err(SendError::Cancelled);
     }
-    if let Err(e) = run_export(&paths, &job, &request, |p| on_progress(p.fraction)) {
-        let _ = std::fs::remove_file(&file);
+    let mut request = ExportRequest { output_path: file.clone(), ..work.request.clone() };
+    let result = if let Some(format) = work.animation {
+        let (parts, blur) = (&request.segments, &request.blur);
+        render_edit_animation(&paths, &job, parts, blur, request.frame, &file, format, &mut |p| {
+            on_progress(p.fraction)
+        })
+    } else {
+        if !work.encoder_checked {
+            request.encoder = pick_best_encoder(&paths, work.encoder_override);
+        }
+        run_export(&paths, &job, &request, |p| on_progress(p.fraction))
+    };
+    if let Err(e) = result {
         return Err(match e {
             ExportError::Cancelled => SendError::Cancelled,
             ExportError::Failed(_) => failed("FFmpeg couldn't export this clip.".into()),
             e => failed(format!("Export failed: {e}")),
         });
     }
-    let listed = ClipMetadata {
+    if work.animation.is_some() {
+        return Ok(made);
+    }
+    let mut listed = ClipMetadata {
         id: uuid::Uuid::new_v4().to_string(),
         title: format!("{} (export)", clip.title),
         created_at: chrono::Utc::now(),
-        duration_secs: request.trim_end_secs - request.trim_start_secs,
+        duration_secs: total_duration(&request.segments),
         file_path: file.clone(),
         thumbnail_path: None,
         // Exports mix every track into one.
         tracks: vec![AudioTrack::new(TrackKind::Mix, 0)],
         is_full_recording: false,
         favorite: false,
-        events: events_between(&clip.events, request.trim_start_secs, request.trim_end_secs),
+        events: events_in(&request.segments, clip),
         made_by_us: true,
         ..clip.clone()
     };
+    // A joined, vertical or smaller export no longer has the clip's own size.
+    if let Ok(probe) = probe_media(&paths, &file) {
+        (listed.width, listed.height, listed.fps) = (probe.width, probe.height, probe.fps);
+        listed.duration_secs = probe.duration_secs;
+    }
     let _ = FsLibraryStore::new(work.library.clone()).save_sidecar(&listed);
-    Ok(file)
+    Ok(made)
 }

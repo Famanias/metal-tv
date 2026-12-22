@@ -459,22 +459,22 @@ fn trim_handle_stays_grabbed_through_a_fast_drag() {
 }
 
 #[test]
-fn clicking_a_bookmark_seeks_to_it_and_exports_keep_only_their_own() {
-    use metal_ui::views::viewer::events_between;
+fn clicking_the_timeline_seeks_and_exports_keep_only_their_own_bookmarks() {
+    use metal_core::edit::Segment;
+    use metal_ui::editing::events_in;
     let dir = tempdir().unwrap();
     let (ctx, mut app) = open_first_clip(dir.path());
-    // The first clip is 120 s with a bookmark at 30 s. The strip runs from x=34 to x=1246, and
-    // y=576 is on the flags along its bottom edge.
+    // The first clip is 120 s with a bookmark at 30 s. The strip runs from x=34 to x=1246.
     let x = 34.0 + (1246.0 - 34.0) * 0.25;
-    click_at(&ctx, &mut app, Pos2::new(x + 5.0, 576.0));
-    assert_eq!(app.viewer.as_ref().unwrap().playhead_secs, 30.0);
-    // Above the flag it's an ordinary click.
     click_at(&ctx, &mut app, Pos2::new(x + 5.0, 550.0));
     assert!((app.viewer.as_ref().unwrap().playhead_secs - 30.5).abs() < 0.3);
 
-    let kept = events_between(&app.clips[0].events, 20.0, 60.0);
+    let clip = &app.clips[0];
+    let part = |start, end| Segment::new(&clip.file_path, start, end);
+    // The second part starts 5 s into the export, and the bookmark is 10 s into that part.
+    let kept = events_in(&[part(0.0, 5.0), part(20.0, 60.0), Segment::new("other.mp4", 0.0, 60.0)], clip);
     assert_eq!(kept.len(), 1);
-    assert_eq!(kept[0].at_ms, 10_000);
+    assert_eq!(kept[0].at_ms, 15_000);
 }
 
 #[test]

@@ -1,3 +1,4 @@
+use crate::edit::{BlurBox, FrameShape, Segment};
 use crate::hotkeys::HotkeyAction;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -371,12 +372,15 @@ impl ExportTarget {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ExportRequest {
-    pub input_path: PathBuf,
+    /// Parts to join. A plain trim is one part.
+    pub segments: Vec<Segment>,
     pub output_path: PathBuf,
-    pub trim_start_secs: f64,
-    pub trim_end_secs: f64,
     pub target: ExportTarget,
+    /// Volumes. A clip with other tracks than these is matched to them by kind.
     pub tracks: Vec<AudioTrack>,
+    pub frame: FrameShape,
+    /// Hidden in every part, on top of what each source's own saved edit hides.
+    pub blur: Vec<BlurBox>,
     pub encoder: EncoderKind,
 }
 

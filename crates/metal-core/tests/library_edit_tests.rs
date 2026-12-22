@@ -156,3 +156,22 @@ fn share_settings_survive_the_config_file() {
     config.save_atomic(&path).unwrap();
     assert_eq!(AppConfig::load_or_default(&path).unwrap(), config);
 }
+
+#[test]
+fn renaming_a_clip_keeps_it_in_the_edits_that_join_it() {
+    use metal_core::edit::{EditList, Segment};
+    let dir = tempdir().unwrap();
+    let store = FsLibraryStore::new(dir.path().into());
+    let (main, joined) = (dir.path().join("main.mp4"), dir.path().join("joined.mp4"));
+    for video in [&main, &joined] {
+        std::fs::write(video, b"video").unwrap();
+    }
+    let segments = vec![Segment::new(&main, 0.0, 2.0), Segment::new(&joined, 1.0, 3.0)];
+    EditList { segments, ..EditList::default() }.save(&main).unwrap();
+
+    let clip = store.list_clips().unwrap().into_iter().find(|c| c.file_path == joined).unwrap();
+    let renamed = store.rename_clip(&clip, "ace").unwrap();
+    let edit = EditList::load(&main).unwrap();
+    assert_eq!(edit.segments[0].source, main);
+    assert_eq!(edit.segments[1].source, renamed.file_path);
+}
