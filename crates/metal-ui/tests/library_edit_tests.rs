@@ -203,3 +203,98 @@ fn edits_made_while_a_new_video_is_scanned_are_kept() {
     assert!(app.notice.is_none(), "{:?}", app.notice);
     assert!(FsLibraryStore::thumbnail_path_for(&video).exists());
 }
+
+/// Where a piece of text is on screen, if it is.
+fn find_text(ctx: &egui::Context, app: &mut MetalApp, text: &str) -> Option<Pos2> {
+    fn look(shape: &egui::Shape, text: &str) -> Option<Pos2> {
+        match shape {
+            egui::Shape::Text(t) if t.galley.text() == text => Some(t.visual_bounding_rect().center()),
+            egui::Shape::Vec(shapes) => shapes.iter().find_map(|s| look(s, text)),
+            _ => None,
+        }
+    }
+    let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1280.0, 760.0)));
+    let out = ctx.run(RawInput { screen_rect, ..Default::default() }, |c| app.render_ui(c));
+    out.shapes.iter().rev().find_map(|s| look(&s.shape, text))
+}
+
+const FIRST_CARD: Pos2 = Pos2::new(200.0, 220.0);
+
+fn open_menu(ctx: &egui::Context, app: &mut MetalApp) {
+    let button = |pressed| Event::PointerButton {
+        pos: FIRST_CARD,
+        button: PointerButton::Secondary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    frame(ctx, app, vec![Event::PointerMoved(FIRST_CARD)]);
+    frame(ctx, app, vec![button(true)]);
+    frame(ctx, app, vec![button(false)]);
+    frame(ctx, app, vec![]);
+}
+
+fn pick(ctx: &egui::Context, app: &mut MetalApp, item: &str) {
+    open_menu(ctx, app);
+    let at = find_text(ctx, app, item).unwrap_or_else(|| panic!("{item} isn't in the menu"));
+    click(ctx, app, at);
+    frame(ctx, app, vec![]);
+    assert!(find_text(ctx, app, "Show in folder").is_none(), "{item} left the menu open");
+}
+
+#[test]
+fn right_click_menu_works_on_the_clip_it_was_opened_on() {
+    let dir = tempdir().unwrap();
+    let (ctx, mut app) = seeded(dir.path());
+    let id = app.clips[0].id.clone();
+    let old_file = app.clips[0].file_path.clone();
+
+    // Clicking away only closes the menu, even over another clip.
+    open_menu(&ctx, &mut app);
+    assert!(find_text(&ctx, &mut app, "Show in folder").is_some());
+    click(&ctx, &mut app, Pos2::new(700.0, 220.0));
+    assert!(find_text(&ctx, &mut app, "Show in folder").is_none());
+    assert_eq!(app.route, ActiveRoute::Library, "that click must not open a clip");
+
+    pick(&ctx, &mut app, "Add to favorites");
+    assert!(on_disk(&app, &id).favorite);
+
+    pick(&ctx, &mut app, "Rename");
+    type_line(&ctx, &mut app, "Ace on Ascent");
+    assert!(app.renaming.is_none());
+    let renamed = on_disk(&app, &id);
+    assert_eq!(renamed.title, "Ace on Ascent");
+    assert!(renamed.file_path.exists() && !old_file.exists());
+
+    // A clip that arrives while the menu is open moves the others, not the menu.
+    open_menu(&ctx, &mut app);
+    let delete = find_text(&ctx, &mut app, "Delete").unwrap();
+    app.clips.rotate_right(1);
+    frame(&ctx, &mut app, vec![]);
+    click(&ctx, &mut app, delete);
+    assert_eq!(app.pending_delete.as_ref(), Some(&id));
+    assert!(renamed.file_path.exists(), "deleting asks first");
+    app.pending_delete = None;
+    app.clips.rotate_left(1);
+    frame(&ctx, &mut app, vec![]);
+
+    pick(&ctx, &mut app, "Trim");
+    assert_eq!(app.route, ActiveRoute::Viewer(id.clone()));
+    assert!(app.viewer.as_ref().unwrap().is_editing());
+    app.route = ActiveRoute::Library;
+    frame(&ctx, &mut app, vec![]);
+
+    pick(&ctx, &mut app, "Share");
+    assert_eq!(app.route, ActiveRoute::Viewer(id));
+    assert!(app.show_prep_share);
+}
+
+#[test]
+fn a_clip_with_hidden_parts_is_not_copied() {
+    let dir = tempdir().unwrap();
+    let (ctx, mut app) = seeded(dir.path());
+    // An edit that can't be read counts as hiding something.
+    let edit = metal_core::edit::EditList::path_for(&app.clips[0].file_path);
+    std::fs::write(edit, "broken").unwrap();
+    pick(&ctx, &mut app, "Copy");
+    assert!(app.notice.as_deref().is_some_and(|n| n.contains("hidden")));
+}

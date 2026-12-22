@@ -28,6 +28,7 @@ pub enum VectorIcon {
     MicMuted,
     Trash,
     Clipboard,
+    Pencil,
     ExternalLink,
     Refresh,
     VideoCam,
@@ -234,6 +235,10 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: VectorIcon, color: 
         VectorIcon::Clipboard => {
             boxed(5.0, 4.5, 19.0, 21.0, 2.0);
             solid(&[(8.5, 2.5), (15.5, 2.5), (15.5, 7.0), (8.5, 7.0)]);
+        }
+        VectorIcon::Pencil => {
+            path(&[(3.5, 20.5), (4.5, 15.5), (16.0, 4.0), (20.0, 8.0), (8.5, 19.5), (3.5, 20.5)]);
+            path(&[(13.0, 7.0), (17.0, 11.0)]);
         }
         VectorIcon::ExternalLink => {
             path(&[(11.0, 5.0), (4.0, 5.0), (4.0, 20.0), (19.0, 20.0), (19.0, 13.0)]);

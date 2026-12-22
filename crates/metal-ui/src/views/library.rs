@@ -32,6 +32,10 @@ pub struct LibraryFilterState {
     pub favorites_only: bool,
     pub grid_mode: bool,
     pub selected_clip_id: Option<String>,
+    /// A card's right-click menu was open in the last frame.
+    pub menu_open: bool,
+    /// The mouse press under way closed that menu, so it must not also open a clip.
+    pub closing_menu: bool,
 }
 
 impl Default for LibraryFilterState {
@@ -43,6 +47,8 @@ impl Default for LibraryFilterState {
             favorites_only: false,
             grid_mode: true,
             selected_clip_id: None,
+            menu_open: false,
+            closing_menu: false,
         }
     }
 }
@@ -51,6 +57,12 @@ pub enum LibraryAction {
     None,
     OpenClip(String),
     ToggleFavorite(String),
+    Trim(String),
+    Share(String),
+    Copy(String),
+    ShowInFolder(String),
+    Rename(String),
+    Delete(String),
     OpenStorageModal,
 }
 
@@ -280,6 +292,7 @@ const CARD_GAP: f32 = 16.0;
 const CARD_MIN_W: f32 = 380.0;
 const CARD_FOOTER_H: f32 = 56.0;
 const LIST_ROW_H: f32 = 60.0;
+const MENU_W: f32 = 190.0;
 
 /// Text on a dark plate over a thumbnail, anchored by its left or right edge.
 fn thumb_badge(ui: &Ui, text: &str, font: FontId, color: Color32, border: Color32, anchor: Pos2, right: bool) {
@@ -353,8 +366,85 @@ fn favorite_star(ui: &Ui, clip: &ClipMetadata, card: &egui::Response, center: Po
     resp.on_hover_text(tip).clicked()
 }
 
-fn clicked_action(clip: &ClipMetadata, card: &egui::Response, star: bool) -> LibraryAction {
-    if star {
+fn menu_item(ui: &mut Ui, icon: VectorIcon, text: &str) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(vec2(MENU_W, 30.0), Sense::click());
+    resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, text));
+    let lit = resp.hovered() || resp.has_focus();
+    if lit {
+        ui.painter().rect_filled(rect, 6.0, BG_HOVER);
+    }
+    let (icon_color, text_color) = match (icon, lit) {
+        (VectorIcon::Trash, _) => (STATUS_DANGER, STATUS_DANGER),
+        (_, true) => (TEXT_PRIMARY, TEXT_PRIMARY),
+        (_, false) => (TEXT_SECONDARY, TEXT_PRIMARY),
+    };
+    let y = rect.center().y;
+    let glyph = Rect::from_center_size(Pos2::new(rect.left() + 17.0, y), vec2(16.0, 16.0));
+    paint_icon(ui.painter(), glyph, icon, icon_color);
+    let text = fit_text(ui, text, FontId::proportional(13.0), text_color, MENU_W - 44.0);
+    paint_text_left(ui, text, rect.left() + 36.0, y);
+    if resp.clicked() {
+        ui.close_menu();
+    }
+    resp.clicked()
+}
+
+/// What can be done with a clip without opening it first.
+fn clip_menu(ui: &mut Ui, clip: &ClipMetadata) -> LibraryAction {
+    ui.spacing_mut().item_spacing.y = 2.0;
+    let (star, favorite) = favorite_look(clip.favorite);
+    type Make = fn(String) -> LibraryAction;
+    let groups: [&[(VectorIcon, &str, Make)]; 3] = [
+        &[
+            (VectorIcon::Play, "Open", LibraryAction::OpenClip),
+            (VectorIcon::Scissors, "Trim", LibraryAction::Trim),
+            (VectorIcon::Upload, "Share", LibraryAction::Share),
+        ],
+        &[
+            (VectorIcon::Clipboard, "Copy", LibraryAction::Copy),
+            (VectorIcon::Folder, "Show in folder", LibraryAction::ShowInFolder),
+            (VectorIcon::Pencil, "Rename", LibraryAction::Rename),
+            (star, favorite, LibraryAction::ToggleFavorite),
+        ],
+        &[(VectorIcon::Trash, "Delete", LibraryAction::Delete)],
+    ];
+    let mut action = LibraryAction::None;
+    for (i, group) in groups.into_iter().enumerate() {
+        if i > 0 {
+            ui.add(egui::Separator::default().spacing(8.0));
+        }
+        for (icon, text, make) in group {
+            if menu_item(ui, *icon, text) {
+                action = make(clip.id.clone());
+            }
+        }
+    }
+    action
+}
+
+/// The whole card as a button. Known by its clip rather than its place, so an open menu stays with
+/// the clip it was opened on when a new one arrives.
+fn card_response(ui: &mut Ui, clip: &ClipMetadata, size: egui::Vec2) -> (Rect, egui::Response) {
+    let (_, rect) = ui.allocate_space(size);
+    let resp = ui.interact(rect, egui::Id::new(("clip_card", &clip.file_path)), Sense::click());
+    resp.widget_info(|| {
+        WidgetInfo::labeled(WidgetType::Button, true, format!("Open {} clip", clip.game))
+    });
+    (rect, resp)
+}
+
+fn clicked_action(
+    clip: &ClipMetadata,
+    card: &egui::Response,
+    star: bool,
+    filter: &mut LibraryFilterState,
+) -> LibraryAction {
+    let mut picked = LibraryAction::None;
+    card.context_menu(|ui| picked = clip_menu(ui, clip));
+    filter.menu_open |= card.context_menu_opened();
+    if !matches!(picked, LibraryAction::None) || filter.closing_menu {
+        picked
+    } else if star {
         LibraryAction::ToggleFavorite(clip.id.clone())
     } else if card.clicked() {
         LibraryAction::OpenClip(clip.id.clone())
@@ -372,14 +462,12 @@ fn clip_card(
     ui: &mut Ui,
     clip: &ClipMetadata,
     width: f32,
-    selected: bool,
+    filter: &mut LibraryFilterState,
     thumbs: &mut HashMap<PathBuf, TextureHandle>,
 ) -> LibraryAction {
     let thumb_h = (width * 9.0 / 16.0).round();
-    let (rect, resp) = ui.allocate_exact_size(vec2(width, thumb_h + CARD_FOOTER_H), Sense::click());
-    resp.widget_info(|| {
-        WidgetInfo::labeled(WidgetType::Button, true, format!("Open {} clip", clip.game))
-    });
+    let (rect, resp) = card_response(ui, clip, vec2(width, thumb_h + CARD_FOOTER_H));
+    let selected = filter.selected_clip_id.as_ref() == Some(&clip.id);
     let fill = if resp.hovered() { BG_CONTROL } else { BG_SURFACE };
     ui.painter().rect_filled(rect, 8.0, fill);
 
@@ -421,20 +509,17 @@ fn clip_card(
         .rect_stroke(rect, 8.0, card_border(&resp, selected), StrokeKind::Inside);
     let star = thumb.right_top() + vec2(-22.0, 22.0);
     let star = favorite_star(ui, clip, &resp, star, true);
-    clicked_action(clip, &resp, star)
+    clicked_action(clip, &resp, star, filter)
 }
 
 fn clip_row(
     ui: &mut Ui,
     clip: &ClipMetadata,
-    selected: bool,
+    filter: &mut LibraryFilterState,
     thumbs: &mut HashMap<PathBuf, TextureHandle>,
 ) -> LibraryAction {
-    let (rect, resp) =
-        ui.allocate_exact_size(vec2(ui.available_width(), LIST_ROW_H), Sense::click());
-    resp.widget_info(|| {
-        WidgetInfo::labeled(WidgetType::Button, true, format!("Open {} clip", clip.game))
-    });
+    let (rect, resp) = card_response(ui, clip, vec2(ui.available_width(), LIST_ROW_H));
+    let selected = filter.selected_clip_id.as_ref() == Some(&clip.id);
     let fill = if resp.hovered() { BG_CONTROL } else { BG_SURFACE };
     ui.painter().rect_filled(rect, 6.0, fill);
 
@@ -478,7 +563,7 @@ fn clip_row(
 
     ui.painter()
         .rect_stroke(rect, 6.0, card_border(&resp, selected), StrokeKind::Inside);
-    clicked_action(clip, &resp, star)
+    clicked_action(clip, &resp, star, filter)
 }
 
 fn show_no_matches(ui: &mut Ui, filter: &mut LibraryFilterState) {
@@ -518,6 +603,13 @@ pub fn show_library_grid(
         (1, LIST_ROW_H, 6.0)
     };
 
+    let menu_was_open = std::mem::take(&mut filter.menu_open);
+    let (pressed, held) = ui.input(|i| {
+        let p = &i.pointer;
+        (p.primary_pressed(), p.primary_down() || p.primary_released())
+    });
+    filter.closing_menu = if pressed { menu_was_open } else { filter.closing_menu && held };
+
     let mut action = LibraryAction::None;
     ui.spacing_mut().item_spacing.y = gap;
     // Only rows on screen are laid out, so thumbnails load as they scroll into view.
@@ -530,11 +622,10 @@ pub fn show_library_grid(
                 let end = (start + cols).min(clips.len());
                 ui.horizontal(|ui| {
                     for clip in &clips[start..end] {
-                        let selected = filter.selected_clip_id.as_deref() == Some(clip.id.as_str());
                         let picked = if filter.grid_mode {
-                            clip_card(ui, clip, grid_card_width(avail_w, cols), selected, thumbs)
+                            clip_card(ui, clip, grid_card_width(avail_w, cols), filter, thumbs)
                         } else {
-                            clip_row(ui, clip, selected, thumbs)
+                            clip_row(ui, clip, filter, thumbs)
                         };
                         if !matches!(picked, LibraryAction::None) {
                             action = picked;
@@ -544,7 +635,7 @@ pub fn show_library_grid(
             }
         });
 
-    if let LibraryAction::OpenClip(id) = &action {
+    if let LibraryAction::OpenClip(id) | LibraryAction::Trim(id) | LibraryAction::Share(id) = &action {
         filter.selected_clip_id = Some(id.clone());
     }
     action

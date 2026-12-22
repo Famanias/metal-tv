@@ -18,6 +18,7 @@ use crate::views::library::{
     filter_clips, show_library_grid, show_library_toolbar, LibraryAction, LibraryFilterState,
 };
 use crate::views::prep_share::{show_prep_share_modal, PrepShareAction, SharePlatform};
+use crate::views::rename_modal::{show_rename_modal, RenameModalAction, Renaming};
 use crate::views::settings::{
     show_settings, show_settings_rail, SettingsAction, SettingsSection, SettingsUiState, RAIL_W,
 };
@@ -27,8 +28,8 @@ use crate::views::titlebar::{show_titlebar, TitlebarAction, TitlebarPage};
 use crate::views::update_bar::{show_update_bar, UpdateBarAction};
 use crate::views::viewer::{show_viewer, ViewerAction, ViewerState};
 use crate::win_shell::{
-    copy_text_to_clipboard, open_url, pick_folder_dialog, reveal_in_explorer,
-    spawn_sibling_daemon,
+    copy_file_to_clipboard_hdrop, copy_text_to_clipboard, open_url, pick_folder_dialog,
+    reveal_in_explorer, spawn_sibling_daemon,
 };
 use metal_core::config::{default_config_path, AppConfig};
 use metal_core::edit::{
@@ -97,6 +98,7 @@ pub struct MetalApp {
     pub show_prep_share: bool,
     pub show_add_clip: bool,
     pub blur_presets: Vec<BlurPreset>,
+    pub renaming: Option<Renaming>,
     /// Clip waiting on the delete confirmation.
     pub pending_delete: Option<String>,
     /// The daemon's `library_version` this list of clips reflects.
@@ -172,6 +174,7 @@ impl MetalApp {
             show_prep_share: false,
             show_add_clip: false,
             blur_presets: Vec::new(),
+            renaming: None,
             pending_delete: None,
             library_version: 0,
             thumbs: HashMap::new(),
@@ -415,6 +418,55 @@ impl MetalApp {
             self.open_player(&clip);
             self.route = ActiveRoute::Viewer(clip.id);
         }
+    }
+
+    /// Does what was picked on a clip in the library.
+    fn apply_library_action(&mut self, action: LibraryAction) {
+        let path_of = |id: &str| self.clips.iter().find(|c| c.id == id).map(|c| c.file_path.clone());
+        match action {
+            LibraryAction::OpenClip(id) => self.open_clip_viewer(&id),
+            LibraryAction::ToggleFavorite(id) => {
+                let on = self.clips.iter().any(|c| c.id == id && !c.favorite);
+                self.edit_clip(&id, ClipEdit::Favorite(on));
+            }
+            LibraryAction::Trim(id) => {
+                self.open_clip_viewer(&id);
+                let clip = self.clips.iter().find(|c| c.id == id);
+                if let Some((clip, vs)) = clip.zip(self.viewer.as_mut()) {
+                    vs.start_editing(clip);
+                }
+            }
+            LibraryAction::Share(id) => {
+                self.open_clip_viewer(&id);
+                self.open_share();
+            }
+            LibraryAction::Copy(id) => {
+                let Some(path) = path_of(&id) else { return };
+                let copied = if original_is_shareable(&path) {
+                    copy_file_to_clipboard_hdrop(&path)
+                } else {
+                    Err("Parts of this clip are hidden, so the original can't be copied. Use Share instead.".into())
+                };
+                self.notice = copied.err();
+            }
+            LibraryAction::ShowInFolder(id) => {
+                let Some(path) = path_of(&id) else { return };
+                self.notice = reveal_in_explorer(&path).err();
+            }
+            LibraryAction::Rename(id) => {
+                let title = self.clips.iter().find(|c| c.id == id).map(|c| c.title.clone());
+                self.renaming = title.map(|title| Renaming::new(id, title));
+            }
+            LibraryAction::Delete(id) => self.pending_delete = Some(id),
+            LibraryAction::OpenStorageModal => self.show_storage_modal = true,
+            LibraryAction::None => {}
+        }
+    }
+
+    fn open_share(&mut self) {
+        self.show_prep_share = true;
+        self.share_status = None;
+        self.refresh_share();
     }
 
     fn open_player(&mut self, clip: &ClipMetadata) {
@@ -806,7 +858,7 @@ impl MetalApp {
                 egui::TopBottomPanel::top("library_toolbar")
                     .frame(band.inner_margin(egui::Margin::symmetric(16, 11)))
                     .show(ctx, |ui| {
-                        if let LibraryAction::OpenStorageModal = show_library_toolbar(
+                        let action = show_library_toolbar(
                             ui,
                             &self.clips,
                             &mut self.filter,
@@ -815,9 +867,8 @@ impl MetalApp {
                             self.capped_bytes,
                             self.protected_bytes,
                             self.config.storage_cap_gb,
-                        ) {
-                            self.show_storage_modal = true;
-                        }
+                        );
+                        self.apply_library_action(action);
                     });
             }
             ActiveRoute::Settings => {
@@ -852,14 +903,9 @@ impl MetalApp {
                         }
                     } else {
                         let visible = filter_clips(&self.clips, &self.filter);
-                        match show_library_grid(ui, &visible, &mut self.filter, &mut self.thumbs) {
-                            LibraryAction::OpenClip(id) => self.open_clip_viewer(&id),
-                            LibraryAction::ToggleFavorite(id) => {
-                                let on = self.clips.iter().any(|c| c.id == id && !c.favorite);
-                                self.edit_clip(&id, ClipEdit::Favorite(on));
-                            }
-                            _ => {}
-                        }
+                        let action =
+                            show_library_grid(ui, &visible, &mut self.filter, &mut self.thumbs);
+                        self.apply_library_action(action);
                     }
                 }
                 ActiveRoute::Viewer(id) => {
@@ -937,11 +983,7 @@ impl MetalApp {
                                 self.queue_export(Then::CopyFile, Some(format));
                             }
                             ViewerAction::SaveTrim => self.export_current_clip(Then::Keep),
-                            ViewerAction::OpenPrepShare => {
-                                self.show_prep_share = true;
-                                self.share_status = None;
-                                self.refresh_share();
-                            }
+                            ViewerAction::OpenPrepShare => self.open_share(),
                             ViewerAction::TogglePlay | ViewerAction::None => {}
                         }
                         self.save_edit(&clip);
@@ -1099,19 +1141,33 @@ impl MetalApp {
             }
         }
 
+        if let Some(renaming) = self.renaming.as_mut() {
+            let action = show_rename_modal(ctx, renaming);
+            if action != RenameModalAction::None {
+                let done = self.renaming.take();
+                if let (RenameModalAction::Confirm, Some(done)) = (action, done) {
+                    let title = done.title.trim();
+                    if self.clips.iter().any(|c| c.id == done.clip_id && c.title != title) {
+                        self.edit_clip(&done.clip_id, ClipEdit::Title(title.to_owned()));
+                    }
+                }
+            }
+        }
+
         if let Some(id) = self.pending_delete.clone() {
             match self.clips.iter().find(|c| c.id == id).cloned() {
                 Some(clip) => match show_delete_modal(ctx, &clip) {
                     DeleteModalAction::Confirm => {
                         self.pending_delete = None;
+                        if self.jobs.needs(&clip.file_path) {
+                            self.notice = Some("Delete this clip once its export has finished.".into());
+                            return;
+                        }
                         // Release the file before removing it.
                         self.player = None;
-                        let result = self.store.delete_clip(&clip);
-                        match (result, self.viewer.as_mut()) {
-                            (Err(e), Some(vs)) => {
-                                vs.status_message = Some(format!("Couldn't delete clip: {e}"));
-                            }
-                            _ => {
+                        match self.store.delete_clip(&clip) {
+                            Err(e) => self.notice = Some(format!("Couldn't delete clip: {e}")),
+                            Ok(()) => {
                                 self.clips.retain(|c| c.id != clip.id);
                                 self.count_storage();
                                 self.reload_library();

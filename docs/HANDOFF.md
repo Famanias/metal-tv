@@ -6,7 +6,7 @@ State on 2026-12-22, after all v2 phases were merged into `main`. The plan and i
 
 | Item | Place |
 |---|---|
-| Repository | `Famanias/metal-tv` on GitHub, private, no `LICENSE` file yet |
+| Repository | `Famanias/metal-tv` on GitHub, public, no `LICENSE` file yet |
 | Main checkout | `E:\orca\workspaces\metal-tv`, branch `main` |
 | Work checkout | `E:\orca\workspaces\metal-tv-v1`, for work on branches. Its `target\release` is what the owner runs |
 | Settings and log | `%APPDATA%\MetalTV\config.toml`, `daemon.log` |
@@ -65,7 +65,7 @@ metal-daemon.exe --pipe \\.\pipe\metal-tv-test --config C:\temp\test\config.toml
 metal-ui.exe --clips-dir C:\temp\clips --qa-screen viewer
 ```
 
-Screens: `empty`, `library`, `library-list`, `viewer`, `viewer-edit`, `viewer-blur`, `add-clip`, `prep-share`, `jobs`, `storage`, `delete`, `quit`, `settings`, `settings-audio`, `settings-hotkeys`, `settings-storage`, `settings-share`, `settings-updates`.
+Screens: `empty`, `library`, `library-list`, `viewer`, `viewer-edit`, `viewer-blur`, `add-clip`, `prep-share`, `jobs`, `storage`, `delete`, `rename`, `quit`, `settings`, `settings-audio`, `settings-hotkeys`, `settings-storage`, `settings-share`, `settings-updates`.
 
 Also run for real on this PC with everything merged: the recorder with a pretend game and voice app, all five hotkeys by real key presses, voice and game separated, and an 80-second export through the app with cuts, a joined clip and blur.
 
@@ -90,6 +90,6 @@ Also run for real on this PC with everything merged: the recorder with a pretend
 
 1. Final name, and the installer ID `PACK_ID`. The ID can't change after the first release.
 2. Licence. `Cargo.toml` and the app say MIT, but there's no `LICENSE` file.
-3. Whether and when the repository goes public. `repository` in `Cargo.toml` points to one that isn't ours.
+3. `repository` in `Cargo.toml` points to one that isn't ours.
 4. Whether Discord's 20 MB limit should be adjustable for boosted servers.
 5. Code signing and an app icon.

@@ -10,6 +10,7 @@ use metal_ui::startup::{
     MIN_SIZE, TRAY_FLAG, USUAL_SIZE,
 };
 use metal_ui::updates::{remove_startup_entry, UpdateStatus};
+use metal_ui::views::rename_modal::Renaming;
 use metal_ui::views::settings::SettingsSection;
 use std::path::PathBuf;
 use windows::core::w;
@@ -155,7 +156,7 @@ fn main() -> eframe::Result<()> {
                             ..Default::default()
                         }));
                     }
-                    "library-list" | "storage" | "delete" | "quit" => {
+                    "library-list" | "storage" | "delete" | "rename" | "quit" => {
                         if app.clips.is_empty() {
                             let _ = seed_qa_clips(&app.config.clips_dir);
                             app.refresh_library();
@@ -163,6 +164,9 @@ fn main() -> eframe::Result<()> {
                         app.filter.grid_mode = screen != "library-list";
                         app.show_storage_modal = screen == "storage";
                         app.ask_quit = screen == "quit";
+                        if let Some(clip) = app.clips.first().filter(|_| screen == "rename") {
+                            app.renaming = Some(Renaming::new(clip.id.clone(), clip.title.clone()));
+                        }
                         if screen == "delete" {
                             app.pending_delete = app.clips.first().map(|c| c.id.clone());
                         }
