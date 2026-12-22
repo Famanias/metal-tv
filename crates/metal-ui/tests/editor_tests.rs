@@ -164,8 +164,8 @@ fn a_box_drawn_on_the_picture_stops_the_original_from_being_shared() {
     rig.vs().blur.open = true;
     rig.vs().blur.style = BlurStyle::Solid;
     rig.frame(vec![]);
-    // With no sound the video is 713x401 at (284, 103).
-    let at = |x: f32, y: f32| Pos2::new(284.0 + x * 713.0, 103.0 + y * 401.0);
+    // With no sound the video is 645x363 at (318, 141).
+    let at = |x: f32, y: f32| Pos2::new(318.0 + x * 645.0, 141.0 + y * 363.0);
     rig.drag(at(0.1, 0.5), at(0.3, 0.7));
     let boxes = rig.saved().blur;
     assert_eq!(boxes.len(), 1);
@@ -192,6 +192,8 @@ fn a_box_drawn_on_the_picture_stops_the_original_from_being_shared() {
         std::thread::sleep(Duration::from_millis(50));
         rig.frame(vec![]);
     }
+    // It may have finished after the last frame looked.
+    rig.frame(vec![]);
     let exported = rig.app.shareable_file(&main).expect("the export is safe to share");
     assert!(exported.exists() && exported != main.file_path);
     rig.press(Key::Delete, Modifiers::NONE);

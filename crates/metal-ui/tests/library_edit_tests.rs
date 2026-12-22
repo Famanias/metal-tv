@@ -5,7 +5,7 @@ use metal_core::traits::LibraryStore;
 use metal_ui::app::{ActiveRoute, MetalApp};
 use metal_ui::qa_seed::seed_qa_clips;
 use metal_ui::theme::apply_theme;
-use metal_ui::views::details::{add_tag, ClipEdit};
+use metal_ui::views::details::{add_tag, collections, ClipEdit};
 use metal_ui::views::library::{filter_clips, LibraryFilterState};
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -32,14 +32,11 @@ fn click(ctx: &egui::Context, app: &mut MetalApp, pos: Pos2) {
     frame(ctx, app, vec![button(false)]);
 }
 
+fn press(key: Key, modifiers: Modifiers) -> Event {
+    Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }
+}
+
 fn type_line(ctx: &egui::Context, app: &mut MetalApp, text: &str) {
-    let press = |key, modifiers| Event::Key {
-        key,
-        physical_key: None,
-        pressed: true,
-        repeat: false,
-        modifiers,
-    };
     frame(ctx, app, vec![press(Key::A, Modifiers::COMMAND)]);
     frame(ctx, app, vec![Event::Text(text.into())]);
     frame(ctx, app, vec![press(Key::Enter, Modifiers::NONE)]);
@@ -63,6 +60,7 @@ fn on_disk(app: &MetalApp, id: &str) -> ClipMetadata {
 #[test]
 fn search_covers_title_game_and_tags_and_combines_with_favorites() {
     let clip = |id: &str, game: &str, title: &str, tags: &[&str], favorite| ClipMetadata {
+        note: format!("Seen by Player{id}"),
         id: id.into(),
         game: game.into(),
         title: title.into(),
@@ -90,6 +88,16 @@ fn search_covers_title_game_and_tags_and_combines_with_favorites() {
     assert_eq!(found("", true), ["2", "3"]);
     assert_eq!(found("clutch", true), ["2"]);
     assert!(found("clutch dota", false).is_empty());
+    assert_eq!(found("player3 warmup", false), ["3"], "a note and a title");
+
+    // `Clutch` and `clutch` are one collection, spelled like on the oldest clip.
+    assert_eq!(collections(&clips), ["clutch", "ÉPIQUE"]);
+    let filter = LibraryFilterState {
+        selected_collection: Some("CLUTCH".into()),
+        ..LibraryFilterState::default()
+    };
+    let ids: Vec<_> = filter_clips(&clips, &filter).iter().map(|c| c.id.as_str()).collect();
+    assert_eq!(ids, ["1", "2"]);
 }
 
 #[test]
@@ -148,11 +156,12 @@ fn an_edit_is_not_undone_by_a_reload_that_read_the_library_before_it() {
     std::thread::sleep(Duration::from_millis(300));
     app.edit_clip(&id, ClipEdit::Favorite(true));
     app.edit_clip(&id, ClipEdit::AddTag("ace".into()));
+    app.edit_clip(&id, ClipEdit::Note("mine".into()));
     let until = Instant::now() + Duration::from_millis(500);
     while Instant::now() < until {
         frame(&ctx, &mut app, vec![]);
         let clip = app.clips.iter().find(|c| c.id == id).unwrap();
-        assert!(clip.favorite && clip.tags == ["ace"]);
+        assert!(clip.favorite && clip.tags == ["ace"] && clip.note == "mine");
     }
 }
 
@@ -286,6 +295,128 @@ fn right_click_menu_works_on_the_clip_it_was_opened_on() {
     pick(&ctx, &mut app, "Share");
     assert_eq!(app.route, ActiveRoute::Viewer(id));
     assert!(app.show_prep_share);
+}
+
+#[test]
+fn adding_to_a_collection_uses_the_name_that_exists() {
+    let dir = tempdir().unwrap();
+    let (ctx, mut app) = seeded(dir.path());
+    let id = app.clips[0].id.clone();
+
+    // The field has the keyboard as soon as it opens. A seeded clip already has `clutch`.
+    pick(&ctx, &mut app, "Add to collection");
+    type_line(&ctx, &mut app, "#CLUTCH");
+    assert!(app.adding_to_collection.is_none());
+    assert_eq!(on_disk(&app, &id).tags, ["clutch"]);
+
+    pick(&ctx, &mut app, "Add to collection");
+    let ranked = find_text(&ctx, &mut app, "ranked").expect("collections it isn't in are listed");
+    click(&ctx, &mut app, ranked);
+    assert_eq!(on_disk(&app, &id).tags, ["clutch", "ranked"]);
+
+    pick(&ctx, &mut app, "Add to collection");
+    frame(&ctx, &mut app, vec![Event::Text("half".into())]);
+    frame(&ctx, &mut app, vec![press(Key::Escape, Modifiers::NONE)]);
+    frame(&ctx, &mut app, vec![]);
+    assert!(app.adding_to_collection.is_none());
+    assert_eq!(on_disk(&app, &id).tags.len(), 2, "Escape adds nothing");
+
+    app.filter.selected_collection = Some("gone".into());
+    frame(&ctx, &mut app, vec![]);
+    let clear = find_text(&ctx, &mut app, "Clear Filters").expect("nothing matches");
+    click(&ctx, &mut app, clear);
+    assert_eq!(app.filter.selected_collection, None);
+}
+
+const NOTE_BOX: Pos2 = Pos2::new(600.0, 118.0);
+
+/// Types in the notes box of the first clip and leaves the keyboard there.
+fn write_note(ctx: &egui::Context, app: &mut MetalApp, text: &str) -> String {
+    let id = app.clips[0].id.clone();
+    app.open_clip_viewer(&id);
+    frame(ctx, app, vec![]);
+    click(ctx, app, NOTE_BOX);
+    frame(ctx, app, vec![press(Key::A, Modifiers::COMMAND)]);
+    frame(ctx, app, vec![Event::Text(text.into())]);
+    assert_eq!(app.viewer.as_ref().unwrap().note_draft, text);
+    id
+}
+
+#[test]
+fn a_note_is_kept_however_the_clip_is_left() {
+    let dir = tempdir().unwrap();
+    let (ctx, mut app) = seeded(dir.path());
+    let other = app.clips[1].id.clone();
+
+    let id = write_note(&ctx, &mut app, "escape");
+    frame(&ctx, &mut app, vec![press(Key::Escape, Modifiers::NONE)]);
+    assert_eq!(on_disk(&app, &id).note, "escape");
+
+    write_note(&ctx, &mut app, "library");
+    click(&ctx, &mut app, Pos2::new(60.0, 25.0));
+    assert_eq!(app.route, ActiveRoute::Library);
+    assert_eq!(on_disk(&app, &id).note, "library");
+
+    write_note(&ctx, &mut app, "delete");
+    click(&ctx, &mut app, Pos2::new(1108.0, 25.0));
+    assert_eq!(app.pending_delete.take().as_ref(), Some(&id));
+    assert_eq!(on_disk(&app, &id).note, "delete", "it goes to the Recycle Bin with the clip");
+
+    write_note(&ctx, &mut app, "another clip");
+    app.open_clip_viewer(&other);
+    assert_eq!(on_disk(&app, &id).note, "another clip");
+    frame(&ctx, &mut app, vec![]);
+    assert_eq!(app.viewer.as_ref().unwrap().note_draft, "");
+
+    write_note(&ctx, &mut app, "rename");
+    click(&ctx, &mut app, Pos2::new(400.0, 79.0));
+    type_line(&ctx, &mut app, "New name");
+    assert!(on_disk(&app, &id).file_path.ends_with("New name.mp4"));
+    assert_eq!(on_disk(&app, &id).note, "rename");
+
+    write_note(&ctx, &mut app, "Closed\nwhile typing");
+    eframe::App::on_exit(&mut app, None);
+    drop(app);
+    let app = MetalApp::new(Some(dir.path().into()));
+    assert_eq!(app.clips[0].note, "Closed\nwhile typing", "also there the next time");
+}
+
+#[test]
+fn a_note_that_could_not_be_saved_is_tried_again() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let dir = tempdir().unwrap();
+    let (ctx, mut app) = seeded(dir.path());
+    let id = write_note(&ctx, &mut app, "keep me");
+    let details = FsLibraryStore::sidecar_path_for(&app.clips[0].file_path);
+    let busy = std::fs::File::options().read(true).share_mode(0).open(details).unwrap();
+    frame(&ctx, &mut app, vec![press(Key::Escape, Modifiers::NONE)]);
+    assert!(app.notice.is_some());
+    assert_eq!(app.viewer.as_ref().unwrap().note_draft, "keep me");
+    drop(busy);
+    eframe::App::on_exit(&mut app, None);
+    assert_eq!(on_disk(&app, &id).note, "keep me");
+}
+
+#[test]
+fn typing_a_note_never_edits_the_clip() {
+    let dir = tempdir().unwrap();
+    let (ctx, mut app) = seeded(dir.path());
+    let id = app.clips[0].id.clone();
+    app.open_clip_viewer(&id);
+    let clip = app.clips[0].clone();
+    let vs = app.viewer.as_mut().unwrap();
+    vs.playing = false;
+    vs.start_editing(&clip);
+    vs.playhead_secs = 60.0;
+    vs.split(&clip);
+    let parts = vs.edit.segments.clone();
+    click(&ctx, &mut app, NOTE_BOX);
+    // S splits, Delete removes a part and Ctrl+Z takes the split back, unless it's being typed.
+    frame(&ctx, &mut app, vec![press(Key::S, Modifiers::NONE), Event::Text("s".into())]);
+    frame(&ctx, &mut app, vec![press(Key::Delete, Modifiers::NONE)]);
+    frame(&ctx, &mut app, vec![press(Key::Z, Modifiers::COMMAND)]);
+    let vs = app.viewer.as_ref().unwrap();
+    assert_eq!(vs.edit.segments, parts);
 }
 
 #[test]

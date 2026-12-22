@@ -44,6 +44,7 @@ Never commit to `main`; it's merged only when the owner says so. The owner runs 
 - **Recording**: writes `<clip>.recording`, remuxed to `.mp4` on stop. Leftovers are recovered when the recorder starts.
 - **Markers**: F10 goes to the recording and to the replay. The replay keeps its marks in `FragmentRingBuffer`, so they leave with their fragment and when the replay restarts. A clip's markers are counted back from when its newest fragment arrived.
 - **Edits** (`metal-core/edit.rs`): cuts and blur are saved in `<clip>.mp4.edit.json`. The clip is never changed.
+- **Notes and collections**: notes are `note` in the details file. `MetalApp::keep_note` saves the box however it's left, and exported copies start without one. A collection is a tag: `details.rs` has the spelling rules, and the library filter and `collection_modal.rs` use them.
 - **Pictures** (`metal-ffmpeg/render.rs`): the one place that builds filters, for preview, exports and GIFs. Boxes are hidden first.
 - **Jobs** (`metal-ui/jobs.rs`): exports, GIFs and uploads run one at a time. FFmpeg writes `.part` files, renamed once complete.
 - **Leaving the PC**: `check_may_leave` in `jobs.rs` runs before every copy or upload, and compares what the file hides with what the saved edits hide now. `MetalApp::shareable_file` does the same for "Reveal in Explorer".

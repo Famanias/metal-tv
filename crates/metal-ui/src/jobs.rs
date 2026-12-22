@@ -427,6 +427,8 @@ fn export(work: &ExportJob, mut on_progress: impl FnMut(f32) -> bool) -> Result<
         tracks: vec![AudioTrack::new(TrackKind::Mix, 0)],
         is_full_recording: false,
         favorite: false,
+        // Notes stay with the clip: this copy is made to be given away.
+        note: String::new(),
         events: events_in(&request.segments, clip),
         made_by_us: true,
         ..clip.clone()

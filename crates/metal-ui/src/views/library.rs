@@ -4,9 +4,9 @@ use crate::theme::{
     BG_HOVER, BG_SURFACE, BORDER_ACTIVE, BORDER_SUBTLE, STATUS_DANGER, TEXT_MUTED, TEXT_PRIMARY,
     TEXT_SECONDARY,
 };
-use crate::views::details::favorite_look;
+use crate::views::details::{collections, favorite_look, same_tag};
 use crate::widgets::{
-    combo, fit_text, paint_image_cover, paint_text_left, secondary_button, segmented, CONTROL_H,
+    combo, fit_text, hint, paint_image_cover, paint_text_left, secondary_button, segmented, CONTROL_H,
 };
 use egui::{
     vec2, Color32, CornerRadius, FontId, Margin, Pos2, Rect, RichText, Sense, Stroke, StrokeKind,
@@ -29,6 +29,7 @@ pub struct LibraryFilterState {
     pub search_query: String,
     pub clip_type: ClipTypeFilter,
     pub selected_game: Option<String>,
+    pub selected_collection: Option<String>,
     pub favorites_only: bool,
     pub grid_mode: bool,
     pub selected_clip_id: Option<String>,
@@ -44,6 +45,7 @@ impl Default for LibraryFilterState {
             search_query: String::new(),
             clip_type: ClipTypeFilter::All,
             selected_game: None,
+            selected_collection: None,
             favorites_only: false,
             grid_mode: true,
             selected_clip_id: None,
@@ -62,6 +64,7 @@ pub enum LibraryAction {
     Copy(String),
     ShowInFolder(String),
     Rename(String),
+    AddToCollection(String),
     Delete(String),
     OpenStorageModal,
 }
@@ -106,19 +109,24 @@ pub fn filter_clips<'a>(
                 .as_deref()
                 .is_none_or(|g| c.game.eq_ignore_ascii_case(g))
         })
+        .filter(|c| {
+            let picked = filter.selected_collection.as_deref();
+            picked.is_none_or(|name| c.tags.iter().any(|t| same_tag(t, name)))
+        })
         .filter(|c| c.favorite || !filter.favorites_only)
         .filter(|c| {
             // Every word has to be somewhere, so "valorant clutch" finds a game and a tag.
             words.is_empty() || {
-                let text = format!("{}\n{}\n{}", c.title, c.game, c.tags.join("\n")).to_lowercase();
+                let tags = c.tags.join("\n");
+                let text = format!("{}\n{}\n{tags}\n{}", c.title, c.game, c.note).to_lowercase();
                 words.iter().all(|w| text.contains(w))
             }
         })
         .collect()
 }
 
-fn search_box(ui: &mut Ui, query: &mut String) {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(240.0, CONTROL_H), Sense::hover());
+fn search_box(ui: &mut Ui, query: &mut String, width: f32) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, CONTROL_H), Sense::hover());
     let id = ui.make_persistent_id("library_search");
     let focused = ui.memory(|m| m.has_focus(id));
     ui.painter().rect(
@@ -144,7 +152,7 @@ fn search_box(ui: &mut Ui, query: &mut String) {
             .frame(false)
             .margin(Margin::ZERO)
             .vertical_align(egui::Align::Center)
-            .hint_text(RichText::new("Search clips, games or tags").color(TEXT_MUTED)),
+            .hint_text(RichText::new("Search clips, tags or notes").color(TEXT_MUTED)),
     );
     if !query.is_empty() {
         let r = Rect::from_center_size(rect.right_center() - vec2(16.0, 0.0), vec2(20.0, 20.0));
@@ -213,6 +221,9 @@ fn storage_meter(
     resp.on_hover_text(tip)
 }
 
+/// Everything in the toolbar but the search box.
+const TOOLBAR_REST_W: f32 = 840.0;
+
 #[allow(clippy::too_many_arguments)]
 pub fn show_library_toolbar(
     ui: &mut Ui,
@@ -228,7 +239,9 @@ pub fn show_library_toolbar(
 
     ui.horizontal(|ui| {
         ui.set_height(34.0);
-        search_box(ui, &mut filter.search_query);
+        // The rest of the toolbar has a fixed width, so a small window takes it from the search.
+        let search_w = (ui.available_width() - TOOLBAR_REST_W).clamp(140.0, 240.0);
+        search_box(ui, &mut filter.search_query, search_w);
         ui.add_space(4.0);
         let kinds = [
             (ClipTypeFilter::All, "All"),
@@ -253,6 +266,24 @@ pub fn show_library_toolbar(
                 let selected = filter.selected_game.as_deref() == Some(g);
                 if ui.selectable_label(selected, g).clicked() {
                     filter.selected_game = Some(g.to_string());
+                }
+            }
+        });
+
+        let current = filter.selected_collection.as_deref().unwrap_or("All Collections").to_owned();
+        combo("collection_filter_combo", 150.0, &current).show_ui(ui, |ui| {
+            let picked = &mut filter.selected_collection;
+            if ui.selectable_label(picked.is_none(), "All Collections").clicked() {
+                *picked = None;
+            }
+            let names = collections(clips);
+            if names.is_empty() {
+                hint(ui, "Right-click a clip to add it to one.");
+            }
+            for name in names {
+                let selected = picked.as_deref().is_some_and(|p| same_tag(p, &name));
+                if ui.selectable_label(selected, &name).clicked() {
+                    *picked = Some(name);
                 }
             }
         });
@@ -404,6 +435,7 @@ fn clip_menu(ui: &mut Ui, clip: &ClipMetadata) -> LibraryAction {
             (VectorIcon::Clipboard, "Copy", LibraryAction::Copy),
             (VectorIcon::Folder, "Show in folder", LibraryAction::ShowInFolder),
             (VectorIcon::Pencil, "Rename", LibraryAction::Rename),
+            (VectorIcon::Plus, "Add to collection", LibraryAction::AddToCollection),
             (star, favorite, LibraryAction::ToggleFavorite),
         ],
         &[(VectorIcon::Trash, "Delete", LibraryAction::Delete)],
@@ -578,6 +610,7 @@ fn show_no_matches(ui: &mut Ui, filter: &mut LibraryFilterState) {
             filter.search_query.clear();
             filter.clip_type = ClipTypeFilter::All;
             filter.selected_game = None;
+            filter.selected_collection = None;
             filter.favorites_only = false;
         }
     });

@@ -82,6 +82,7 @@ fn setup(title: &str, secs: u32) -> Setup {
         file_path: video,
         tracks: vec![AudioTrack::new(TrackKind::Game, 0)],
         tags: vec!["ace".into()],
+        note: "Only for me".into(),
         favorite: true,
         made_by_us: true,
         ..ClipMetadata::default()
@@ -201,6 +202,7 @@ fn an_export_is_saved_listed_and_not_a_favorite() {
     let export = s.app.clips.iter().find(|c| c.id != "clip").unwrap();
     assert_eq!(export.title, "Saved (export)");
     assert!(export.made_by_us && export.tags == ["ace"]);
+    assert_eq!(export.note, "", "a copy that's made to be shared leaves the note behind");
     assert!(!export.favorite, "or the storage limit could never remove it");
     assert!(!happened("Saved"), "nothing copied or announced");
 }
