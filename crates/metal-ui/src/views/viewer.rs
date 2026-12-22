@@ -41,6 +41,8 @@ pub struct ViewerState {
     pub target: ExportTarget,
     pub status_message: Option<String>,
     pub drag: Option<TimelineDrag>,
+    pub title_draft: String,
+    pub tag_draft: String,
 }
 
 impl ViewerState {
@@ -58,6 +60,8 @@ impl ViewerState {
             target: ExportTarget::Discord20Mb,
             status_message: None,
             drag: None,
+            title_draft: clip.title.clone(),
+            tag_draft: String::new(),
         }
     }
 

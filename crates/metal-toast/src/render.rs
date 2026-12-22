@@ -294,9 +294,9 @@ pub fn render_toast(content: &ToastContent) -> Pixmap {
     let hotkey_w = reg_font
         .as_ref()
         .map_or(0.0, |f| text_width(f, &hotkey, 11.5));
-    let badge_w = (hotkey_w + 18.0).max(34.0);
+    let badge_w = if content.hotkey.is_empty() { 0.0 } else { (hotkey_w + 18.0).max(34.0) };
     let badge_x = w - badge_w - 14.0;
-    if let Some(badge) = rounded_rect_path(badge_x, 23.0, badge_w, 26.0, 6.0) {
+    if let Some(badge) = rounded_rect_path(badge_x, 23.0, badge_w, 26.0, 6.0).filter(|_| badge_w > 0.0) {
         let mut fill = Paint::default();
         fill.set_color(Color::from_rgba8(0x1A, 0x1D, 0x24, 0xFF));
         fill.anti_alias = true;

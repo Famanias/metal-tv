@@ -1,12 +1,63 @@
 use crate::models::{AudioTrack, ClipMetadata, TrackKind};
-use crate::sanitize::sanitize_filename_segment;
+use crate::sanitize::{resolve_unique_path, sanitize_filename_segment};
 use crate::traits::{LibraryStore, StoreError};
 use chrono::{DateTime, Utc};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 #[derive(Debug, Clone)]
 pub struct FsLibraryStore {
     root: PathBuf,
+}
+
+const SIDECAR_SUFFIX: &str = ".meta.json";
+const THUMBNAIL_SUFFIX: &str = ".thumb.jpg";
+
+/// Files kept beside a clip, named `<clip>.mp4<suffix>`. Delete and rename both work from this
+/// list, so a new kind of file only has to be added here.
+pub const COMPANION_SUFFIXES: [&str; 4] =
+    [SIDECAR_SUFFIX, THUMBNAIL_SUFFIX, ".events.jsonl", ".edit.json"];
+
+/// What enforcing the storage limit came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CapOutcome {
+    /// The library is within the limit after deleting this many clips, or as close as it gets.
+    Deleted(usize),
+    /// The clips that may not be deleted are over the limit by themselves, so nothing was.
+    ProtectedOverLimit,
+}
+
+/// One change to a clip at a time: each reads the sidecar, edits it and writes it back.
+fn lock_clips() -> MutexGuard<'static, ()> {
+    static CLIPS: Mutex<()> = Mutex::new(());
+    CLIPS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Repeats `op` for up to a second while another process has the file open. The preview's FFmpeg
+/// needs a moment to let go after playback stops.
+fn wait_until_released(op: impl Fn() -> std::io::Result<()>) -> std::io::Result<()> {
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    for _ in 0..20 {
+        match op() {
+            Err(e) if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION) => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            done => return done,
+        }
+    }
+    op()
+}
+
+/// Bytes of Metal TV's own clips that the storage limit may not delete: favorites, and the
+/// newest clip.
+pub fn protected_bytes(clips: &[ClipMetadata]) -> u64 {
+    let ours = || clips.iter().filter(|c| c.made_by_us);
+    let newest = ours().max_by_key(|c| c.created_at).map(|c| &c.file_path);
+    ours()
+        .filter(|c| c.favorite || Some(&c.file_path) == newest)
+        .map(|c| c.size_bytes)
+        .sum()
 }
 
 /// Reads a sidecar, including v1's, which only said whether there was a mic track.
@@ -28,16 +79,18 @@ impl FsLibraryStore {
         Self { root }
     }
 
-    pub fn sidecar_path_for(video_path: &Path) -> PathBuf {
+    pub fn companion_path(video_path: &Path, suffix: &str) -> PathBuf {
         let mut s = video_path.as_os_str().to_os_string();
-        s.push(".meta.json");
+        s.push(suffix);
         PathBuf::from(s)
     }
 
+    pub fn sidecar_path_for(video_path: &Path) -> PathBuf {
+        Self::companion_path(video_path, SIDECAR_SUFFIX)
+    }
+
     pub fn thumbnail_path_for(video_path: &Path) -> PathBuf {
-        let mut s = video_path.as_os_str().to_os_string();
-        s.push(".thumb.jpg");
-        PathBuf::from(s)
+        Self::companion_path(video_path, THUMBNAIL_SUFFIX)
     }
 
     /// Exported copies live in this folder inside the library.
@@ -63,6 +116,11 @@ impl FsLibraryStore {
             .find(|(i, _)| stem.get(i + 1..i + 11).is_some_and(is_date))
             .map(|(i, _)| &stem[..i])
             .filter(|game| !game.is_empty())
+    }
+
+    /// Whether a title is the one a clip was saved with (`<Game>_YYYY-MM-DD…`), not the user's.
+    pub fn is_auto_title(title: &str) -> bool {
+        Self::game_from_export_name(title).is_some()
     }
 
     fn collect_mp4s(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), StoreError> {
@@ -154,12 +212,48 @@ impl FsLibraryStore {
         Ok(clip)
     }
 
+    /// Reads a clip that's about to be saved again. Unlike `load_clip`, a sidecar that's there but
+    /// can't be read is an error: carrying on would replace the user's tags with nothing.
+    fn load_for_change(&self, video_path: &Path) -> Result<ClipMetadata, StoreError> {
+        match std::fs::read(Self::sidecar_path_for(video_path)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+            _ => self.load_clip(video_path),
+        }
+    }
+
+    /// Changes a clip's saved details. `change` is given what's on disk now, never an older copy
+    /// from memory, so two changes at once can't undo each other.
+    pub fn update_clip(
+        &self,
+        video_path: &Path,
+        change: impl FnOnce(&mut ClipMetadata),
+    ) -> Result<ClipMetadata, StoreError> {
+        let _one_at_a_time = lock_clips();
+        let mut clip = self.load_for_change(video_path)?;
+        change(&mut clip);
+        self.save_sidecar(&clip)?;
+        Ok(clip)
+    }
+
+    fn delete_files(video_path: &Path) -> Result<(), StoreError> {
+        if video_path.exists() {
+            wait_until_released(|| std::fs::remove_file(video_path))?;
+        }
+        for suffix in COMPANION_SUFFIXES {
+            let _ = std::fs::remove_file(Self::companion_path(video_path, suffix));
+        }
+        Ok(())
+    }
+
     /// Deletes the oldest clips Metal TV made until they total at most `cap_bytes`. Other videos
-    /// in the folder are neither counted nor touched, and the newest clip is always kept.
-    /// Returns the number of deleted clips.
-    pub fn enforce_storage_cap(&self, cap_bytes: u64) -> Result<usize, StoreError> {
+    /// in the folder are neither counted nor touched. Favorites and the newest clip count but are
+    /// always kept; if they're over the limit by themselves, nothing is deleted at all.
+    pub fn enforce_storage_cap(&self, cap_bytes: u64) -> Result<CapOutcome, StoreError> {
         let mut clips = self.list_clips()?;
         clips.retain(|c| c.made_by_us);
+        if protected_bytes(&clips) > cap_bytes {
+            return Ok(CapOutcome::ProtectedOverLimit);
+        }
         let mut total: u64 = clips.iter().map(|c| c.size_bytes).sum();
         // Oldest first
         clips.sort_by_key(|c| c.created_at);
@@ -169,13 +263,18 @@ impl FsLibraryStore {
             if total <= cap_bytes {
                 break;
             }
+            let _one_at_a_time = lock_clips();
+            // It may have been made a favorite since it was listed.
+            let deletable = self
+                .load_for_change(&clip.file_path)
+                .is_ok_and(|now| now.made_by_us && !now.favorite);
             // A clip that's open somewhere can't be deleted; carry on with the next one.
-            if self.delete_clip(&clip).is_ok() {
+            if deletable && Self::delete_files(&clip.file_path).is_ok() {
                 total = total.saturating_sub(clip.size_bytes);
                 removed += 1;
             }
         }
-        Ok(removed)
+        Ok(CapOutcome::Deleted(removed))
     }
 }
 
@@ -219,52 +318,50 @@ impl LibraryStore for FsLibraryStore {
         Ok(())
     }
 
+    /// Renames the clip and its files. If another clip already has that file name, this one gets a
+    /// number after it.
     fn rename_clip(&self, clip: &ClipMetadata, new_title: &str) -> Result<ClipMetadata, StoreError> {
-        if !clip.file_path.exists() {
-            return Err(StoreError::NotFound(clip.file_path.display().to_string()));
+        let old = &clip.file_path;
+        if !old.exists() {
+            return Err(StoreError::NotFound(old.display().to_string()));
         }
-        let safe = sanitize_filename_segment(new_title);
-        let parent = clip.file_path.parent().unwrap_or(&self.root);
-        let new_video = parent.join(format!("{safe}.mp4"));
+        let _one_at_a_time = lock_clips();
+        let mut updated = self.load_for_change(old)?;
+        updated.id.clone_from(&clip.id);
+        let stem = sanitize_filename_segment(new_title);
+        updated.title = match new_title.trim() {
+            "" => stem.clone(),
+            title => title.to_string(),
+        };
 
-        let mut updated = clip.clone();
-        updated.title = new_title.trim().to_string();
-        if updated.title.is_empty() {
-            updated.title = safe.clone();
-        }
-
-        if new_video != clip.file_path {
-            let old_sidecar = Self::sidecar_path_for(&clip.file_path);
-            let old_thumb = Self::thumbnail_path_for(&clip.file_path);
-
-            std::fs::rename(&clip.file_path, &new_video)?;
-            if old_sidecar.exists() {
-                let _ = std::fs::remove_file(&old_sidecar);
+        let parent = old.parent().unwrap_or(&self.root);
+        let same_name = old
+            .file_stem()
+            .is_some_and(|name| name.eq_ignore_ascii_case(&stem));
+        let new = if same_name {
+            parent.join(format!("{stem}.mp4"))
+        } else {
+            resolve_unique_path(parent, &stem, "mp4")
+        };
+        if new != *old {
+            wait_until_released(|| std::fs::rename(old, &new))?;
+            for suffix in COMPANION_SUFFIXES {
+                let _ = std::fs::rename(
+                    Self::companion_path(old, suffix),
+                    Self::companion_path(&new, suffix),
+                );
             }
-            if old_thumb.exists() {
-                let new_thumb = Self::thumbnail_path_for(&new_video);
-                let _ = std::fs::rename(&old_thumb, &new_thumb);
-                updated.thumbnail_path = Some(new_thumb);
-            }
-            updated.file_path = new_video;
+            let thumb = Self::thumbnail_path_for(&new);
+            updated.thumbnail_path = thumb.exists().then_some(thumb);
+            updated.file_path = new;
         }
         self.save_sidecar(&updated)?;
         Ok(updated)
     }
 
     fn delete_clip(&self, clip: &ClipMetadata) -> Result<(), StoreError> {
-        if clip.file_path.exists() {
-            std::fs::remove_file(&clip.file_path)?;
-        }
-        let sidecar = Self::sidecar_path_for(&clip.file_path);
-        if sidecar.exists() {
-            let _ = std::fs::remove_file(sidecar);
-        }
-        let thumb = Self::thumbnail_path_for(&clip.file_path);
-        if thumb.exists() {
-            let _ = std::fs::remove_file(thumb);
-        }
-        Ok(())
+        let _one_at_a_time = lock_clips();
+        Self::delete_files(&clip.file_path)
     }
 
     fn storage_usage_bytes(&self) -> Result<u64, StoreError> {

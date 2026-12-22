@@ -1,0 +1,153 @@
+//! Progress of exports and uploads: a strip along the bottom of every screen, and the same row
+//! inside Prep & Share.
+
+use crate::icons::{ghost_icon_button, VectorIcon};
+use crate::jobs::{JobState, JobView};
+use crate::theme::{
+    mono, semibold, ACCENT_AMBER, BG_CANVAS, BG_HOVER, BG_TITLEBAR, STATUS_DANGER, TEXT_PRIMARY,
+    TEXT_SECONDARY,
+};
+use crate::widgets::{
+    fit_text, modal, paint_text_left, primary_button, secondary_button, Button, ButtonKind,
+};
+use egui::{vec2, Align, Color32, FontId, Layout, Margin, Rect, RichText, Sense, Ui};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JobAction {
+    Cancel(u64),
+    Retry(u64),
+    Dismiss(u64),
+    CopyLink(u64),
+    ClearNotice,
+}
+
+const ROW_H: f32 = 32.0;
+const MAX_ROWS: usize = 3;
+
+fn row(ui: &mut Ui, text: &str, color: Color32, buttons: impl FnOnce(&mut Ui)) {
+    ui.allocate_ui_with_layout(
+        vec2(ui.available_width(), ROW_H),
+        Layout::right_to_left(Align::Center),
+        |ui| {
+            buttons(ui);
+            let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::hover());
+            let g = fit_text(ui, text, FontId::proportional(13.0), color, rect.width() - 12.0);
+            let elided = g.elided;
+            paint_text_left(ui, g, rect.left(), rect.center().y);
+            if elided {
+                resp.on_hover_text(text);
+            }
+        },
+    );
+}
+
+fn progress_bar(ui: &mut Ui, fraction: f32) {
+    let percent = format!("{:.0}%", fraction * 100.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(40.0, ROW_H), Sense::hover());
+    let g = fit_text(ui, &percent, mono(11.5), TEXT_SECONDARY, rect.width());
+    paint_text_left(ui, g, rect.left(), rect.center().y);
+    let (rect, _) = ui.allocate_exact_size(vec2(160.0, ROW_H), Sense::hover());
+    let track = Rect::from_center_size(rect.center(), vec2(rect.width(), 4.0));
+    ui.painter().rect_filled(track, 2.0, BG_CANVAS);
+    let done = Rect::from_min_size(track.min, vec2(track.width() * fraction.clamp(0.0, 1.0), 4.0));
+    ui.painter().rect_filled(done, 2.0, ACCENT_AMBER);
+}
+
+pub fn show_job(ui: &mut Ui, job: &JobView) -> Option<JobAction> {
+    let mut action = None;
+    let (text, color) = match &job.state {
+        _ if job.cancelling => (format!("Cancelling: {}", job.title), TEXT_SECONDARY),
+        JobState::Waiting => (format!("Waiting to start: {}", job.title), TEXT_SECONDARY),
+        JobState::Running { doing, .. } => (format!("{doing}: {}", job.title), TEXT_PRIMARY),
+        JobState::Done { message, .. } => (format!("{}: {message}", job.title), TEXT_PRIMARY),
+        JobState::Failed(why) => (format!("{}: {why}", job.title), STATUS_DANGER),
+        JobState::Cancelled => (format!("Cancelled: {}", job.title), TEXT_SECONDARY),
+    };
+    row(ui, &text, color, |ui| {
+        if job.is_active() {
+            if !job.cancelling && secondary_button(ui, "Cancel").clicked() {
+                action = Some(JobAction::Cancel(job.id));
+            }
+            if let JobState::Running { fraction, .. } = job.state {
+                progress_bar(ui, fraction);
+            }
+            return;
+        }
+        let close = ghost_icon_button(ui, VectorIcon::Close, 28.0, TEXT_SECONDARY, BG_HOVER, "Dismiss");
+        if close.clicked() {
+            action = Some(JobAction::Dismiss(job.id));
+        }
+        let next = match &job.state {
+            JobState::Done { link: Some(_), .. } => Some(("Copy Link", JobAction::CopyLink(job.id))),
+            JobState::Failed(_) | JobState::Cancelled => Some(("Try Again", JobAction::Retry(job.id))),
+            _ => None,
+        };
+        if let Some((label, next)) = next {
+            if secondary_button(ui, label).clicked() {
+                action = Some(next);
+            }
+        }
+    });
+    action
+}
+
+/// Takes no space at all while there's nothing to show.
+pub fn show_jobs_strip(ctx: &egui::Context, jobs: &[JobView], notice: Option<&str>) -> Option<JobAction> {
+    if jobs.is_empty() && notice.is_none() {
+        return None;
+    }
+    let mut action = None;
+    egui::TopBottomPanel::bottom("jobs_strip")
+        .frame(egui::Frame::new().fill(BG_TITLEBAR).inner_margin(Margin::symmetric(16, 6)))
+        .show(ctx, |ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            if let Some(notice) = notice {
+                row(ui, notice, STATUS_DANGER, |ui| {
+                    let icon = VectorIcon::Close;
+                    if ghost_icon_button(ui, icon, 28.0, TEXT_SECONDARY, BG_HOVER, "Dismiss").clicked() {
+                        action = Some(JobAction::ClearNotice);
+                    }
+                });
+            }
+            for job in jobs.iter().take(MAX_ROWS) {
+                action = show_job(ui, job).or(action);
+            }
+            if jobs.len() > MAX_ROWS {
+                let more = format!("{} more in the queue", jobs.len() - MAX_ROWS);
+                ui.label(RichText::new(more).size(12.0).color(TEXT_SECONDARY));
+            }
+        });
+    action
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuitModalAction {
+    None,
+    KeepRunning,
+    QuitAnyway,
+}
+
+pub fn show_quit_modal(ctx: &egui::Context) -> QuitModalAction {
+    let (action, dismissed) = modal(ctx, "quit_modal", 380.0, |ui| {
+        let mut action = QuitModalAction::None;
+        ui.label(RichText::new("Still working").font(semibold(18.0)).color(TEXT_PRIMARY));
+        ui.label(
+            RichText::new("An export or upload hasn't finished. Quitting now cancels it.")
+                .color(TEXT_SECONDARY),
+        );
+        ui.add_space(14.0);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if primary_button(ui, "Keep Running").clicked() {
+                action = QuitModalAction::KeepRunning;
+            }
+            if ui.add(Button::new(ButtonKind::Danger, "Quit Anyway")).clicked() {
+                action = QuitModalAction::QuitAnyway;
+            }
+        });
+        action
+    });
+    if dismissed && action == QuitModalAction::None {
+        return QuitModalAction::KeepRunning;
+    }
+    action
+}

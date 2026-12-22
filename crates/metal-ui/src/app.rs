@@ -1,12 +1,17 @@
 use crate::audio_player::TrackMixer;
 use crate::ipc_client::BackgroundDaemonClient;
+use crate::jobs::{Desktop, ExportJob, JobQueue, JobState, Then};
 use crate::player::ClipPlayer;
+use crate::share::check_setup;
+use crate::share::secrets::{Secret, SecretStore};
 use crate::theme::{
     format_bytes, format_duration, BG_CANVAS, BG_TITLEBAR,
 };
 use crate::tray::{TrayCommand, TrayHandle};
 use crate::views::delete_modal::{show_delete_modal, DeleteModalAction};
+use crate::views::details::{add_tag, show_details, ClipEdit};
 use crate::views::empty_state::{show_empty_state, EmptyStateAction};
+use crate::views::jobs::{show_jobs_strip, show_quit_modal, JobAction, QuitModalAction};
 use crate::views::library::{
     filter_clips, show_library_grid, show_library_toolbar, LibraryAction, LibraryFilterState,
 };
@@ -16,25 +21,25 @@ use crate::views::settings::{
 };
 use crate::views::storage_modal::{show_storage_modal, StorageModalAction};
 use crate::views::titlebar::{show_titlebar, TitlebarAction, TitlebarPage};
-use crate::views::viewer::{events_between, show_viewer, ViewerAction, ViewerState};
+use crate::views::viewer::{show_viewer, ViewerAction, ViewerState};
 use crate::win_shell::{
-    copy_file_to_clipboard_hdrop, open_url, pick_folder_dialog, reveal_in_explorer,
+    copy_text_to_clipboard, open_url, pick_folder_dialog, reveal_in_explorer,
 };
 use metal_core::config::{default_config_path, AppConfig};
 use metal_core::hotkeys::key_problem;
 use metal_core::ipc::IpcRequest;
-use metal_core::library::FsLibraryStore;
-use metal_core::models::{AudioTrack, CaptureStatus, ClipMetadata, ExportRequest, TrackKind};
-use metal_core::sanitize::resolve_unique_path;
+use metal_core::library::{protected_bytes, FsLibraryStore};
+use metal_core::models::{CaptureStatus, ClipMetadata, ExportRequest};
+use metal_core::share::ShareService;
 use metal_core::traits::LibraryStore;
 use metal_ffmpeg::discovery::discover_ffmpeg;
-use metal_ffmpeg::export::run_export;
 use metal_ffmpeg::job_object::JobObject;
 use metal_ffmpeg::probe::probe_media;
 use metal_ffmpeg::thumbnail::generate_thumbnail;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ActiveRoute {
@@ -44,6 +49,17 @@ pub enum ActiveRoute {
 }
 
 pub type FolderPickerHook = Box<dyn Fn(Option<&std::path::Path>) -> Result<Option<PathBuf>, String>>;
+
+/// Copies what was read from the video file, and nothing the user can edit.
+fn copy_file_details(to: &mut ClipMetadata, from: &ClipMetadata) {
+    to.duration_secs = from.duration_secs;
+    to.width = from.width;
+    to.height = from.height;
+    to.fps = from.fps;
+    to.size_bytes = from.size_bytes;
+    to.tracks.clone_from(&from.tracks);
+    to.thumbnail_path.clone_from(&from.thumbnail_path);
+}
 
 pub struct MetalApp {
     pub config: AppConfig,
@@ -56,6 +72,10 @@ pub struct MetalApp {
     pub used_bytes: u64,
     /// The part of `used_bytes` the storage limit applies to: clips Metal TV made.
     pub capped_bytes: u64,
+    /// The part of `capped_bytes` that may not be deleted.
+    pub protected_bytes: u64,
+    /// Something that went wrong away from any screen that could show it.
+    pub notice: Option<String>,
     reload_rx: Option<std::sync::mpsc::Receiver<Vec<ClipMetadata>>>,
     pub route: ActiveRoute,
     pub filter: LibraryFilterState,
@@ -72,7 +92,17 @@ pub struct MetalApp {
     pub thumbs: HashMap<PathBuf, egui::TextureHandle>,
     pub player: Option<ClipPlayer>,
     pub enrich_rx: Option<std::sync::mpsc::Receiver<ClipMetadata>>,
-    pub export_rx: Option<std::sync::mpsc::Receiver<(bool, String)>>,
+    pub jobs: JobQueue,
+    exports_seen: u64,
+    pub secrets: SecretStore,
+    /// Service `share_problem` and `secret_saved` were looked up for.
+    share_service: ShareService,
+    /// What still has to be set up before uploading.
+    pub share_problem: Option<String>,
+    /// Asking whether to quit while a job runs.
+    pub ask_quit: bool,
+    /// The user chose to quit anyway: close once the jobs have stopped, or by then.
+    quit_by: Option<Instant>,
     pub folder_picker_rx: Option<std::sync::mpsc::Receiver<Result<Option<PathBuf>, String>>>,
     pub folder_picker_hook: Option<FolderPickerHook>,
     pub mixer: Arc<TrackMixer>,
@@ -86,6 +116,10 @@ impl MetalApp {
             .as_ref()
             .map(|dir| dir.join("config.toml"))
             .unwrap_or_else(default_config_path);
+        let secrets = match &clips_dir_override {
+            Some(dir) => SecretStore::named(&format!("MetalTV-isolated/{}", dir.display())),
+            None => SecretStore::new(),
+        };
         let (mut config, unreadable) = AppConfig::load_or_recover(&config_path);
         if let Some(dir) = clips_dir_override {
             config.clips_dir = dir;
@@ -111,6 +145,8 @@ impl MetalApp {
             clips: Vec::new(),
             used_bytes: 0,
             capped_bytes: 0,
+            protected_bytes: 0,
+            notice: None,
             reload_rx: None,
             route: ActiveRoute::Library,
             filter: LibraryFilterState::default(),
@@ -125,7 +161,13 @@ impl MetalApp {
             thumbs: HashMap::new(),
             player: None,
             enrich_rx: None,
-            export_rx: None,
+            jobs: JobQueue::new(secrets.clone(), Desktop::default()),
+            exports_seen: 0,
+            secrets,
+            share_service: ShareService::Off,
+            share_problem: None,
+            ask_quit: false,
+            quit_by: None,
             folder_picker_rx: None,
             folder_picker_hook: None,
             mixer: TrackMixer::new(),
@@ -139,6 +181,7 @@ impl MetalApp {
             app.route = ActiveRoute::Settings;
         }
         app.refresh_library();
+        app.refresh_share();
         app
     }
 
@@ -193,7 +236,11 @@ impl MetalApp {
                     changed = true;
                 }
                 if changed {
-                    let _ = store.save_sidecar(&clip);
+                    // The clip may have been edited or deleted since the library was read.
+                    let _ = store.update_clip(&clip.file_path, |saved| {
+                        saved.id.clone_from(&clip.id);
+                        copy_file_details(saved, &clip);
+                    });
                     if tx.send(clip).is_err() {
                         // A newer reload has taken over.
                         break;
@@ -242,6 +289,49 @@ impl MetalApp {
         self.used_bytes = self.clips.iter().map(|c| c.size_bytes).sum();
         let ours = self.clips.iter().filter(|c| c.made_by_us);
         self.capped_bytes = ours.map(|c| c.size_bytes).sum();
+        self.protected_bytes = protected_bytes(&self.clips);
+    }
+
+    /// Makes a change the user asked for, on disk first and then in the list.
+    pub fn edit_clip(&mut self, clip_id: &str, edit: ClipEdit) {
+        let Some(idx) = self.clips.iter().position(|c| c.id == clip_id) else {
+            return;
+        };
+        let path = self.clips[idx].file_path.clone();
+        if matches!(edit, ClipEdit::Title(_)) && self.jobs.needs(&path) {
+            self.notice = Some("Rename this clip once its export has finished.".into());
+            return;
+        }
+        let result = if let ClipEdit::Title(title) = &edit {
+            // Release the file before renaming it. The viewer opens it again on the next frame.
+            self.player = None;
+            self.store.rename_clip(&self.clips[idx], title)
+        } else {
+            self.store.update_clip(&path, |c| {
+                c.id = clip_id.to_owned();
+                match edit {
+                    ClipEdit::Favorite(on) => c.favorite = on,
+                    ClipEdit::AddTag(tag) => add_tag(&mut c.tags, &tag),
+                    ClipEdit::RemoveTag(tag) => c.tags.retain(|t| *t != tag),
+                    ClipEdit::Title(_) => {}
+                }
+            })
+        };
+        let failed = match result {
+            Ok(saved) => {
+                self.clips[idx] = saved;
+                self.count_storage();
+                false
+            }
+            Err(e) => {
+                self.notice = Some(format!("Couldn't save the change: {e}"));
+                true
+            }
+        };
+        // A reload already under way may have read this clip before the change.
+        if failed || self.reload_rx.is_some() {
+            self.reload_library();
+        }
     }
 
     pub fn open_clip_viewer(&mut self, clip_id: &str) {
@@ -256,7 +346,11 @@ impl MetalApp {
                             self.clips[idx].height = probe.height;
                             self.clips[idx].fps = probe.fps;
                             self.clips[idx].tracks = probe.tracks;
-                            let _ = self.store.save_sidecar(&self.clips[idx]);
+                            let probed = self.clips[idx].clone();
+                            let _ = self.store.update_clip(&probed.file_path, |saved| {
+                                saved.id.clone_from(&probed.id);
+                                copy_file_details(saved, &probed);
+                            });
                         }
                     }
                 }
@@ -274,72 +368,95 @@ impl MetalApp {
         }
     }
 
-    fn export_current_clip(&mut self, copy_to_clipboard: bool) {
-        let Some(v) = self.viewer.clone() else { return };
-        let Some(clip) = self.clips.iter().find(|c| c.id == v.clip_id).cloned() else {
+    /// Queues an export of the trimmed range as set up in the viewer.
+    pub fn export_current_clip(&mut self, then: Then) {
+        let Some(v) = &self.viewer else { return };
+        let Some(clip) = self.clips.iter().find(|c| c.id == v.clip_id) else {
             return;
         };
-        let exports_dir = self.config.clips_dir.join(FsLibraryStore::EXPORTS_DIR);
-        let _ = std::fs::create_dir_all(&exports_dir);
-        let out_path = resolve_unique_path(&exports_dir, &format!("{}_export", clip.title), "mp4");
-
-        let req = ExportRequest {
-            input_path: clip.file_path.clone(),
-            output_path: out_path.clone(),
-            trim_start_secs: v.trim_start_secs,
-            trim_end_secs: v.trim_end_secs,
-            target: v.target,
-            tracks: v.tracks.clone(),
-            encoder: self.status.encoder,
-        };
-        let store = FsLibraryStore::new(self.config.clips_dir.clone());
-        let exported = ClipMetadata {
-            id: uuid::Uuid::new_v4().to_string(),
-            title: format!("{} (export)", clip.title),
-            created_at: chrono::Utc::now(),
-            duration_secs: v.trimmed_duration(),
-            file_path: out_path.clone(),
-            thumbnail_path: None,
-            // Exports mix every track into one.
-            tracks: vec![AudioTrack::new(TrackKind::Mix, 0)],
-            is_full_recording: false,
-            made_by_us: true,
-            events: events_between(&clip.events, v.trim_start_secs, v.trim_end_secs),
-            ..clip.clone()
-        };
-
-        let (tx, rx) = std::sync::mpsc::channel();
-        self.export_rx = Some(rx);
-        self.share_status = Some("Exporting clip in background...".into());
-        if let Some(vs) = self.viewer.as_mut() {
-            vs.status_message = Some("Exporting clip in background...".into());
-        }
-
-        // Run FFmpeg export on a background thread so the UI thread never freezes
-        std::thread::spawn(move || {
-            let msg = match (discover_ffmpeg(), JobObject::new()) {
-                (Ok(paths), Ok(job)) => match run_export(&paths, &job, &req, |_| true) {
-                    Ok(()) => {
-                        let _ = store.save_sidecar(&exported);
-                        if copy_to_clipboard {
-                            match copy_file_to_clipboard_hdrop(&out_path) {
-                                Ok(()) => format!(
-                                    "Exported & copied to clipboard: {}",
-                                    out_path.display()
-                                ),
-                                Err(e) => format!("Exported (clipboard error: {e})"),
-                            }
-                        } else {
-                            format!("Saved trim to {}", out_path.display())
-                        }
-                    }
-                    Err(e) => format!("Export failed: {e}"),
-                },
-                (Err(_), _) => "ffmpeg.exe not found".to_string(),
-                (_, Err(_)) => "Failed to create Win32 JobObject".to_string(),
-            };
-            let _ = tx.send((copy_to_clipboard, msg));
+        self.share_status = None;
+        self.jobs.add(ExportJob {
+            clip: clip.clone(),
+            request: ExportRequest {
+                input_path: clip.file_path.clone(),
+                output_path: PathBuf::new(),
+                trim_start_secs: v.trim_start_secs,
+                trim_end_secs: v.trim_end_secs,
+                target: v.target,
+                tracks: v.tracks.clone(),
+                encoder: self.status.encoder,
+            },
+            library: self.config.clips_dir.clone(),
+            then,
+            toast: self.config.toast_enabled.then_some(self.config.toast_corner),
         });
+    }
+
+    /// Queues an export followed by an upload to the service the user set up.
+    pub fn share_current_clip(&mut self) {
+        self.refresh_share();
+        if self.share_problem.is_none() {
+            self.export_current_clip(Then::Share(self.config.share.clone()));
+        }
+    }
+
+    /// Looks up whether sharing is ready to use. Reads Credential Manager and contacts nobody.
+    fn refresh_share(&mut self) {
+        let service = self.config.share.service;
+        self.share_service = service;
+        let secret = match service {
+            ShareService::Off => Ok(None),
+            service => self.secrets.load(service),
+        };
+        self.settings_ui.secret_saved = matches!(secret, Ok(Some(_)));
+        self.share_problem = secret
+            .and_then(|s| check_setup(&self.config.share, &s.unwrap_or_default()))
+            .err();
+    }
+
+    fn apply_job_action(&mut self, action: JobAction) {
+        match action {
+            JobAction::Cancel(id) => self.jobs.cancel(id),
+            JobAction::Retry(id) => self.jobs.retry(id, &self.config.share),
+            JobAction::Dismiss(id) => self.jobs.dismiss(id),
+            JobAction::CopyLink(id) => {
+                let job = self.jobs.list().into_iter().find(|j| j.id == id);
+                if let Some(JobState::Done { link: Some(link), .. }) = job.map(|j| j.state) {
+                    self.notice = copy_text_to_clipboard(&link).err();
+                }
+            }
+            JobAction::ClearNotice => self.notice = None,
+        }
+    }
+
+    /// Holds back closing while a job runs, until it's done or the user gives it up.
+    fn guard_quit(&mut self, ctx: &egui::Context) {
+        let busy = self.jobs.busy();
+        if ctx.input(|i| i.viewport().close_requested()) && busy && self.quit_by.is_none() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.ask_quit = true;
+        }
+        if self.ask_quit {
+            match show_quit_modal(ctx) {
+                QuitModalAction::KeepRunning => self.ask_quit = false,
+                QuitModalAction::QuitAnyway => {
+                    self.ask_quit = false;
+                    self.jobs.cancel_all();
+                    // Long enough to clean up a half-made export, but not to wait for a server.
+                    self.quit_by = Some(Instant::now() + Duration::from_secs(3));
+                }
+                QuitModalAction::None => {}
+            }
+        }
+        if self.quit_by.is_some_and(|by| !busy || Instant::now() > by) {
+            self.quit(ctx);
+        }
+    }
+
+    fn quit(&mut self, ctx: &egui::Context) {
+        self.player = None;
+        self.tray.remove();
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
 
     fn start_folder_picker(&mut self) {
@@ -423,7 +540,7 @@ impl MetalApp {
                     .iter_mut()
                     .find(|c| c.file_path == updated.file_path)
                 {
-                    *existing = updated.clone();
+                    copy_file_details(existing, &updated);
                     // If this clip is currently open in Viewer with an old 0s duration, update trim_end
                     if let Some(vs) = self.viewer.as_mut() {
                         if vs.clip_id == existing.id && vs.trim_end_secs < 1.0 && existing.duration_secs > 1.0 {
@@ -434,21 +551,17 @@ impl MetalApp {
             }
         }
 
-        if let Some(rx) = &self.export_rx {
-            if let Ok((is_share, msg)) = rx.try_recv() {
-                if is_share {
-                    self.share_status = Some(msg);
-                } else if let Some(vs) = self.viewer.as_mut() {
-                    vs.status_message = Some(msg);
-                }
-                self.export_rx = None;
-                self.reload_library();
-            }
+        let exports = self.jobs.exports_made();
+        if exports != self.exports_seen {
+            self.exports_seen = exports;
+            self.reload_library();
         }
     }
 
     pub fn render_ui(&mut self, ctx: &egui::Context) {
         self.poll_daemon();
+        self.guard_quit(ctx);
+        let jobs = self.jobs.list();
 
         for cmd in self.tray.poll_commands() {
             match cmd {
@@ -471,11 +584,11 @@ impl MetalApp {
                         });
                     }
                 }
-                TrayCommand::Quit => {
-                    self.player = None;
-                    self.tray.remove();
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                TrayCommand::Quit if self.jobs.busy() => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                    self.ask_quit = true;
                 }
+                TrayCommand::Quit => self.quit(ctx),
             }
         }
 
@@ -546,6 +659,10 @@ impl MetalApp {
                 }
             });
 
+        if let Some(action) = show_jobs_strip(ctx, &jobs, self.notice.as_deref()) {
+            self.apply_job_action(action);
+        }
+
         let band = egui::Frame::new().fill(BG_TITLEBAR);
         match self.route {
             ActiveRoute::Library => {
@@ -566,6 +683,7 @@ impl MetalApp {
                             &dir_label,
                             self.used_bytes,
                             self.capped_bytes,
+                            self.protected_bytes,
                             self.config.storage_cap_gb,
                         ) {
                             self.show_storage_modal = true;
@@ -604,15 +722,19 @@ impl MetalApp {
                         }
                     } else {
                         let visible = filter_clips(&self.clips, &self.filter);
-                        if let LibraryAction::OpenClip(id) =
-                            show_library_grid(ui, &visible, &mut self.filter, &mut self.thumbs)
-                        {
-                            self.open_clip_viewer(&id);
+                        match show_library_grid(ui, &visible, &mut self.filter, &mut self.thumbs) {
+                            LibraryAction::OpenClip(id) => self.open_clip_viewer(&id),
+                            LibraryAction::ToggleFavorite(id) => {
+                                let on = self.clips.iter().any(|c| c.id == id && !c.favorite);
+                                self.edit_clip(&id, ClipEdit::Favorite(on));
+                            }
+                            _ => {}
                         }
                     }
                 }
                 ActiveRoute::Viewer(id) => {
                     if let Some(clip) = self.clips.iter().find(|c| c.id == id).cloned() {
+                        let exporting = jobs.iter().any(|j| j.clip_id == id && j.is_active());
                         let vs = self
                             .viewer
                             .get_or_insert_with(|| ViewerState::for_clip(&clip));
@@ -628,6 +750,18 @@ impl MetalApp {
                                 clip.tracks.iter().map(|t| t.stream).collect(),
                                 Arc::clone(&self.mixer),
                             ));
+                            // Renaming the clip reopens it: carry on from the same moment.
+                            if let Some(player) = self.player.as_mut().filter(|_| vs.playhead_secs > 0.0) {
+                                if !vs.playing {
+                                    player.stop_playback();
+                                }
+                                player.seek(
+                                    vs.playhead_secs,
+                                    vs.trim_start_secs,
+                                    vs.trim_end_secs,
+                                    vs.looping,
+                                );
+                            }
                         }
                         self.mixer.set_tracks(&vs.tracks);
 
@@ -651,13 +785,14 @@ impl MetalApp {
                             .as_ref()
                             .map_or(&[][..], |p| p.filmstrip_textures.as_slice());
 
+                        let edit = show_details(ui, &clip, vs);
                         let act = show_viewer(
                             ui,
                             ctx,
                             &clip,
                             vs,
                             self.status.encoder,
-                            self.export_rx.is_some(),
+                            exporting,
                             &self.mixer,
                             live_tex,
                             strip_slice,
@@ -688,12 +823,16 @@ impl MetalApp {
                                     );
                                 }
                             }
-                            ViewerAction::SaveTrim => self.export_current_clip(false),
+                            ViewerAction::SaveTrim => self.export_current_clip(Then::Keep),
                             ViewerAction::OpenPrepShare => {
                                 self.show_prep_share = true;
                                 self.share_status = None;
+                                self.refresh_share();
                             }
                             ViewerAction::None => {}
+                        }
+                        if let Some(edit) = edit {
+                            self.edit_clip(&clip.id, edit);
                         }
                     } else {
                         self.player = None;
@@ -713,6 +852,11 @@ impl MetalApp {
                         }
                         ctx.request_repaint_after(std::time::Duration::from_millis(100));
                     }
+                    if self.config.share.service != self.share_service {
+                        // What was typed was meant for the other service.
+                        self.settings_ui.secret_draft = Secret::default();
+                        self.refresh_share();
+                    }
                     match show_settings(
                         ui,
                         &mut self.config,
@@ -730,10 +874,30 @@ impl MetalApp {
                                 config: Box::new(self.config.clone()),
                             });
                             self.reload_library();
-                            self.settings_ui.feedback_message = Some(match save_res {
-                                Ok(()) => "Settings saved and synced.".to_string(),
-                                Err(e) => format!("Failed to save settings: {e}"),
+                            let secret = std::mem::take(&mut self.settings_ui.secret_draft);
+                            let secret = Secret(secret.0.trim().to_owned());
+                            let service = self.config.share.service;
+                            let secret_res = if secret.0.is_empty() || service == ShareService::Off {
+                                Ok(())
+                            } else {
+                                self.secrets.save(service, &secret)
+                            };
+                            self.refresh_share();
+                            let problem = self.share_problem.as_ref();
+                            self.settings_ui.feedback_message = Some(match (save_res, secret_res) {
+                                (Err(e), _) => format!("Failed to save settings: {e}"),
+                                (_, Err(e)) => e,
+                                _ => match problem.filter(|_| service != ShareService::Off) {
+                                    Some(problem) => format!("Saved. Sharing isn't ready: {problem}"),
+                                    None => "Settings saved and synced.".to_string(),
+                                },
                             });
+                        }
+                        SettingsAction::RemoveShareSecret => {
+                            let removed = self.secrets.delete(self.config.share.service);
+                            self.refresh_share();
+                            self.settings_ui.feedback_message =
+                                Some(removed.err().unwrap_or_else(|| "Removed.".into()));
                         }
                         SettingsAction::OpenStorageModal => {
                             self.show_storage_modal = true;
@@ -759,14 +923,18 @@ impl MetalApp {
                         &clip,
                         trimmed,
                         self.status.encoder,
-                        self.export_rx.is_some(),
                         &mut self.share_platform,
                         &mut vs.target,
+                        &self.config.share,
+                        self.share_problem.as_deref(),
+                        jobs.iter().rev().find(|j| j.clip_id == clip.id),
                         self.share_status.as_deref(),
                     );
                     match act {
                         PrepShareAction::Close => self.show_prep_share = false,
-                        PrepShareAction::CompressAndCopy => self.export_current_clip(true),
+                        PrepShareAction::CompressAndCopy => self.export_current_clip(Then::CopyFile),
+                        PrepShareAction::Upload => self.share_current_clip(),
+                        PrepShareAction::Job(action) => self.apply_job_action(action),
                         PrepShareAction::RevealInExplorer => {
                             let _ = reveal_in_explorer(&clip.file_path);
                         }
@@ -816,6 +984,7 @@ impl MetalApp {
                 &dir_str,
                 self.used_bytes,
                 self.capped_bytes,
+                self.protected_bytes,
                 self.clips.len(),
                 &mut self.config.storage_cap_gb,
             ) {
@@ -844,7 +1013,11 @@ impl eframe::App for MetalApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.render_ui(ctx);
         // Without input egui stops repainting, and new clips or status changes wouldn't show.
-        let wait = if self.reload_rx.is_some() { 50 } else { 1000 };
+        let wait = match (self.reload_rx.is_some(), self.jobs.busy()) {
+            (true, _) => 50,
+            (_, true) => 150,
+            _ => 1000,
+        };
         ctx.request_repaint_after(std::time::Duration::from_millis(wait));
     }
 }

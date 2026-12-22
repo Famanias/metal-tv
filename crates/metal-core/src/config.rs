@@ -1,5 +1,6 @@
 use crate::brand::{APPDATA_DIR_NAME, SAVE_DIR_NAME};
 use crate::models::{CaptureSource, EncoderKind, ResolutionPreset};
+use crate::share::ShareConfig;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -66,6 +67,7 @@ pub struct AppConfig {
     pub push_to_talk_key: String,
     pub hud_enabled: bool,
     pub hud_corner: ToastCorner,
+    pub share: ShareConfig,
 }
 
 impl Default for AppConfig {
@@ -97,6 +99,7 @@ impl Default for AppConfig {
             push_to_talk_key: String::new(),
             hud_enabled: false,
             hud_corner: ToastCorner::TopLeft,
+            share: ShareConfig::default(),
         }
     }
 }

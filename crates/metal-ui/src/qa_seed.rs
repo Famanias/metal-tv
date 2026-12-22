@@ -55,7 +55,8 @@ pub fn seed_qa_clips(dir: &Path) -> Result<Vec<ClipMetadata>, String> {
                 })
                 .into(),
             made_by_us: true,
-            ..ClipMetadata::default()
+            favorite: idx == 2,
+            tags: if idx == 2 { vec!["clutch".into(), "ranked".into()] } else { vec![] },
         };
         store.save_sidecar(&clip).map_err(|e| e.to_string())?;
         created.push(clip);

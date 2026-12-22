@@ -1,3 +1,4 @@
+use crate::jobs::JobQueue;
 use crate::win_shell::restore_main_window;
 use metal_core::brand::APP_NAME;
 use std::sync::{Arc, Mutex};
@@ -148,7 +149,7 @@ impl TrayHandle {
 
     /// Registers push-based tray & menu event handlers that immediately wake `egui::Context`
     /// and restore the Win32 window even while `eframe::App::update()` is asleep in the tray.
-    pub fn attach_event_handlers(&self, ctx: egui::Context) {
+    pub fn attach_event_handlers(&self, ctx: egui::Context, jobs: JobQueue) {
         if self.icon.is_none() {
             return;
         }
@@ -183,7 +184,8 @@ impl TrayHandle {
         let quit_id = self.quit_id.clone();
         MenuEvent::set_event_handler(Some(move |ev: MenuEvent| {
             if let Some(cmd) = map_menu_id(&ev.id, &open_id, &save_id, &record_id, &quit_id) {
-                if cmd == TrayCommand::OpenWindow {
+                // Quitting while a job runs asks first, which needs the window.
+                if cmd == TrayCommand::OpenWindow || (cmd == TrayCommand::Quit && jobs.busy()) {
                     let _ = restore_main_window(APP_NAME);
                 }
                 if let Ok(mut q) = pending_menu.lock() {

@@ -1,8 +1,10 @@
 use crate::icons::{icon_button, paint_icon, VectorIcon};
 use crate::theme::{
     format_bytes, format_duration, format_when, mono, semibold, ACCENT_AMBER, BG_CANVAS, BG_CONTROL,
-    BG_HOVER, BG_SURFACE, BORDER_ACTIVE, BORDER_SUBTLE, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+    BG_HOVER, BG_SURFACE, BORDER_ACTIVE, BORDER_SUBTLE, STATUS_DANGER, TEXT_MUTED, TEXT_PRIMARY,
+    TEXT_SECONDARY,
 };
+use crate::views::details::favorite_look;
 use crate::widgets::{
     combo, fit_text, paint_image_cover, paint_text_left, secondary_button, segmented, CONTROL_H,
 };
@@ -27,6 +29,7 @@ pub struct LibraryFilterState {
     pub search_query: String,
     pub clip_type: ClipTypeFilter,
     pub selected_game: Option<String>,
+    pub favorites_only: bool,
     pub grid_mode: bool,
     pub selected_clip_id: Option<String>,
 }
@@ -37,6 +40,7 @@ impl Default for LibraryFilterState {
             search_query: String::new(),
             clip_type: ClipTypeFilter::All,
             selected_game: None,
+            favorites_only: false,
             grid_mode: true,
             selected_clip_id: None,
         }
@@ -46,6 +50,7 @@ impl Default for LibraryFilterState {
 pub enum LibraryAction {
     None,
     OpenClip(String),
+    ToggleFavorite(String),
     OpenStorageModal,
 }
 
@@ -74,7 +79,8 @@ pub fn filter_clips<'a>(
     clips: &'a [ClipMetadata],
     filter: &LibraryFilterState,
 ) -> Vec<&'a ClipMetadata> {
-    let q = filter.search_query.trim().to_ascii_lowercase();
+    let query = filter.search_query.to_lowercase();
+    let words: Vec<&str> = query.split_whitespace().map(|w| w.trim_start_matches('#')).collect();
     clips
         .iter()
         .filter(|c| match filter.clip_type {
@@ -88,10 +94,13 @@ pub fn filter_clips<'a>(
                 .as_deref()
                 .is_none_or(|g| c.game.eq_ignore_ascii_case(g))
         })
+        .filter(|c| c.favorite || !filter.favorites_only)
         .filter(|c| {
-            q.is_empty()
-                || c.title.to_ascii_lowercase().contains(&q)
-                || c.game.to_ascii_lowercase().contains(&q)
+            // Every word has to be somewhere, so "valorant clutch" finds a game and a tag.
+            words.is_empty() || {
+                let text = format!("{}\n{}\n{}", c.title, c.game, c.tags.join("\n")).to_lowercase();
+                words.iter().all(|w| text.contains(w))
+            }
         })
         .collect()
 }
@@ -123,7 +132,7 @@ fn search_box(ui: &mut Ui, query: &mut String) {
             .frame(false)
             .margin(Margin::ZERO)
             .vertical_align(egui::Align::Center)
-            .hint_text(RichText::new("Search clips or games...").color(TEXT_MUTED)),
+            .hint_text(RichText::new("Search clips, games or tags").color(TEXT_MUTED)),
     );
     if !query.is_empty() {
         let r = Rect::from_center_size(rect.right_center() - vec2(16.0, 0.0), vec2(20.0, 20.0));
@@ -144,6 +153,7 @@ fn storage_meter(
     folder: &str,
     used_bytes: u64,
     capped_bytes: u64,
+    protected_bytes: u64,
     cap_gb: Option<u32>,
 ) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(196.0, 34.0), Sense::click());
@@ -167,8 +177,10 @@ fn storage_meter(
     paint_text_left(ui, label, inner.left() + 20.0, text_y);
     paint_text_left(ui, used, used_x, text_y);
 
+    let mut stuck = false;
     if let Some(cap) = cap_gb {
         let cap_bytes = u64::from(cap.max(1)) * 1024 * 1024 * 1024;
+        stuck = protected_bytes > cap_bytes;
         let frac = (capped_bytes as f64 / cap_bytes as f64).clamp(0.0, 1.0) as f32;
         let track = Rect::from_min_size(
             egui::pos2(inner.left(), rect.bottom() - 9.0),
@@ -177,16 +189,19 @@ fn storage_meter(
         ui.painter().rect_filled(track, 1.5, BG_CANVAS);
         if capped_bytes > 0 {
             let fill = Rect::from_min_size(track.min, vec2((track.width() * frac).max(3.0), 3.0));
-            ui.painter().rect_filled(fill, 1.5, ACCENT_AMBER);
+            let color = if stuck { STATUS_DANGER } else { ACCENT_AMBER };
+            ui.painter().rect_filled(fill, 1.5, color);
         }
     }
     let tip = match cap_gb {
+        Some(_) if stuck => "Favorites are over the storage limit. Manage storage".to_owned(),
         Some(cap) => format!("{} of {cap} GB used. Manage storage", format_bytes(capped_bytes)),
         None => "Manage storage".to_owned(),
     };
     resp.on_hover_text(tip)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn show_library_toolbar(
     ui: &mut Ui,
     clips: &[ClipMetadata],
@@ -194,6 +209,7 @@ pub fn show_library_toolbar(
     clips_dir_label: &str,
     used_bytes: u64,
     capped_bytes: u64,
+    protected_bytes: u64,
     cap_gb: Option<u32>,
 ) -> LibraryAction {
     let mut action = LibraryAction::None;
@@ -229,8 +245,19 @@ pub fn show_library_toolbar(
             }
         });
 
+        let (icon, tip) = if filter.favorites_only {
+            (VectorIcon::StarFilled, "Show all clips")
+        } else {
+            (VectorIcon::Star, "Show only favorites")
+        };
+        if icon_button(ui, icon, CONTROL_H, filter.favorites_only, tip).clicked() {
+            filter.favorites_only = !filter.favorites_only;
+        }
+
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if storage_meter(ui, clips_dir_label, used_bytes, capped_bytes, cap_gb).clicked() {
+            let meter =
+                storage_meter(ui, clips_dir_label, used_bytes, capped_bytes, protected_bytes, cap_gb);
+            if meter.clicked() {
                 action = LibraryAction::OpenStorageModal;
             }
             ui.add_space(4.0);
@@ -301,13 +328,53 @@ fn paint_thumbnail(
     }
 }
 
+/// Star over a card or row. An empty one shows only when there's a reason to look for it.
+fn favorite_star(ui: &Ui, clip: &ClipMetadata, card: &egui::Response, center: Pos2, plate: bool) -> bool {
+    let rect = Rect::from_center_size(center, vec2(28.0, 28.0));
+    let resp = ui.interact(rect, card.id.with("favorite"), Sense::click());
+    let (icon, tip) = favorite_look(clip.favorite);
+    resp.widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, true, clip.favorite, tip));
+    let lit = resp.hovered() || resp.has_focus();
+    if clip.favorite || lit || card.contains_pointer() || card.has_focus() {
+        if plate {
+            let fill = Color32::from_rgba_unmultiplied(0x0E, 0x0F, 0x12, 225);
+            ui.painter().circle_filled(center, 13.0, fill);
+        }
+        let color = match (clip.favorite, lit) {
+            (true, _) => ACCENT_AMBER,
+            (false, true) => TEXT_PRIMARY,
+            (false, false) => TEXT_SECONDARY,
+        };
+        paint_icon(ui.painter(), rect.shrink(6.0), icon, color);
+        if resp.has_focus() {
+            ui.painter().circle_stroke(center, 13.0, Stroke::new(1.0_f32, ACCENT_AMBER));
+        }
+    }
+    resp.on_hover_text(tip).clicked()
+}
+
+fn clicked_action(clip: &ClipMetadata, card: &egui::Response, star: bool) -> LibraryAction {
+    if star {
+        LibraryAction::ToggleFavorite(clip.id.clone())
+    } else if card.clicked() {
+        LibraryAction::OpenClip(clip.id.clone())
+    } else {
+        LibraryAction::None
+    }
+}
+
+/// ` • #tag • #tag`, to go after other details. Empty without tags.
+fn tags_text(clip: &ClipMetadata) -> String {
+    clip.tags.iter().map(|t| format!(" • #{t}")).collect()
+}
+
 fn clip_card(
     ui: &mut Ui,
     clip: &ClipMetadata,
     width: f32,
     selected: bool,
     thumbs: &mut HashMap<PathBuf, TextureHandle>,
-) -> bool {
+) -> LibraryAction {
     let thumb_h = (width * 9.0 / 16.0).round();
     let (rect, resp) = ui.allocate_exact_size(vec2(width, thumb_h + CARD_FOOTER_H), Sense::click());
     resp.widget_info(|| {
@@ -333,19 +400,28 @@ fn clip_card(
     thumb_badge(ui, &duration, mono(11.0), TEXT_PRIMARY, BORDER_ACTIVE, corner, true);
 
     let text_w = width - 24.0;
-    let title = fit_text(ui, &clip.game, semibold(13.5), TEXT_PRIMARY, text_w);
+    // The file name says nothing the rest of the card doesn't, so only the user's titles show.
+    let (heading, game) = if FsLibraryStore::is_auto_title(&clip.title) {
+        (&clip.game, String::new())
+    } else {
+        (&clip.title, format!("{} • ", clip.game))
+    };
+    let title = fit_text(ui, heading, semibold(13.5), TEXT_PRIMARY, text_w);
     paint_text_left(ui, title, rect.left() + 12.0, thumb.bottom() + 19.0);
     let meta = format!(
-        "{} • {}",
+        "{game}{} • {}{}",
         format_bytes(clip.size_bytes),
-        format_when(clip.created_at, chrono::Local::now())
+        format_when(clip.created_at, chrono::Local::now()),
+        tags_text(clip)
     );
     let meta = fit_text(ui, &meta, mono(11.0), TEXT_SECONDARY, text_w);
     paint_text_left(ui, meta, rect.left() + 12.0, thumb.bottom() + 39.0);
 
     ui.painter()
         .rect_stroke(rect, 8.0, card_border(&resp, selected), StrokeKind::Inside);
-    resp.clicked()
+    let star = thumb.right_top() + vec2(-22.0, 22.0);
+    let star = favorite_star(ui, clip, &resp, star, true);
+    clicked_action(clip, &resp, star)
 }
 
 fn clip_row(
@@ -353,7 +429,7 @@ fn clip_row(
     clip: &ClipMetadata,
     selected: bool,
     thumbs: &mut HashMap<PathBuf, TextureHandle>,
-) -> bool {
+) -> LibraryAction {
     let (rect, resp) =
         ui.allocate_exact_size(vec2(ui.available_width(), LIST_ROW_H), Sense::click());
     resp.widget_info(|| {
@@ -367,7 +443,8 @@ fn clip_row(
 
     // Fixed right-hand columns, so values line up from row to row.
     let y = rect.center().y;
-    let mut x = rect.right() - 16.0;
+    let star = favorite_star(ui, clip, &resp, Pos2::new(rect.right() - 22.0, y), false);
+    let mut x = rect.right() - 48.0;
     for (text, col_w, color) in [
         (format_duration(clip.duration_secs), 64.0, TEXT_PRIMARY),
         (format_bytes(clip.size_bytes), 90.0, TEXT_SECONDARY),
@@ -392,7 +469,7 @@ fn clip_row(
     };
     let title = fit_text(
         ui,
-        &format!("{kind} • {}", clip.title),
+        &format!("{kind} • {}{}", clip.title, tags_text(clip)),
         FontId::proportional(12.0),
         TEXT_SECONDARY,
         text_w,
@@ -401,7 +478,7 @@ fn clip_row(
 
     ui.painter()
         .rect_stroke(rect, 6.0, card_border(&resp, selected), StrokeKind::Inside);
-    resp.clicked()
+    clicked_action(clip, &resp, star)
 }
 
 fn show_no_matches(ui: &mut Ui, filter: &mut LibraryFilterState) {
@@ -409,13 +486,14 @@ fn show_no_matches(ui: &mut Ui, filter: &mut LibraryFilterState) {
         ui.add_space((ui.available_height() * 0.3).max(24.0));
         ui.label(RichText::new("No clips match").font(semibold(18.0)).color(TEXT_PRIMARY));
         ui.label(
-            RichText::new("Try a different search, type or game.").color(TEXT_SECONDARY),
+            RichText::new("Try a different search or filter.").color(TEXT_SECONDARY),
         );
         ui.add_space(8.0);
         if secondary_button(ui, "Clear Filters").clicked() {
             filter.search_query.clear();
             filter.clip_type = ClipTypeFilter::All;
             filter.selected_game = None;
+            filter.favorites_only = false;
         }
     });
 }
@@ -440,7 +518,7 @@ pub fn show_library_grid(
         (1, LIST_ROW_H, 6.0)
     };
 
-    let mut opened = None;
+    let mut action = LibraryAction::None;
     ui.spacing_mut().item_spacing.y = gap;
     // Only rows on screen are laid out, so thumbnails load as they scroll into view.
     egui::ScrollArea::vertical()
@@ -453,26 +531,23 @@ pub fn show_library_grid(
                 ui.horizontal(|ui| {
                     for clip in &clips[start..end] {
                         let selected = filter.selected_clip_id.as_deref() == Some(clip.id.as_str());
-                        let clicked = if filter.grid_mode {
+                        let picked = if filter.grid_mode {
                             clip_card(ui, clip, grid_card_width(avail_w, cols), selected, thumbs)
                         } else {
                             clip_row(ui, clip, selected, thumbs)
                         };
-                        if clicked {
-                            opened = Some(clip.id.clone());
+                        if !matches!(picked, LibraryAction::None) {
+                            action = picked;
                         }
                     }
                 });
             }
         });
 
-    match opened {
-        Some(id) => {
-            filter.selected_clip_id = Some(id.clone());
-            LibraryAction::OpenClip(id)
-        }
-        None => LibraryAction::None,
+    if let LibraryAction::OpenClip(id) = &action {
+        filter.selected_clip_id = Some(id.clone());
     }
+    action
 }
 
 fn grid_card_width(avail_w: f32, cols: usize) -> f32 {
