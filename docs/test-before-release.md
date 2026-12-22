@@ -17,6 +17,8 @@ For the owner to go through once, when the features are done and before the firs
 - [ ] Play with a Discord or TeamSpeak call: game, voice and mic are on separate tracks.
 - [ ] Record for 30 minutes or more: picture and sound still match at the end.
 - [ ] Push-to-talk and the on-screen display, also in a game running as administrator.
+- [ ] Turn on 'Say "Metal, clip that"' and say it ten times, calmly and excitedly, with game sound on speakers and on a headset: count the clips. Then play and talk for an hour without saying it: no clips by themselves.
+- [ ] The same with push-to-talk: it works while the key is held, and not without.
 - [ ] Compare the game's frame rate with Metal TV on and off, and with the on-screen display on.
 
 ## Editing and sharing

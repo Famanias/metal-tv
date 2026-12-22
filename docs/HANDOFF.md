@@ -40,6 +40,7 @@ Never commit to `main`; it's merged only when the owner says so. The owner runs 
 
 - **Recorder** (`metal-daemon`): decisions are in `engine.rs`, tested with a pretend window. `main.rs` only connects hotkeys, IPC and threads.
 - **Audio**: files hold mix, game, voice, mic. `Engine::audio_sources` picks the sources; the mic is wrapped in `GatedMic`, which applies the noise gate and push-to-talk. `AudioPacer` corrects clock drift.
+- **Voice command** (`voice_clip.rs`, off by default): Windows' own speech recognition (SAPI) listens to the replay's `GatedMic` for "Metal, clip that", then does what the clip hotkey does. The `measure` test shows what changing its decoy phrases does.
 - **Recording**: writes `<clip>.recording`, remuxed to `.mp4` on stop. Leftovers are recovered when the recorder starts.
 - **Edits** (`metal-core/edit.rs`): cuts and blur are saved in `<clip>.mp4.edit.json`. The clip is never changed.
 - **Pictures** (`metal-ffmpeg/render.rs`): the one place that builds filters, for preview, exports and GIFs. Boxes are hidden first.
@@ -56,7 +57,7 @@ cargo test --workspace
 cd gallery; cargo test
 ```
 
-The last full run had 143 passes, no failures, and one test that's always ignored (it needs OpenSSL). Tests don't touch the real recorder, settings or clipboard. Three have failed once each on a busy PC and passed when repeated: `windows_encoder_can_run_the_replay_buffer`, `recording_survives_its_window_closing_and_a_crash`, and one in `capture_ring_tests`. They have time limits.
+The last full run had 155 passes, no failures, and two ignored tests: one needs OpenSSL, the other is the voice command's `measure`. Tests don't touch the real recorder, settings or clipboard. Three have failed once each on a busy PC and passed when repeated: `windows_encoder_can_run_the_replay_buffer`, `recording_survives_its_window_closing_and_a_crash`, and one in `capture_ring_tests`. They have time limits.
 
 To try things without touching the real setup:
 
@@ -73,6 +74,7 @@ Also run for real on this PC with everything merged: the recorder with a pretend
 
 - A real game, including one running as administrator with push-to-talk and the HUD. Frame rate with the HUD on.
 - Real Discord or TeamSpeak audio, and a 30-minute session (the longest was 7 minutes).
+- The voice command with a real person. It has only heard Windows' computer voices.
 - Any upload to a real service.
 - Setup.exe, an update, uninstalling, and both GitHub workflows. None has ever run.
 - The LGPL FFmpeg that releases would ship. AMD and Intel encoders.
