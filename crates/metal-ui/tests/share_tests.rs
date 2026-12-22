@@ -346,7 +346,8 @@ fn connection_problems_are_explained_and_nothing_goes_out_unencrypted() {
         stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n").unwrap();
         first[..n].to_vec()
     });
-    let error = send(&http_config(format!("https://localhost:{port}")), &secret, &file).unwrap_err();
+    // Not "localhost", which can also mean ::1: Windows may try that next and report its refusal.
+    let error = send(&http_config(format!("https://127.0.0.1:{port}")), &secret, &file).unwrap_err();
     assert!(error.contains("secure connection"), "{error}");
     let sent = seen.join().unwrap();
     assert_eq!(sent[0], 0x16, "a TLS hello, not a request");
