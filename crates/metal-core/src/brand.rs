@@ -13,5 +13,6 @@ pub const APPDATA_DIR_NAME: &str = "MetalTV";
 pub const PACK_ID: &str = "MetalTV-App";
 
 /// Public GitHub repository to get updates from, such as `https://github.com/owner/repo`. `None`
-/// turns update checks off completely. Leave it so while the repository is private.
+/// turns update checks off completely. Leave it so while the repository is private. A folder with
+/// release files also works, to try an update without publishing anything.
 pub const UPDATE_REPO: Option<&str> = None;

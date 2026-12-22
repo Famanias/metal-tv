@@ -10,7 +10,7 @@ use metal_core::ipc::{IpcRequest, IpcResponse};
 use metal_core::models::CaptureState;
 use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
 use std::time::{Duration, Instant};
-use velopack::sources::GithubSource;
+use velopack::sources::AutoSource;
 use velopack::{UpdateCheck, UpdateManager, VelopackAsset};
 use windows::core::HSTRING;
 use windows::Win32::Foundation::{CloseHandle, ERROR_FILE_NOT_FOUND};
@@ -75,7 +75,7 @@ impl Updates {
 
     pub fn from_release_feed() -> Self {
         Self::new(UPDATE_REPO.and_then(|repo| {
-            UpdateManager::new(GithubSource::new(repo, None, false), None, None).ok()
+            UpdateManager::new(AutoSource::new(repo), None, None).ok()
         }))
     }
 

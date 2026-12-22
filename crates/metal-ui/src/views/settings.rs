@@ -502,6 +502,11 @@ fn show_updates_card(
         form_row(ui, "Version", |ui| {
             ui.label(RichText::new(env!("CARGO_PKG_VERSION")).color(TEXT_SECONDARY));
         });
+        // FFmpeg's licence asks for this credit.
+        form_row(ui, "Made With", |ui| {
+            let credit = "Libraries from the FFmpeg project, under the LGPLv3";
+            ui.label(RichText::new(credit).color(TEXT_SECONDARY));
+        });
         if matches!(updates.status, UpdateStatus::Unavailable) {
             hint(ui, &updates.status.text());
             return;

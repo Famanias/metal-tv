@@ -1,0 +1,62 @@
+name: CI
+
+on:
+  push:
+    branches: ['**'] # not tags: the release workflow runs these checks itself
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+
+jobs:
+  check:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # A fixed version, so a new Rust release can't fail old code with new lints.
+      - name: Install Rust
+        run: |
+          rustup toolchain install 1.97.1 --profile minimal --component clippy
+          rustup default 1.97.1
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/v2' }}
+
+      # Tests encode with x264, which only the GPL build has. That's fine here: it isn't shipped.
+      # Windows Server leaves out Media Foundation, which the tests of its encoder need.
+      - name: Install FFmpeg and Media Foundation
+        run: |
+          choco install ffmpeg --version=8.1.2 --yes --no-progress
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Install-WindowsFeature Server-Media-Foundation
+          ffmpeg -hide_banner -version
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      # --show-output prints what passing tests say too. Tests that can't run here, for want of a
+      # sound device or graphics card, must print "SKIPPED: <why>" so it shows below.
+      - name: Tests
+        shell: pwsh
+        run: |
+          cargo test --workspace --locked --no-fail-fast -- --show-output | Tee-Object test.log
+          $failed = $LASTEXITCODE
+          $skipped = Select-String -Path test.log -Pattern 'SKIPPED: .*' | ForEach-Object { $_.Matches[0].Value } | Sort-Object -Unique
+          foreach ($line in $skipped) { "::notice title=Test skipped::$line" }
+          exit $failed
