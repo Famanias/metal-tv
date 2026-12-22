@@ -1,18 +1,18 @@
 # Metal TV: handoff
 
-State on 2026-12-22, after the v2 phases were merged into the local branch `v2`. The plan and its trade-offs are in [v2-plan.md](v2-plan.md), releasing is in [release.md](release.md), and the web gallery has its own [README](../gallery/README.md).
+State on 2026-12-22, after all v2 phases were merged into `main`. The plan and its trade-offs are in [v2-plan.md](v2-plan.md), releasing is in [release.md](release.md), and the web gallery has its own [README](../gallery/README.md).
 
 ## Where things are
 
 | Item | Place |
 |---|---|
 | Repository | `Famanias/metal-tv` on GitHub, private, no `LICENSE` file yet |
-| Main checkout | `E:\orca\workspaces\metal-tv`, branch `main` at `7765b23` (v1) |
-| Work checkout | `E:\orca\workspaces\metal-tv-v1`, branch `v2`, never pushed |
+| Main checkout | `E:\orca\workspaces\metal-tv`, branch `main` |
+| Work checkout | `E:\orca\workspaces\metal-tv-v1`, for work on branches. Its `target\release` is what the owner runs |
 | Settings and log | `%APPDATA%\MetalTV\config.toml`, `daemon.log` |
 | Tools | Rust 1.97.1, FFmpeg 8.1.2 (a GPL build, fine for development only) |
 
-Never commit to `main`; it's merged only when the owner says so. The programs the owner runs are the v1 build in `metal-tv-v1\target\release`. Build v2 with another `CARGO_TARGET_DIR` until they want it installed.
+Never commit to `main`; it's merged only when the owner says so. The owner runs v2 from `metal-tv-v1\target\release`, so build with another `CARGO_TARGET_DIR`. v1 and its settings are in `metal-tv-v1\target\v1-backup`.
 
 ## Commits to go back to
 
@@ -83,7 +83,7 @@ Also run for real on this PC with everything merged: the recorder with a pretend
 
 - The editor has no redo, and part edges can't be dragged.
 - GIFs aren't listed in the library; they're in `exports`.
-- Opening the app twice starts a second copy.
+- Velopack is a preview version, because the stable one uses a `zip` crate with known security holes.
 - Uninstalling, or running Setup over an installed copy, stops the recorder without warning. The recording can be recovered.
 
 ## For the owner to decide
@@ -91,6 +91,5 @@ Also run for real on this PC with everything merged: the recorder with a pretend
 1. Final name, and the installer ID `PACK_ID`. The ID can't change after the first release.
 2. Licence. `Cargo.toml` and the app say MIT, but there's no `LICENSE` file.
 3. Whether and when the repository goes public. `repository` in `Cargo.toml` points to one that isn't ours.
-4. Whether a second launch should show the window that's already open (recommended).
-5. Whether Discord's 20 MB limit should be adjustable for boosted servers.
-6. Code signing and an app icon.
+4. Whether Discord's 20 MB limit should be adjustable for boosted servers.
+5. Code signing and an app icon.
