@@ -182,7 +182,7 @@ pub fn show_titlebar(
                         26.0,
                         TEXT_SECONDARY,
                         egui::Color32::from_rgb(0xB4, 0x2B, 0x2B),
-                        "Close",
+                        "Quit",
                     );
                     if close.clicked() {
                         action = TitlebarAction::Close;

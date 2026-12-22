@@ -1,5 +1,5 @@
 use crate::audio_player::TrackMixer;
-use crate::ipc_client::BackgroundDaemonClient;
+use crate::ipc_client::{shut_down_recorder, BackgroundDaemonClient, DaemonIpcClient};
 use crate::jobs::{Desktop, ExportJob, JobQueue, JobState, Then};
 use crate::player::ClipPlayer;
 use crate::share::check_setup;
@@ -22,7 +22,7 @@ use crate::views::settings::{
     show_settings, show_settings_rail, SettingsAction, SettingsSection, SettingsUiState, RAIL_W,
 };
 use crate::views::storage_modal::{show_storage_modal, StorageModalAction};
-use crate::updates::{install_blocker, Updates};
+use crate::updates::{install_blocker, recorder_running, Updates};
 use crate::views::titlebar::{show_titlebar, TitlebarAction, TitlebarPage};
 use crate::views::update_bar::{show_update_bar, UpdateBarAction};
 use crate::views::viewer::{show_viewer, ViewerAction, ViewerState};
@@ -548,9 +548,20 @@ impl MetalApp {
         }
     }
 
+    /// Closes the app and, in `on_exit`, the recorder. Asks first if that would stop a job.
+    fn quit_or_ask(&mut self, ctx: &egui::Context) {
+        if self.jobs.busy() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            self.ask_quit = true;
+        } else {
+            self.quit(ctx);
+        }
+    }
+
     fn quit(&mut self, ctx: &egui::Context) {
         self.player = None;
         self.tray.remove();
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
 
@@ -706,11 +717,7 @@ impl MetalApp {
                         });
                     }
                 }
-                TrayCommand::Quit if self.jobs.busy() => {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                    self.ask_quit = true;
-                }
-                TrayCommand::Quit => self.quit(ctx),
+                TrayCommand::Quit => self.quit_or_ask(ctx),
             }
         }
         self.poll_updates(ctx);
@@ -769,15 +776,7 @@ impl MetalApp {
                         let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
                         ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
                     }
-                    TitlebarAction::Close => {
-                        if self.tray.is_active() {
-                            // Close-to-tray: hide window while keeping daemon & F8 active
-                            self.player = None;
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
-                        } else {
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                        }
-                    }
+                    TitlebarAction::Close => self.quit_or_ask(ctx),
                     TitlebarAction::None => {}
                 }
             });
@@ -1173,6 +1172,13 @@ impl eframe::App for MetalApp {
             _ => 1000,
         };
         ctx.request_repaint_after(std::time::Duration::from_millis(wait));
+    }
+
+    /// Closing the window, in any way, closes the recorder too.
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if self.ipc.is_enabled() && recorder_running() {
+            shut_down_recorder(DaemonIpcClient::default(), Duration::from_secs(2));
+        }
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {

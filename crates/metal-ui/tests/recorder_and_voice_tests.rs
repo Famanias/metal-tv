@@ -2,10 +2,11 @@ use metal_core::config::{AppConfig, GameAudio};
 use metal_core::ipc::{IpcRequest, IpcResponse};
 use metal_core::models::{CaptureState, CaptureStatus, VoiceStatus};
 use metal_daemon::ipc_server::run_ipc_server;
-use metal_ui::ipc_client::{replace_other_version, DaemonIpcClient};
+use metal_ui::ipc_client::{replace_other_version, shut_down_recorder, DaemonIpcClient};
 use metal_ui::views::settings::voice_state_label;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 /// Runs a pretend recorder until it's asked to shut down.
 fn recorder(pipe: &str, version: &'static str, recording: &Arc<AtomicBool>) {
@@ -59,6 +60,28 @@ fn recorder_from_another_version_is_replaced_once_it_stops_recording() {
 
     assert!(replace(), "nothing left to do");
     assert_eq!(started.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn closing_the_app_does_not_wait_for_a_long_recording_to_be_saved() {
+    let pipe = format!(r"\\.\pipe\metal-tv-test-{}", uuid::Uuid::new_v4().simple());
+    let saved = Arc::new(AtomicBool::new(false));
+    let (name, done) = (pipe.clone(), Arc::clone(&saved));
+    let server = std::thread::spawn(move || {
+        run_ipc_server(&name, Arc::default(), |req| {
+            if req == IpcRequest::Shutdown {
+                std::thread::sleep(Duration::from_secs(1));
+                done.store(true, Ordering::SeqCst);
+            }
+            IpcResponse::Ok
+        });
+    });
+    let started = Instant::now();
+    shut_down_recorder(DaemonIpcClient::new(pipe), Duration::from_millis(300));
+    assert!(started.elapsed() < Duration::from_millis(900));
+    assert!(!saved.load(Ordering::SeqCst), "still saving");
+    server.join().unwrap();
+    assert!(saved.load(Ordering::SeqCst), "saved after the app stopped waiting");
 }
 
 #[test]

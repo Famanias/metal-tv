@@ -208,7 +208,7 @@ pub fn stop_recorder(
 }
 
 /// The recorder holds this mutex until everything is saved.
-fn recorder_running() -> bool {
+pub fn recorder_running() -> bool {
     match unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, &HSTRING::from(DAEMON_MUTEX_NAME)) } {
         Ok(handle) => {
             let _ = unsafe { CloseHandle(handle) };

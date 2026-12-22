@@ -1,3 +1,4 @@
+use crate::updates::recorder_running;
 use crate::win_shell::spawn_sibling_daemon;
 use metal_core::brand::IPC_PIPE_NAME;
 use metal_core::ipc::{send_request, IpcRequest, IpcResponse};
@@ -30,6 +31,35 @@ impl DaemonIpcClient {
 pub fn daemon_is_reachable() -> bool {
     let client = DaemonIpcClient::default();
     matches!(client.send(&IpcRequest::Ping), Ok(IpcResponse::Pong { .. }))
+}
+
+/// Starts the recorder that came with this app, unless one is running. One that's still saving
+/// after the app was closed has to finish first.
+pub fn start_recorder() {
+    while recorder_running() {
+        if daemon_is_reachable() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let _ = spawn_sibling_daemon();
+}
+
+/// Tells the recorder to save what it's recording and close. Waits at most `patience`: after that
+/// it finishes by itself, however long a recording takes to save.
+pub fn shut_down_recorder(client: DaemonIpcClient, patience: Duration) {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        // The pipe is taken for a moment whenever something else asks.
+        for _ in 0..20 {
+            if client.send(&IpcRequest::Shutdown).is_ok() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let _ = tx.send(());
+    });
+    let _ = rx.recv_timeout(patience);
 }
 
 /// Swaps a recorder left running by another version of the app for the one that came with this
@@ -97,6 +127,10 @@ impl BackgroundDaemonClient {
             })),
             tx: None,
         }
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        self.tx.is_some()
     }
 
     pub fn spawn(pipe_name: String, start: fn() -> Result<(), String>) -> Self {

@@ -2,7 +2,7 @@
 
 use metal_core::brand::APP_NAME;
 use metal_ui::app::{ActiveRoute, MetalApp};
-use metal_ui::ipc_client::daemon_is_reachable;
+use metal_ui::ipc_client::start_recorder;
 use metal_ui::jobs::Then;
 use metal_ui::qa_seed::seed_qa_clips;
 use metal_ui::startup::{
@@ -11,7 +11,6 @@ use metal_ui::startup::{
 };
 use metal_ui::updates::{remove_startup_entry, UpdateStatus};
 use metal_ui::views::settings::SettingsSection;
-use metal_ui::win_shell::spawn_sibling_daemon;
 use std::path::PathBuf;
 use windows::core::w;
 
@@ -42,9 +41,9 @@ fn main() -> eframe::Result<()> {
         return Ok(());
     }
 
-    // Auto-start sibling metal-daemon.exe on normal launch so F8 hotkey & replay buffer work immediately.
-    if qa_screen.is_none() && !daemon_is_reachable() {
-        let _ = spawn_sibling_daemon();
+    // Test folders and QA screens never touch the recorder.
+    if normal {
+        std::thread::spawn(start_recorder);
     }
 
     let options = eframe::NativeOptions {
