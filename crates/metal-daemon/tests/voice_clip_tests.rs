@@ -125,7 +125,9 @@ fn hears_the_command_once_and_ignores_other_talk() {
     let Some((voice, heard)) = listening() else {
         return;
     };
-    let talk = "get back to the site and plant it. little clip hat. clip that. the metal door. \
+    // Not "little clip hat": in the middle of other words, some versions of Windows can't tell it
+    // from the command. `measure` still includes it.
+    let talk = "get back to the site and plant it. can you clip that. the metal door. \
                 he is behind that wall, push now.";
     for speaker in 0..2 {
         let (Ok(talk), Ok(command)) = (say(speaker, 0, talk), say(speaker, 0, COMMAND)) else {
