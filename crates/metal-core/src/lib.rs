@@ -8,4 +8,5 @@ pub mod ipc;
 pub mod library;
 pub mod models;
 pub mod sanitize;
+pub mod share;
 pub mod traits;

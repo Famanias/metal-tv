@@ -1,5 +1,7 @@
 use crate::icons::VectorIcon;
-use crate::theme::{format_bytes, mono, semibold, TEXT_PRIMARY, TEXT_SECONDARY};
+use crate::theme::{
+    format_bytes, mono, semibold, STATUS_DANGER, TEXT_PRIMARY, TEXT_SECONDARY,
+};
 use crate::widgets::{
     elide_middle, form_row, hint, modal, primary_button, secondary_button, toggle, Button,
     ButtonKind,
@@ -19,6 +21,7 @@ pub fn show_storage_modal(
     clips_dir: &str,
     used_bytes: u64,
     capped_bytes: u64,
+    protected_bytes: u64,
     clip_count: usize,
     cap_gb: &mut Option<u32>,
 ) -> StorageModalAction {
@@ -51,9 +54,22 @@ pub fn show_storage_modal(
         match cap_gb {
             Some(gb) => hint(
                 ui,
-                &format!("When Metal TV's own clips pass {gb} GB, the oldest are permanently deleted. Other videos in this folder are never touched."),
+                &format!("When Metal TV's own clips pass {gb} GB, the oldest are permanently deleted. Favorites and other videos in this folder are never touched."),
             ),
             None => hint(ui, "Clips are kept until you delete them."),
+        }
+
+        let limit = cap_gb.map(|gb| u64::from(gb) * 1024 * 1024 * 1024);
+        let stuck = limit.is_some_and(|limit| protected_bytes > limit);
+        if stuck {
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(format!(
+                    "Your favorites and newest clip use {}, more than the limit, so nothing is being deleted. Raise the limit or remove some favorites.",
+                    format_bytes(protected_bytes)
+                ))
+                .color(STATUS_DANGER),
+            );
         }
 
         ui.add_space(14.0);
@@ -62,10 +78,14 @@ pub fn show_storage_modal(
             if ui.add(open).clicked() {
                 action = StorageModalAction::OpenFolder;
             }
-            let over = cap_gb.is_some_and(|gb| capped_bytes > u64::from(gb) * 1024 * 1024 * 1024);
-            ui.add_enabled_ui(over, |ui| {
+            let over = limit.is_some_and(|limit| capped_bytes > limit);
+            ui.add_enabled_ui(over && !stuck, |ui| {
                 if secondary_button(ui, "Clean Up Now")
-                    .on_disabled_hover_text("The library is within its limit")
+                    .on_disabled_hover_text(if stuck {
+                        "Only favorites and the newest clip are left to delete"
+                    } else {
+                        "The library is within its limit"
+                    })
                     .clicked()
                 {
                     action = StorageModalAction::EnforceCapNow;

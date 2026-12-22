@@ -6,6 +6,7 @@ use crate::theme::{
 };
 use crate::tray::{TrayCommand, TrayHandle};
 use crate::views::delete_modal::{show_delete_modal, DeleteModalAction};
+use crate::views::details::{add_tag, show_details, ClipEdit};
 use crate::views::empty_state::{show_empty_state, EmptyStateAction};
 use crate::views::library::{
     filter_clips, show_library_grid, show_library_toolbar, LibraryAction, LibraryFilterState,
@@ -22,7 +23,7 @@ use crate::win_shell::{
 };
 use metal_core::config::{default_config_path, AppConfig};
 use metal_core::ipc::IpcRequest;
-use metal_core::library::FsLibraryStore;
+use metal_core::library::{protected_bytes, FsLibraryStore};
 use metal_core::models::{AudioTrack, CaptureStatus, ClipMetadata, ExportRequest, TrackKind};
 use metal_core::sanitize::resolve_unique_path;
 use metal_core::traits::LibraryStore;
@@ -44,6 +45,17 @@ pub enum ActiveRoute {
 
 pub type FolderPickerHook = Box<dyn Fn(Option<&std::path::Path>) -> Result<Option<PathBuf>, String>>;
 
+/// Copies what was read from the video file, and nothing the user can edit.
+fn copy_file_details(to: &mut ClipMetadata, from: &ClipMetadata) {
+    to.duration_secs = from.duration_secs;
+    to.width = from.width;
+    to.height = from.height;
+    to.fps = from.fps;
+    to.size_bytes = from.size_bytes;
+    to.tracks.clone_from(&from.tracks);
+    to.thumbnail_path.clone_from(&from.thumbnail_path);
+}
+
 pub struct MetalApp {
     pub config: AppConfig,
     pub config_path: PathBuf,
@@ -55,6 +67,10 @@ pub struct MetalApp {
     pub used_bytes: u64,
     /// The part of `used_bytes` the storage limit applies to: clips Metal TV made.
     pub capped_bytes: u64,
+    /// The part of `capped_bytes` that may not be deleted.
+    pub protected_bytes: u64,
+    /// Something that went wrong away from any screen that could show it.
+    pub notice: Option<String>,
     reload_rx: Option<std::sync::mpsc::Receiver<Vec<ClipMetadata>>>,
     pub route: ActiveRoute,
     pub filter: LibraryFilterState,
@@ -110,6 +126,8 @@ impl MetalApp {
             clips: Vec::new(),
             used_bytes: 0,
             capped_bytes: 0,
+            protected_bytes: 0,
+            notice: None,
             reload_rx: None,
             route: ActiveRoute::Library,
             filter: LibraryFilterState::default(),
@@ -192,7 +210,11 @@ impl MetalApp {
                     changed = true;
                 }
                 if changed {
-                    let _ = store.save_sidecar(&clip);
+                    // The clip may have been edited or deleted since the library was read.
+                    let _ = store.update_clip(&clip.file_path, |saved| {
+                        saved.id.clone_from(&clip.id);
+                        copy_file_details(saved, &clip);
+                    });
                     if tx.send(clip).is_err() {
                         // A newer reload has taken over.
                         break;
@@ -241,6 +263,45 @@ impl MetalApp {
         self.used_bytes = self.clips.iter().map(|c| c.size_bytes).sum();
         let ours = self.clips.iter().filter(|c| c.made_by_us);
         self.capped_bytes = ours.map(|c| c.size_bytes).sum();
+        self.protected_bytes = protected_bytes(&self.clips);
+    }
+
+    /// Makes a change the user asked for, on disk first and then in the list.
+    pub fn edit_clip(&mut self, clip_id: &str, edit: ClipEdit) {
+        let Some(idx) = self.clips.iter().position(|c| c.id == clip_id) else {
+            return;
+        };
+        let path = self.clips[idx].file_path.clone();
+        let result = if let ClipEdit::Title(title) = &edit {
+            // Release the file before renaming it. The viewer opens it again on the next frame.
+            self.player = None;
+            self.store.rename_clip(&self.clips[idx], title)
+        } else {
+            self.store.update_clip(&path, |c| {
+                c.id = clip_id.to_owned();
+                match edit {
+                    ClipEdit::Favorite(on) => c.favorite = on,
+                    ClipEdit::AddTag(tag) => add_tag(&mut c.tags, &tag),
+                    ClipEdit::RemoveTag(tag) => c.tags.retain(|t| *t != tag),
+                    ClipEdit::Title(_) => {}
+                }
+            })
+        };
+        let failed = match result {
+            Ok(saved) => {
+                self.clips[idx] = saved;
+                self.count_storage();
+                false
+            }
+            Err(e) => {
+                self.notice = Some(format!("Couldn't save the change: {e}"));
+                true
+            }
+        };
+        // A reload already under way may have read this clip before the change.
+        if failed || self.reload_rx.is_some() {
+            self.reload_library();
+        }
     }
 
     pub fn open_clip_viewer(&mut self, clip_id: &str) {
@@ -255,7 +316,11 @@ impl MetalApp {
                             self.clips[idx].height = probe.height;
                             self.clips[idx].fps = probe.fps;
                             self.clips[idx].tracks = probe.tracks;
-                            let _ = self.store.save_sidecar(&self.clips[idx]);
+                            let probed = self.clips[idx].clone();
+                            let _ = self.store.update_clip(&probed.file_path, |saved| {
+                                saved.id.clone_from(&probed.id);
+                                copy_file_details(saved, &probed);
+                            });
                         }
                     }
                 }
@@ -421,7 +486,7 @@ impl MetalApp {
                     .iter_mut()
                     .find(|c| c.file_path == updated.file_path)
                 {
-                    *existing = updated.clone();
+                    copy_file_details(existing, &updated);
                     // If this clip is currently open in Viewer with an old 0s duration, update trim_end
                     if let Some(vs) = self.viewer.as_mut() {
                         if vs.clip_id == existing.id && vs.trim_end_secs < 1.0 && existing.duration_secs > 1.0 {
@@ -564,6 +629,7 @@ impl MetalApp {
                             &dir_label,
                             self.used_bytes,
                             self.capped_bytes,
+                            self.protected_bytes,
                             self.config.storage_cap_gb,
                         ) {
                             self.show_storage_modal = true;
@@ -602,10 +668,13 @@ impl MetalApp {
                         }
                     } else {
                         let visible = filter_clips(&self.clips, &self.filter);
-                        if let LibraryAction::OpenClip(id) =
-                            show_library_grid(ui, &visible, &mut self.filter, &mut self.thumbs)
-                        {
-                            self.open_clip_viewer(&id);
+                        match show_library_grid(ui, &visible, &mut self.filter, &mut self.thumbs) {
+                            LibraryAction::OpenClip(id) => self.open_clip_viewer(&id),
+                            LibraryAction::ToggleFavorite(id) => {
+                                let on = self.clips.iter().any(|c| c.id == id && !c.favorite);
+                                self.edit_clip(&id, ClipEdit::Favorite(on));
+                            }
+                            _ => {}
                         }
                     }
                 }
@@ -626,6 +695,18 @@ impl MetalApp {
                                 clip.tracks.iter().map(|t| t.stream).collect(),
                                 Arc::clone(&self.mixer),
                             ));
+                            // Renaming the clip reopens it: carry on from the same moment.
+                            if let Some(player) = self.player.as_mut().filter(|_| vs.playhead_secs > 0.0) {
+                                if !vs.playing {
+                                    player.stop_playback();
+                                }
+                                player.seek(
+                                    vs.playhead_secs,
+                                    vs.trim_start_secs,
+                                    vs.trim_end_secs,
+                                    vs.looping,
+                                );
+                            }
                         }
                         self.mixer.set_tracks(&vs.tracks);
 
@@ -649,6 +730,7 @@ impl MetalApp {
                             .as_ref()
                             .map_or(&[][..], |p| p.filmstrip_textures.as_slice());
 
+                        let edit = show_details(ui, &clip, vs);
                         let act = show_viewer(
                             ui,
                             ctx,
@@ -692,6 +774,9 @@ impl MetalApp {
                                 self.share_status = None;
                             }
                             ViewerAction::None => {}
+                        }
+                        if let Some(edit) = edit {
+                            self.edit_clip(&clip.id, edit);
                         }
                     } else {
                         self.player = None;
@@ -798,6 +883,7 @@ impl MetalApp {
                 &dir_str,
                 self.used_bytes,
                 self.capped_bytes,
+                self.protected_bytes,
                 self.clips.len(),
                 &mut self.config.storage_cap_gb,
             ) {

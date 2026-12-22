@@ -36,6 +36,9 @@ pub enum VectorIcon {
     HardDrive,
     Search,
     ChevronDown,
+    Star,
+    StarFilled,
+    Upload,
 }
 
 /// Draws the 6-blade aperture brand mark: a ring with blade edges running off a hexagonal opening.
@@ -261,6 +264,30 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: VectorIcon, color: 
             path(&[(15.5, 15.5), (21.0, 21.0)]);
         }
         VectorIcon::ChevronDown => path(&[(6.0, 9.0), (12.0, 15.0), (18.0, 9.0)]),
+        VectorIcon::Star | VectorIcon::StarFilled => {
+            let corner = |i: usize| {
+                let r = if i % 2 == 0 { 9.5 } else { 4.2 };
+                let a = i as f32 * TAU / 10.0 - PI / 2.0;
+                (12.0 + r * a.cos(), 12.6 + r * a.sin())
+            };
+            let points: Vec<(f32, f32)> = (0..10).map(corner).collect();
+            if icon == VectorIcon::StarFilled {
+                // A star isn't convex, so it's filled as a fan of triangles.
+                let mut fan = egui::Mesh::default();
+                fan.colored_vertex(at(12.0, 12.6), color);
+                for (i, &(x, y)) in (0u32..).zip(&points) {
+                    fan.colored_vertex(at(x, y), color);
+                    fan.add_triangle(0, i + 1, (i + 1) % 10 + 1);
+                }
+                painter.add(fan);
+            }
+            closed(&points);
+        }
+        VectorIcon::Upload => {
+            path(&[(12.0, 16.0), (12.0, 4.0)]);
+            path(&[(7.0, 9.0), (12.0, 4.0), (17.0, 9.0)]);
+            path(&[(4.0, 15.0), (4.0, 20.0), (20.0, 20.0), (20.0, 15.0)]);
+        }
     }
 }
 

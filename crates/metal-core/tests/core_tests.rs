@@ -6,7 +6,7 @@ use metal_core::brand::{
 use metal_core::config::AppConfig;
 use metal_core::games::GameDetector;
 use metal_core::ipc::{decode_ndjson, encode_ndjson, IpcRequest, IpcResponse};
-use metal_core::library::FsLibraryStore;
+use metal_core::library::{CapOutcome, FsLibraryStore};
 use metal_core::models::{CaptureStatus, ClipMetadata, EncoderKind, ResolutionPreset};
 use metal_core::sanitize::{build_clip_filename, resolve_unique_path, sanitize_filename_segment};
 use metal_core::traits::LibraryStore;
@@ -161,7 +161,7 @@ fn library_store_scan_rename_delete_and_cap() {
 
     // Enforce cap of 2500 bytes -> should evict oldest clip (id-1)
     let evicted = store.enforce_storage_cap(2500).unwrap();
-    assert_eq!(evicted, 1);
+    assert_eq!(evicted, CapOutcome::Deleted(1));
     assert_eq!(store.list_clips().unwrap().len(), 1);
 }
 
@@ -215,10 +215,11 @@ fn storage_cap_never_deletes_videos_metal_tv_did_not_make() {
         }
     }
 
-    assert_eq!(store.enforce_storage_cap(2500).unwrap(), 1, "3000 bytes of ours");
+    let outcome = store.enforce_storage_cap(2500).unwrap();
+    assert_eq!(outcome, CapOutcome::Deleted(1), "3000 bytes of ours");
     assert!(!old.exists() && mid.exists() && new.exists());
-    // Even an impossible limit keeps the newest clip and everything that isn't ours.
-    store.enforce_storage_cap(0).unwrap();
+    // A limit only the newest clip fits in keeps that one and everything that isn't ours.
+    store.enforce_storage_cap(1000).unwrap();
     assert!(!mid.exists() && new.exists() && wedding.exists() && holiday.exists());
 }
 

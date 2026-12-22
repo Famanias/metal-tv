@@ -47,6 +47,8 @@ pub fn seed_qa_clips(dir: &Path) -> Result<Vec<ClipMetadata>, String> {
             is_full_recording: is_session,
             tracks: AudioTrack::from_names(&["Full Mix", "Game Audio", "Voice Chat", "Microphone"]),
             made_by_us: true,
+            favorite: idx == 2,
+            tags: if idx == 2 { vec!["clutch".into(), "ranked".into()] } else { vec![] },
             ..ClipMetadata::default()
         };
         store.save_sidecar(&clip).map_err(|e| e.to_string())?;
