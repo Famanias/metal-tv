@@ -88,7 +88,7 @@ Also run for real on this PC with everything merged: the recorder with a pretend
 
 ## For the owner to decide
 
-1. Final name, and the installer ID `PACK_ID`. The ID can't change after the first release.
+1. The installer ID `PACK_ID`. It can't change after the first release.
 2. Licence. `Cargo.toml` and the app say MIT, but there's no `LICENSE` file.
 3. Whether Discord's 20 MB limit should be adjustable for boosted servers.
-4. Code signing and an app icon.
+4. Code signing.

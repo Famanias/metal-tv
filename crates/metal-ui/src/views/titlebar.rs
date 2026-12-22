@@ -127,7 +127,7 @@ pub fn show_titlebar(
                 ui.set_height(28.0);
 
                 if matches!(page, TitlebarPage::Library) {
-                    paint_brand_mark(ui, 22.0);
+                    paint_brand_mark(ui, 26.0);
                     ui.label(
                         RichText::new(APP_NAME.to_uppercase())
                             .font(semibold(14.0))

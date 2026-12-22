@@ -56,16 +56,10 @@ fn prep_share_platform_presets_match_spec() {
 }
 
 #[test]
-fn tray_aperture_icon_and_menu_mapping_work() {
-    let rgba = metal_ui::tray::build_aperture_icon_rgba();
-    let expected_len = (metal_ui::tray::TRAY_ICON_SIZE * metal_ui::tray::TRAY_ICON_SIZE * 4) as usize;
-    assert_eq!(rgba.len(), expected_len);
-    // Center pixel should be opaque amber (#F59E0B)
-    let center = ((16 * 32 + 16) * 4) as usize;
-    assert_eq!(rgba[center], 0xF5);
-    assert_eq!(rgba[center + 1], 0x9E);
-    assert_eq!(rgba[center + 2], 0x0B);
-    assert_eq!(rgba[center + 3], 0xFF);
+fn app_icon_and_tray_menu_mapping_work() {
+    let icon = eframe::icon_data::from_png_bytes(metal_core::brand::ICON_PNG).unwrap();
+    assert_eq!((icon.width, icon.height), (256, 256));
+    assert_eq!(icon.rgba[3], 0, "the corners are see-through");
 
     let open_id = tray_icon::menu::MenuId::new("open");
     let save_id = tray_icon::menu::MenuId::new("save");

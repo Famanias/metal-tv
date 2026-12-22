@@ -1,3 +1,5 @@
+<img src="assets/metal-tv.png" width="96" alt="">
+
 # Metal TV
 
 Open-source, local-first, pure-Rust Windows desktop game clipping and recording tool.

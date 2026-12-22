@@ -3,9 +3,8 @@ use crate::win_shell::restore_main_window;
 use metal_core::brand::APP_NAME;
 use std::sync::{Arc, Mutex};
 use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
+use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSMICON};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
-
-pub const TRAY_ICON_SIZE: u32 = 32;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayCommand {
@@ -13,47 +12,6 @@ pub enum TrayCommand {
     SaveReplay,
     ToggleRecording,
     Quit,
-}
-
-/// Generates a crisp 32x32 RGBA bitmap of the Metal TV amber 6-blade aperture mark.
-pub fn build_aperture_icon_rgba() -> Vec<u8> {
-    let w = TRAY_ICON_SIZE as i32;
-    let h = TRAY_ICON_SIZE as i32;
-    let mut rgba = vec![0u8; (w * h * 4) as usize];
-    let cx = (w as f32 - 1.0) * 0.5;
-    let cy = (h as f32 - 1.0) * 0.5;
-
-    for y in 0..h {
-        for x in 0..w {
-            let dx = x as f32 - cx;
-            let dy = y as f32 - cy;
-            let dist = (dx * dx + dy * dy).sqrt();
-            let idx = ((y * w + x) * 4) as usize;
-
-            if dist <= 14.5 {
-                // Dark circular backing (#121419)
-                rgba[idx..idx + 4].copy_from_slice(&[0x12, 0x14, 0x19, 0xFF]);
-
-                // Outer amber ring (#F59E0B)
-                if (11.2..=14.2).contains(&dist) {
-                    rgba[idx..idx + 4].copy_from_slice(&[0xF5, 0x9E, 0x0B, 0xFF]);
-                } else if dist <= 4.0 {
-                    // Center amber core
-                    rgba[idx..idx + 4].copy_from_slice(&[0xF5, 0x9E, 0x0B, 0xFF]);
-                } else if (4.8..=11.0).contains(&dist) {
-                    // 6 angled aperture blades
-                    let angle = dy.atan2(dx).rem_euclid(std::f32::consts::TAU);
-                    let sector = (angle / (std::f32::consts::TAU / 6.0)).fract();
-                    // Slight spiral offset with radius
-                    let blade_pos = (sector + (dist - 4.8) * 0.035).fract();
-                    if blade_pos < 0.22 {
-                        rgba[idx..idx + 4].copy_from_slice(&[0xF1, 0xF3, 0xF5, 0xFF]);
-                    }
-                }
-            }
-        }
-    }
-    rgba
 }
 
 pub fn map_menu_id(
@@ -125,8 +83,10 @@ impl TrayHandle {
         let _ = menu.append(&PredefinedMenuItem::separator());
         let _ = menu.append(&quit_item);
 
-        let rgba = build_aperture_icon_rgba();
-        let icon = Icon::from_rgba(rgba, TRAY_ICON_SIZE, TRAY_ICON_SIZE)
+        // The size the tray shows, so Windows doesn't have to shrink a bigger one.
+        let side = unsafe { GetSystemMetrics(SM_CXSMICON) } as u32;
+        let icon = Icon::from_resource(1, Some((side, side)))
+            .inspect_err(|e| tracing::warn!("No tray icon: {e}"))
             .ok()
             .and_then(|ic| {
                 TrayIconBuilder::new()

@@ -2,6 +2,8 @@
 //! All user-visible product names, folder names, pipe names, and mutex names live here.
 
 pub const APP_NAME: &str = "Metal TV";
+/// 256 x 256. The programs, tray and installer use `packaging/metal-tv.ico`, the same picture.
+pub const ICON_PNG: &[u8] = include_bytes!("../../../assets/metal-tv.png");
 pub const SAVE_DIR_NAME: &str = "Metal TV";
 pub const IPC_PIPE_NAME: &str = r"\\.\pipe\metal-tv-daemon-v1";
 pub const DAEMON_MUTEX_NAME: &str = "Global\\MetalTvDaemonV1Mutex";

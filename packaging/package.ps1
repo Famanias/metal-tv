@@ -50,5 +50,5 @@ if ($SkipPack) { "Ready to try in $app"; return }
 
 # Per-user Setup.exe only: an MSI could install for everyone, and then updating needs an administrator.
 & $Vpk pack --packId (Get-Brand PACK_ID) --packTitle (Get-Brand APP_NAME) --packAuthors (Get-Brand APP_NAME) `
-    --packVersion $version --packDir $app --mainExe metal-ui.exe --channel win --outputDir "$out/releases"
+    --packVersion $version --packDir $app --mainExe metal-ui.exe --icon packaging/metal-tv.ico --channel win --outputDir "$out/releases"
 if ($LASTEXITCODE) { throw 'vpk pack failed' }

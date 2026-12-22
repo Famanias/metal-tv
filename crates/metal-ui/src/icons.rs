@@ -2,7 +2,10 @@ use crate::theme::{
     ACCENT_AMBER, ACCENT_TINT, BG_CONTROL, BG_HOVER, BORDER_SUBTLE, STATUS_DANGER, STATUS_LIVE,
     TEXT_PRIMARY, TEXT_SECONDARY,
 };
-use egui::{Color32, Pos2, Rect, Stroke, Ui};
+use egui::{
+    Color32, ColorImage, Pos2, Rect, Stroke, TextureFilter, TextureHandle, TextureOptions, Ui,
+};
+use metal_core::brand::ICON_PNG;
 use std::f32::consts::{PI, TAU};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,24 +51,24 @@ pub enum VectorIcon {
     Plus,
 }
 
-/// Draws the 6-blade aperture brand mark: a ring with blade edges running off a hexagonal opening.
+/// The app's icon.
 pub fn paint_brand_mark(ui: &mut Ui, size: f32) -> egui::Response {
+    let id = egui::Id::new("brand_mark");
+    let texture = ui.data(|d| d.get_temp::<TextureHandle>(id)).or_else(|| {
+        let picture = image::load_from_memory(ICON_PNG).ok()?.into_rgba8();
+        let size = [picture.width() as usize, picture.height() as usize];
+        let picture = ColorImage::from_rgba_unmultiplied(size, &picture);
+        let smooth = TextureOptions {
+            mipmap_mode: Some(TextureFilter::Linear),
+            ..TextureOptions::LINEAR
+        };
+        let texture = ui.ctx().load_texture("brand_mark", picture, smooth);
+        ui.data_mut(|d| d.insert_temp(id, texture.clone()));
+        Some(texture)
+    });
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
-    let p = ui.painter();
-    let c = rect.center();
-    let r = size * 0.46;
-    let stroke = Stroke::new(1.6_f32, TEXT_PRIMARY);
-    p.circle_stroke(c, r, stroke);
-
-    let vertex = |i: i32| c + egui::Vec2::angled(i as f32 * TAU / 6.0) * (r * 0.5);
-    for i in 0..6 {
-        let from = vertex(i);
-        let dir = (vertex(i + 1) - from).normalized();
-        // Extend the hexagon edge until it meets the ring.
-        let rel = from - c;
-        let b = rel.dot(dir);
-        let reach = -b + (b * b - rel.length_sq() + r * r).max(0.0).sqrt();
-        p.line_segment([from, from + dir * reach], stroke);
+    if let Some(texture) = texture {
+        egui::Image::new(&texture).paint_at(ui, rect);
     }
     resp
 }

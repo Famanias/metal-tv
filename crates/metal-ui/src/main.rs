@@ -1,6 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use metal_core::brand::APP_NAME;
+use metal_core::brand::{APP_NAME, ICON_PNG};
 use metal_ui::app::{ActiveRoute, MetalApp};
 use metal_ui::ipc_client::start_recorder;
 use metal_ui::jobs::Then;
@@ -50,6 +50,7 @@ fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(APP_NAME)
+            .with_icon(eframe::icon_data::from_png_bytes(ICON_PNG).unwrap_or_default())
             .with_inner_size(USUAL_SIZE)
             .with_min_inner_size(MIN_SIZE)
             .with_decorations(false)

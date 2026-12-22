@@ -1,7 +1,8 @@
 use fontdue::{Font, FontSettings};
+use metal_core::brand::ICON_PNG;
 use std::path::Path;
 use tiny_skia::{
-    Color, FillRule, LineCap, Paint, PathBuilder, Pixmap, Rect, Stroke, Transform,
+    Color, ColorU8, FillRule, LineCap, Paint, PathBuilder, Pixmap, PixmapPaint, Rect, Stroke, Transform,
 };
 
 pub const TOAST_WIDTH: u32 = 340;
@@ -149,6 +150,18 @@ pub fn fit_text(font: &Font, text: &str, size_px: f32, max_width: f32) -> String
 }
 
 /// Renders the corner toast into a premultiplied RGBA `Pixmap` (340x72).
+/// Shrunk with a good filter: tiny-skia's own is rough this far down.
+fn draw_app_icon(pixmap: &mut Pixmap, x: i32, y: i32, side: u32) {
+    let Ok(icon) = image::load_from_memory(ICON_PNG) else { return };
+    let icon = icon.resize_exact(side, side, image::imageops::FilterType::Lanczos3).into_rgba8();
+    let Some(mut small) = Pixmap::new(side, side) else { return };
+    for (to, from) in small.pixels_mut().iter_mut().zip(icon.pixels()) {
+        let [r, g, b, a] = from.0;
+        *to = ColorU8::from_rgba(r, g, b, a).premultiply();
+    }
+    pixmap.draw_pixmap(x, y, small.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+}
+
 pub fn render_toast(content: &ToastContent) -> Pixmap {
     let mut pixmap = Pixmap::new(TOAST_WIDTH, TOAST_HEIGHT).expect("valid pixmap size");
 
@@ -203,48 +216,7 @@ pub fn render_toast(content: &ToastContent) -> Pixmap {
         );
     }
 
-    // 6-blade aperture icon inside tile
-    let cx = 38.0f32;
-    let cy = 36.0f32;
-    let r_outer = 11.5f32;
-    let r_inner = 4.8f32;
-    if let Some(ring) = PathBuilder::from_circle(cx, cy, r_outer) {
-        let mut paint = Paint::default();
-        paint.set_color(Color::from_rgba8(0x93, 0x9B, 0xA8, 0xFF));
-        paint.anti_alias = true;
-        pixmap.stroke_path(
-            &ring,
-            &paint,
-            &Stroke {
-                width: 2.0,
-                ..Stroke::default()
-            },
-            Transform::identity(),
-            None,
-        );
-    }
-    for i in 0..6 {
-        let a = (i as f32) * std::f32::consts::TAU / 6.0;
-        let mut pb = PathBuilder::new();
-        pb.move_to(cx + a.cos() * r_inner, cy + a.sin() * r_inner);
-        pb.line_to(cx + (a + 0.42).cos() * r_outer, cy + (a + 0.42).sin() * r_outer);
-        if let Some(blade) = pb.finish() {
-            let mut paint = Paint::default();
-            paint.set_color(Color::from_rgba8(0x93, 0x9B, 0xA8, 0xFF));
-            paint.anti_alias = true;
-            pixmap.stroke_path(
-                &blade,
-                &paint,
-                &Stroke {
-                    width: 1.8,
-                    line_cap: LineCap::Round,
-                    ..Stroke::default()
-                },
-                Transform::identity(),
-                None,
-            );
-        }
-    }
+    draw_app_icon(&mut pixmap, 20, 18, 36);
 
     // Outcome dot on bottom-right of icon: amber tick, or red cross if it failed
     if let Some(dot) = PathBuilder::from_circle(48.0, 46.0, 6.5) {
