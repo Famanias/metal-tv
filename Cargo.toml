@@ -7,6 +7,7 @@ members = [
     "crates/metal-toast",
     "crates/metal-ui",
 ]
+exclude = ["gallery"]
 
 [workspace.package]
 version = "0.1.0"
