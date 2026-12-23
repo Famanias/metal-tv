@@ -6,7 +6,7 @@ use metal_ui::playback::{Playback, Source, Timeline, PREVIEW_FPS};
 use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use tempfile::tempdir;
 
@@ -41,6 +41,9 @@ fn fast_playback_stays_in_step() {
 
 /// Times without "at" are in playing time, which isn't clip time at another speed.
 fn plays_across_cuts_and_a_loop(speed: f64) {
+    // These measure real time, so they'd slow each other down.
+    static TURN: Mutex<()> = Mutex::new(());
+    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
     let paths = discover_ffmpeg().expect("ffmpeg.exe required");
     let dir = tempdir().unwrap();
     let (a, b) = (dir.path().join("a.mp4"), dir.path().join("b.mp4"));
