@@ -38,6 +38,8 @@ pub enum TimelineDrag {
 #[derive(Debug, Clone)]
 pub struct ViewerState {
     pub clip_id: String,
+    /// The clip's length, or 0 while that isn't known.
+    pub clip_secs: f64,
     pub playhead_secs: f64,
     pub hover_secs: Option<f64>,
     pub trim_start_secs: f64,
@@ -49,7 +51,8 @@ pub struct ViewerState {
     pub tracks: Vec<AudioTrack>,
     pub target: ExportTarget,
     pub frame: FrameShape,
-    /// Cuts and blur, saved beside the clip.
+    /// Cuts and blur, saved beside the clip. Its volumes and trim are only what was saved when the
+    /// clip was opened, so Undo leaves them alone: `tracks` and `trim_*` are the current ones.
     pub edit: EditList,
     /// The edit as last saved. `None` if the saved one couldn't be read: it may hide something,
     /// so it isn't replaced until something is hidden again.
@@ -77,6 +80,7 @@ impl ViewerState {
         let dur = clip.duration_secs.max(0.2);
         Self {
             clip_id: clip.id.clone(),
+            clip_secs: clip.duration_secs,
             playhead_secs: 0.0,
             hover_secs: None,
             trim_start_secs: 0.0,
@@ -192,6 +196,7 @@ pub fn show_viewer(
     presets: &mut Vec<BlurPreset>,
 ) -> ViewerAction {
     let mut action = ViewerAction::None;
+    let before = (state.trim_start_secs, state.trim_end_secs, state.tracks.clone());
 
     // The panels under the video have fixed heights; the video takes everything that's left.
     let area = ui.available_rect_before_wrap();
@@ -274,6 +279,10 @@ pub fn show_viewer(
     let mut export_ui = child(ui, right.shrink2(vec2(14.0, 12.0)), column);
     export_card(&mut export_ui, clip, state, encoder, exporting, &mut action);
 
+    if before != (state.trim_start_secs, state.trim_end_secs, state.tracks.clone()) {
+        // An older export no longer sounds the same, or isn't the same stretch.
+        state.exported = None;
+    }
     action
 }
 
