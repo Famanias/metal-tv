@@ -5,7 +5,8 @@ use crate::discovery::FfmpegPaths;
 use crate::export::ExportError;
 use crate::probe::{probe_media, MediaProbe};
 use metal_core::edit::{BlurBox, BlurStyle, EditList, FrameShape, Segment};
-use metal_core::models::AudioTrack;
+use metal_core::library::FsLibraryStore;
+use metal_core::models::{AudioTrack, TrackKind};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -131,6 +132,8 @@ pub struct Sources {
     probes: HashMap<PathBuf, MediaProbe>,
     /// Boxes for each source: the ones asked for, and the ones its own saved edit hides.
     boxes: HashMap<PathBuf, Vec<BlurBox>>,
+    /// The sound each source's own saved edit silences.
+    silent: HashMap<PathBuf, Vec<TrackKind>>,
 }
 
 impl Sources {
@@ -144,7 +147,7 @@ impl Sources {
             return Err(ExportError::TooManyParts);
         }
         let existing = output.canonicalize().ok();
-        let (mut probes, mut boxes) = (HashMap::new(), HashMap::new());
+        let (mut probes, mut boxes, mut silent) = (HashMap::new(), HashMap::new(), HashMap::new());
         for segment in segments {
             if segment.duration() <= 0.05 {
                 return Err(ExportError::InvalidTrim(segment.start, segment.end));
@@ -155,16 +158,26 @@ impl Sources {
             if existing.is_some() && segment.source.canonicalize().ok() == existing {
                 return Err(ExportError::OutputIsSource);
             }
+            let edit = EditList::load(&segment.source)?;
+            silent.insert(segment.source.clone(), edit.silent());
             let mut hidden = blur.to_vec();
-            for b in EditList::load(&segment.source)?.blur {
+            for b in edit.blur {
                 if !hidden.contains(&b) {
                     hidden.push(b);
                 }
             }
-            probes.insert(segment.source.clone(), probe_media(paths, &segment.source)?);
+            let mut probe = probe_media(paths, &segment.source)?;
+            // Edits name tracks as the app lists them. An older export's track can have another
+            // name in the file, and muting it must still work.
+            let mut listed = FsLibraryStore::listed_tracks(&segment.source);
+            if !listed.is_empty() {
+                listed.retain(|t| (t.stream as usize) < probe.audio_streams);
+                probe.tracks = listed;
+            }
+            probes.insert(segment.source.clone(), probe);
             boxes.insert(segment.source.clone(), hidden);
         }
-        Ok(Self { probes, boxes })
+        Ok(Self { probes, boxes, silent })
     }
 
     pub fn is_blurred(&self) -> bool {
@@ -175,12 +188,14 @@ impl Sources {
         self.probes.values().map(|p| p.fps).max().unwrap_or(60).clamp(10, 120)
     }
 
-    /// Streams of `source` that `tracks` adjust, matched by kind, with their volumes.
+    /// Streams of `source` that `tracks` adjust, matched by kind, with their volumes. What the
+    /// source's own edit silences is at 0. Any other stream must stay out of the result.
     pub fn matched(&self, source: &Path, tracks: &[AudioTrack]) -> Vec<(u32, f32)> {
-        let own = &self.probes[source].tracks;
+        let (own, silent) = (&self.probes[source].tracks, &self.silent[source]);
+        let volume = |t: &AudioTrack| if silent.contains(&t.kind) { 0.0 } else { t.volume() };
         tracks
             .iter()
-            .filter_map(|t| Some((own.iter().find(|o| o.kind == t.kind)?.stream, t.volume())))
+            .filter_map(|t| Some((own.iter().find(|o| o.kind == t.kind)?.stream, volume(t))))
             .collect()
     }
 

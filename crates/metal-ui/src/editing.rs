@@ -317,14 +317,19 @@ impl ViewerState {
                 continue;
             };
             let mut boxes = self.edit.blur.clone();
+            let mut silent = Vec::new();
             if segment.source != clip.file_path {
-                boxes.extend(EditList::load(&segment.source).unwrap_or_default().blur);
+                let own = EditList::load(&segment.source).unwrap_or_default();
+                silent = own.silent();
+                boxes.extend(own.blur);
             }
+            // The player only plays the streams it's given, so these are silent, as in an export.
+            let heard = from.tracks.iter().filter(|t| !silent.contains(&t.kind));
             let slot = |t: &AudioTrack| self.tracks.iter().position(|own| own.kind == t.kind);
             let source = Source {
                 title: from.title.clone(),
                 size: (from.width, from.height),
-                tracks: from.tracks.iter().filter_map(|t| Some((slot(t)?, *t))).collect(),
+                tracks: heard.filter_map(|t| Some((slot(t)?, *t))).collect(),
                 boxes,
             };
             timeline.sources.insert(segment.source.clone(), source);

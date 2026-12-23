@@ -91,6 +91,9 @@ impl TrackKind {
     }
 }
 
+/// Quieter than this shows as 0% and counts as silent.
+pub const MIN_GAIN: f32 = 0.005;
+
 /// One adjustable audio track of a clip.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct AudioTrack {
@@ -113,10 +116,10 @@ impl AudioTrack {
 
     /// Volume to apply, with mute taken into account.
     pub fn volume(&self) -> f32 {
-        if self.muted {
+        if self.muted || self.gain < MIN_GAIN {
             0.0
         } else {
-            self.gain.clamp(0.0, 2.0)
+            self.gain.min(2.0)
         }
     }
 
@@ -386,7 +389,8 @@ pub struct ExportRequest {
     /// Volumes. A clip with other tracks than these is matched to them by kind.
     pub tracks: Vec<AudioTrack>,
     pub frame: FrameShape,
-    /// Hidden in every part, on top of what each source's own saved edit hides.
+    /// Hidden in every part, on top of what each source's own saved edit hides. What that edit
+    /// mutes is muted in the source's parts too.
     pub blur: Vec<BlurBox>,
     pub encoder: EncoderKind,
 }

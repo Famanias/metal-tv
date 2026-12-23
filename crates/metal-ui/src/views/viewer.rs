@@ -1,5 +1,6 @@
 use crate::audio_player::TrackMixer;
 use crate::icons::{ghost_icon_button, paint_level_meter, VectorIcon};
+use crate::jobs::Export;
 use crate::theme::{
     format_bytes, mono, ACCENT_AMBER, BG_CANVAS, BG_HOVER, BG_SURFACE,
     BORDER_ACTIVE, BORDER_SUBTLE, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
@@ -63,7 +64,7 @@ pub struct ViewerState {
     /// The hidden parts and the moment the thumbnail was last made with. `None` asks for a new one.
     pub thumbnail_of: Option<(Vec<BlurBox>, Option<f64>)>,
     /// Last export of the edit as it is now.
-    pub exported: Option<PathBuf>,
+    pub exported: Option<Export>,
     pub status_message: Option<String>,
     pub drag: Option<TimelineDrag>,
     pub title_draft: String,

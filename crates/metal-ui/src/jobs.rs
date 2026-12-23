@@ -5,7 +5,9 @@ use crate::share::http::SendError;
 use crate::share::secrets::SecretStore;
 use crate::share::{service_name, upload, Step};
 use crate::editing::events_in;
-use crate::win_shell::{copy_file_to_clipboard_hdrop, copy_text_to_clipboard, show_toast};
+use crate::win_shell::{
+    copy_file_to_clipboard_hdrop, copy_text_to_clipboard, reveal_in_explorer, show_toast,
+};
 use metal_core::config::ToastCorner;
 use metal_core::edit::{total_duration, BlurBox, EditList, Segment};
 use metal_core::library::FsLibraryStore;
@@ -85,11 +87,26 @@ struct Job {
     ended: Option<Instant>,
 }
 
-#[derive(Clone)]
-struct Export {
-    file: PathBuf,
-    /// What the clips' saved edits hid when this was made.
-    hidden: Vec<BlurBox>,
+/// A finished export, with what decides whether it may leave this PC.
+#[derive(Debug, Clone, Default)]
+pub struct Export {
+    pub file: PathBuf,
+    /// The clip it was made for, then every other video with a part in it.
+    sources: Vec<PathBuf>,
+    /// What the saved edit of each source hid when this was made.
+    hidden: Vec<Vec<BlurBox>>,
+    /// The sound in it: which source, and which of its tracks.
+    heard: Vec<(usize, TrackKind)>,
+}
+
+impl Export {
+    /// Whether it's still there and may leave this PC, now that the clip's volumes are `tracks`.
+    pub fn is_shareable(&self, tracks: &[AudioTrack]) -> bool {
+        let heard = |t: &AudioTrack| self.heard.iter().any(|(_, kind)| *kind == t.kind);
+        self.file.exists()
+            && check_may_leave(self).is_ok()
+            && !tracks.iter().any(|t| t.volume() == 0.0 && heard(t))
+    }
 }
 
 #[derive(Default)]
@@ -100,12 +117,13 @@ struct Queue {
     exports_made: u64,
 }
 
-/// What a finished job does outside the app. Replaced in tests, which must leave the clipboard
-/// and screen alone.
+/// What the app does with files and links outside its window. Replaced in tests, which must leave
+/// the clipboard and screen alone.
 #[derive(Clone, Copy)]
 pub struct Desktop {
     pub copy_text: fn(&str) -> Result<(), String>,
     pub copy_file: fn(&Path) -> Result<(), String>,
+    pub show_file: fn(&Path) -> Result<(), String>,
     /// Corner, title, subtitle, key to press next, whether it failed.
     pub toast: fn(ToastCorner, &str, &str, &str, bool),
 }
@@ -115,6 +133,7 @@ impl Default for Desktop {
         Self {
             copy_text: copy_text_to_clipboard,
             copy_file: copy_file_to_clipboard_hdrop,
+            show_file: reveal_in_explorer,
             toast: show_toast,
         }
     }
@@ -124,7 +143,7 @@ impl Default for Desktop {
 pub struct JobQueue {
     queue: Arc<Mutex<Queue>>,
     secrets: SecretStore,
-    desktop: Desktop,
+    pub desktop: Desktop,
 }
 
 impl JobQueue {
@@ -224,12 +243,20 @@ impl JobQueue {
     pub fn needs(&self, video: &Path) -> bool {
         let queue = self.lock();
         queue.jobs.iter().any(|j| {
-            j.ended.is_none() && j.work.request.segments.iter().any(|s| s.source == video)
+            let uses = j.work.request.segments.iter().any(|s| s.source == video);
+            j.ended.is_none() && (uses || j.work.clip.file_path == video)
         })
     }
 
-    /// A finished video of exactly these parts of a clip, with these boxes hidden.
-    pub fn export_of(&self, clip_id: &str, parts: &[Segment], blur: &[BlurBox]) -> Option<PathBuf> {
+    /// A finished video of exactly these parts of a clip, with these boxes hidden and at these
+    /// volumes, that may still leave this PC.
+    pub fn export_of(
+        &self,
+        clip_id: &str,
+        parts: &[Segment],
+        blur: &[BlurBox],
+        tracks: &[AudioTrack],
+    ) -> Option<Export> {
         let queue = self.lock();
         let same = |j: &&Job| {
             let made = &j.work.request;
@@ -237,8 +264,10 @@ impl JobQueue {
                 && j.work.animation.is_none()
                 && made.segments == parts
                 && made.blur == blur
+                && made.tracks == tracks
         };
-        queue.jobs.iter().rev().filter(same).find_map(|j| Some(j.exported.as_ref()?.file.clone()))
+        let mut made = queue.jobs.iter().rev().filter(same).filter_map(|j| j.exported.as_ref());
+        made.find(|e| e.is_shareable(tracks)).cloned()
     }
 
     /// Goes up with every finished export, so the library knows to reload.
@@ -300,7 +329,7 @@ impl JobQueue {
             self.with_job(id, |job| job.state = JobState::Running { doing, fraction });
             !cancel.load(Ordering::Relaxed)
         };
-        let reusable = |e: &Export| e.file.is_file() && check_may_leave(work, e).is_ok();
+        let reusable = |e: &Export| e.file.is_file() && check_may_leave(e).is_ok();
         let export = match exported.filter(reusable) {
             Some(export) => export,
             None => {
@@ -317,7 +346,7 @@ impl JobQueue {
         if work.then == Then::Keep {
             return done("Saved to your exports folder".into(), None);
         }
-        check_may_leave(work, &export).map_err(failed)?;
+        check_may_leave(&export).map_err(failed)?;
         let file = export.file;
         let Then::Share(share) = &work.then else {
             (self.desktop.copy_file)(&file).map_err(failed)?;
@@ -343,27 +372,34 @@ impl JobQueue {
     }
 }
 
-/// Everything the saved edits of these clips hide. An error if one can't be read, because there's
-/// no telling what it hides.
-fn hidden_parts(work: &ExportJob) -> Result<Vec<BlurBox>, String> {
-    let mut hidden = Vec::new();
-    for segment in &work.request.segments {
-        let edit = EditList::load(&segment.source)
-            .map_err(|_| "What's hidden in this clip can't be read. Hide the parts again.")?;
-        hidden.extend(edit.blur);
-    }
-    Ok(hidden)
+/// The saved edit of each of these videos. An error if one can't be read, because there's no
+/// telling what it hides. The same goes for a video that's gone: its edit may have moved with it.
+fn saved_edits(videos: &[PathBuf]) -> Result<Vec<EditList>, String> {
+    let read = |video: &PathBuf| {
+        if !video.exists() {
+            return Err("A clip in this video was renamed or deleted. Share it again.".to_string());
+        }
+        EditList::load(video)
+            .map_err(|_| "What's hidden in this clip can't be read. Hide the parts again.".into())
+    };
+    videos.iter().map(read).collect()
 }
 
-/// Everything that's copied or uploaded passes through here first, with the exact file that will
-/// leave the app. Exports hide what the saved edits said at the time; if that has changed since,
-/// the file may show something it shouldn't.
-fn check_may_leave(work: &ExportJob, export: &Export) -> Result<(), String> {
+/// Everything that's copied, uploaded or shown for sharing passes through here first, with the
+/// exact file that will leave the app. Exports leave out what the saved edits hid and muted at the
+/// time; if one now hides or mutes something else, the file may give away what it shouldn't.
+fn check_may_leave(export: &Export) -> Result<(), String> {
     if !FsLibraryStore::is_export(&export.file) {
         return Err("Only exported videos can be shared.".into());
     }
-    if hidden_parts(work)? != export.hidden {
+    let edits = saved_edits(&export.sources)?;
+    if edits.iter().map(|e| &e.blur).ne(&export.hidden) {
         return Err("The hidden parts were changed. Try again to export it with them.".into());
+    }
+    // What the clip itself mutes is muted in every part.
+    let muted = |i: usize, kind| [0, i].iter().any(|i| edits[*i].silent().contains(kind));
+    if export.heard.iter().any(|(i, kind)| muted(*i, kind)) {
+        return Err("Sound was muted since. Try again to export it without.".into());
     }
     Ok(())
 }
@@ -389,12 +425,36 @@ fn export(work: &ExportJob, mut on_progress: impl FnMut(f32) -> bool) -> Result<
     remove_unfinished(&dir);
     let ending = work.animation.map_or("mp4", AnimationFormat::extension);
     let file = resolve_unique_path(&dir, &format!("{}_export", clip.title), ending);
-    let made = Export { file: file.clone(), hidden: hidden_parts(work).map_err(failed)? };
+
+    let mut sources = vec![clip.file_path.clone()];
+    for segment in &work.request.segments {
+        if !sources.contains(&segment.source) {
+            sources.push(segment.source.clone());
+        }
+    }
+    let edits = saved_edits(&sources).map_err(failed)?;
+    let mut request = ExportRequest { output_path: file.clone(), ..work.request.clone() };
+    // What the clip's edit hides and mutes goes for every part, joined ones too. It may have been
+    // changed after this was queued.
+    let silent = edits[0].silent();
+    request.tracks.iter_mut().for_each(|t| t.muted |= silent.contains(&t.kind));
+    let added = edits[0].blur.iter().filter(|b| !work.request.blur.contains(b));
+    request.blur.extend(added);
+    let mut heard = Vec::new();
+    // Animations have no sound.
+    if work.animation.is_none() {
+        for (i, edit) in edits.iter().enumerate() {
+            let silent = edit.silent();
+            let tracks = request.tracks.iter().filter(|t| t.volume() > 0.0);
+            heard.extend(tracks.filter(|t| !silent.contains(&t.kind)).map(|t| (i, t.kind)));
+        }
+    }
+    let hidden = edits.into_iter().map(|e| e.blur).collect();
+    let made = Export { file: file.clone(), sources, hidden, heard };
 
     if !on_progress(0.0) {
         return Err(SendError::Cancelled);
     }
-    let mut request = ExportRequest { output_path: file.clone(), ..work.request.clone() };
     let result = if let Some(format) = work.animation {
         let (parts, blur) = (&request.segments, &request.blur);
         render_edit_animation(&paths, &job, parts, blur, request.frame, &file, format, &mut |p| {

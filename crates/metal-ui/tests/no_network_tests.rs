@@ -62,7 +62,12 @@ fn nothing_is_requested_unless_an_upload_is_started() {
     assert!(made.success());
     let mut app = MetalApp::new(Some(dir.path().into()));
     app.secrets = SecretStore::named(&format!("MetalTV-test-{}", uuid::Uuid::new_v4()));
-    let quiet = Desktop { copy_text: |_| Ok(()), copy_file: |_| Ok(()), toast: |_, _, _, _, _| {} };
+    let quiet = Desktop {
+        copy_text: |_| Ok(()),
+        copy_file: |_| Ok(()),
+        show_file: |_| Ok(()),
+        toast: |_, _, _, _, _| {},
+    };
     app.jobs = JobQueue::new(app.secrets.clone(), quiet);
     let ctx = egui::Context::default();
     metal_ui::theme::apply_theme(&ctx);

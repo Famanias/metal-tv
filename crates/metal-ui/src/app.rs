@@ -30,7 +30,7 @@ use crate::views::titlebar::{show_titlebar, TitlebarAction, TitlebarPage};
 use crate::views::update_bar::{show_update_bar, UpdateBarAction};
 use crate::views::viewer::{show_viewer, ViewerAction, ViewerState};
 use crate::win_shell::{
-    copy_file_to_clipboard_hdrop, copy_text_to_clipboard, open_url, pick_folder_dialog,
+    copy_text_to_clipboard, open_url, pick_folder_dialog,
     reveal_in_explorer, spawn_sibling_daemon,
 };
 use metal_core::config::{default_config_path, AppConfig};
@@ -555,7 +555,6 @@ impl MetalApp {
 
     /// Does what was picked on a clip in the library.
     fn apply_library_action(&mut self, action: LibraryAction) {
-        let path_of = |id: &str| self.clips.iter().find(|c| c.id == id).map(|c| c.file_path.clone());
         match action {
             LibraryAction::OpenClip(id) => self.open_clip_viewer(&id),
             LibraryAction::ToggleFavorite(id) => {
@@ -574,17 +573,23 @@ impl MetalApp {
                 self.open_share();
             }
             LibraryAction::Copy(id) => {
-                let Some(path) = path_of(&id) else { return };
-                let copied = if original_is_shareable(&path) {
-                    copy_file_to_clipboard_hdrop(&path)
-                } else {
-                    Err("Parts of this clip are hidden, so the original can't be copied. Use Share instead.".into())
+                let Some(clip) = self.clips.iter().find(|c| c.id == id) else { return };
+                self.notice = match self.private_in(clip) {
+                    Some(why) => Some(format!("{why}, so the original can't be copied. Use Share instead.")),
+                    None => match (self.jobs.desktop.copy_file)(&clip.file_path) {
+                        Err(e) => Some(e),
+                        Ok(()) => EditList::load(&clip.file_path)
+                            .is_ok_and(|edit| edit.trim.is_some() && edit.segments.is_empty())
+                            .then(|| "The whole clip was copied. Use Share for the trimmed one.".into()),
+                    },
                 };
-                self.notice = copied.err();
             }
             LibraryAction::ShowInFolder(id) => {
-                let Some(path) = path_of(&id) else { return };
-                self.notice = reveal_in_explorer(&path).err();
+                let Some(clip) = self.clips.iter().find(|c| c.id == id) else { return };
+                let private = self.private_in(clip).map(|why| {
+                    format!("{why}, but this is the original with everything in it. Use Share to send it.")
+                });
+                self.notice = (self.jobs.desktop.show_file)(&clip.file_path).err().or(private);
             }
             LibraryAction::Rename(id) => {
                 let title = self.clips.iter().find(|c| c.id == id).map(|c| c.title.clone());
@@ -644,13 +649,31 @@ impl MetalApp {
         vs.saved_edit = Some(edit);
     }
 
-    /// A file of the open clip that may leave this PC: its own, or an export if parts are hidden.
+    /// Why a clip's own file may not leave this PC, or `None` if it may. If the clip is open, what
+    /// it hides and mutes right now counts too, saved or not.
+    fn private_in(&self, clip: &ClipMetadata) -> Option<&'static str> {
+        let open = self.viewer.as_ref().filter(|vs| vs.clip_id == clip.id);
+        let hidden = open.is_some_and(|vs| !vs.edit.blur.is_empty());
+        let muted = open.is_some_and(|vs| vs.tracks.iter().any(|t| t.volume() == 0.0));
+        if !hidden && !muted && original_is_shareable(&clip.file_path) {
+            return None;
+        }
+        // An edit that can't be read counts as hiding something.
+        let only_sound = EditList::load(&clip.file_path).is_ok_and(|edit| edit.blur.is_empty());
+        Some(match only_sound && !hidden {
+            true => "Sound in this clip is muted",
+            false => "Parts of this clip are hidden",
+        })
+    }
+
+    /// A file of the open clip that may leave this PC: its own, or an export if something is
+    /// hidden or muted.
     pub fn shareable_file(&self, clip: &ClipMetadata) -> Option<PathBuf> {
         let vs = self.viewer.as_ref()?;
-        if vs.edit.blur.is_empty() && original_is_shareable(&clip.file_path) {
+        if self.private_in(clip).is_none() {
             return Some(clip.file_path.clone());
         }
-        vs.exported.clone().filter(|p| p.exists())
+        vs.exported.as_ref().filter(|e| e.is_shareable(&vs.tracks)).map(|e| e.file.clone())
     }
 
     /// Queues an export of what's set up in the viewer.
@@ -856,7 +879,8 @@ impl MetalApp {
             if let Some(vs) = self.viewer.as_mut() {
                 let clip = self.clips.iter().find(|c| c.id == vs.clip_id);
                 let made = clip.and_then(|c| {
-                    self.jobs.export_of(&c.id, &vs.output_segments(&c.file_path), &vs.edit.blur)
+                    let parts = vs.output_segments(&c.file_path);
+                    self.jobs.export_of(&c.id, &parts, &vs.edit.blur, &vs.tracks)
                 });
                 vs.exported = made.or(vs.exported.take());
             }
@@ -1279,7 +1303,7 @@ impl MetalApp {
                         PrepShareAction::Job(action) => self.apply_job_action(action),
                         PrepShareAction::RevealInExplorer => {
                             if let Some(file) = &shareable {
-                                let _ = reveal_in_explorer(file);
+                                let _ = (self.jobs.desktop.show_file)(file);
                             }
                         }
                         PrepShareAction::OpenWebUploader => {

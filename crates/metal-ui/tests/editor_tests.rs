@@ -457,13 +457,13 @@ fn volume_mute_and_trim_are_there_when_the_clip_is_opened_again() {
 fn a_mute_or_a_drag_is_saved_however_the_clip_is_left() {
     let mut rig = with_sound();
     let main = rig.main();
-    rig.vs().exported = Some("old.mp4".into());
+    rig.vs().exported = Some(metal_ui::jobs::Export::default());
     rig.frame(vec![Event::PointerMoved(MUTE)]);
     rig.frame(vec![button(MUTE, true)]);
     rig.frame(vec![button(MUTE, false)]);
     assert!(rig.vs().tracks[0].muted);
     assert_eq!(rig.saved().silent(), [TrackKind::Game]);
-    assert_eq!(rig.vs().exported, None, "an older export still has the sound");
+    assert!(rig.vs().exported.is_none(), "an older export still has the sound");
 
     // Saved on release, not during the drag.
     let hold = |rig: &mut Rig, to: Pos2| {
@@ -476,9 +476,9 @@ fn a_mute_or_a_drag_is_saved_however_the_clip_is_left() {
     let to = Pos2::new(400.0, TRIM_START.y);
     hold(&mut rig, to);
     assert_eq!(rig.saved().trim, None);
-    rig.vs().exported = Some("old.mp4".into());
+    rig.vs().exported = Some(metal_ui::jobs::Export::default());
     rig.frame(vec![Event::PointerMoved(to + egui::vec2(9.0, 0.0))]);
-    assert_eq!(rig.vs().exported, None);
+    assert!(rig.vs().exported.is_none());
     rig.frame(vec![button(to, false)]);
     let trim = Some(rig.vs().range());
     assert_eq!(rig.saved().trim, trim);
@@ -541,4 +541,19 @@ fn a_length_found_out_later_keeps_the_saved_trim() {
         vs.follow_length(&now);
         assert_eq!(vs.edit_to_save(&now), EditList::default());
     }
+}
+
+#[test]
+fn the_preview_leaves_out_what_a_joined_clip_mutes() {
+    use metal_core::edit::TrackVolume;
+    let mut rig = Rig::new();
+    let main = rig.main();
+    let other = rig.app.clips.iter().find(|c| c.id == "other").unwrap().clone();
+    rig.vs().add_clip(&main, &other);
+    let clips = rig.app.clips.clone();
+    let mut heard = || rig.vs().timeline(&main, &clips).sources[&other.file_path].tracks.len();
+    assert_eq!(heard(), 1);
+    let volumes = vec![TrackVolume { kind: TrackKind::Mic, gain: 0.0, muted: false }];
+    EditList { volumes, ..EditList::default() }.save(&other.file_path).unwrap();
+    assert_eq!(heard(), 0);
 }

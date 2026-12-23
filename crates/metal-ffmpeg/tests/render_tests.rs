@@ -1,5 +1,7 @@
-use metal_core::edit::{BlurBox, BlurStyle, EditList, FrameShape, Segment};
-use metal_core::models::{AudioTrack, EncoderKind, ExportRequest, ExportTarget, TrackKind};
+use metal_core::edit::{BlurBox, BlurStyle, EditList, FrameShape, Segment, TrackVolume};
+use metal_core::library::FsLibraryStore;
+use metal_core::models::{AudioTrack, ClipMetadata, EncoderKind, ExportRequest, ExportTarget, TrackKind};
+use metal_core::traits::LibraryStore;
 use metal_ffmpeg::animation::{animate_last, render_animation, AnimationFormat};
 use metal_ffmpeg::discovery::{discover_ffmpeg, FfmpegPaths};
 use metal_ffmpeg::export::{run_export, ExportError};
@@ -84,6 +86,14 @@ impl Rig {
             }
         }
         found
+    }
+
+    /// How many beeps of `hz` there are. A video without sound has none.
+    fn beeps_if_any(&self, path: &Path, hz: u32) -> usize {
+        match probe_media(&self.paths, path).unwrap().audio_streams {
+            0 => 0,
+            _ => self.beeps(path, hz).len(),
+        }
     }
 
     fn request(&self, segments: Vec<Segment>) -> ExportRequest {
@@ -326,4 +336,81 @@ fn a_thumbnail_shows_the_chosen_moment_and_never_a_hidden_part() {
     std::fs::write(EditList::path_for(&clip), "{").unwrap();
     assert!(matches!(make(), Err(ThumbnailError::Edit(_))));
     assert!(!jpg.exists(), "nobody knows what it should hide");
+}
+
+fn muting(kind: TrackKind) -> EditList {
+    let volumes = vec![TrackVolume { kind, gain: 1.0, muted: true }];
+    EditList { volumes, ..EditList::default() }
+}
+
+/// Every track beeps at its own pitch, so whatever gets through can be told apart. The mix has its
+/// own too: it must never be used in place of the tracks.
+const MIX: (&str, u32, f32) = ("Full Mix", 7000, 0.25);
+
+#[test]
+fn what_a_joined_clip_mutes_is_silent_in_every_kind_of_export() {
+    let rig = Rig::new();
+    let picture = "testsrc2=s=160x90:r=10";
+    let main = rig.clip("main.mp4", picture, 2, &[MIX, GAME, MIC]);
+    let joined = rig.clip("joined.mp4", picture, 2, &[MIX, GAME, MIC]);
+    let mut req = rig.request(vec![Segment::new(&main, 0.0, 2.0), Segment::new(&joined, 0.0, 2.0)]);
+    rig.export(&req).unwrap();
+    assert_near(&rig.beeps(&req.output_path, 4000), &[0.5, 1.5, 2.5, 3.5]);
+
+    muting(TrackKind::Mic).save(&joined).unwrap();
+    for target in [ExportTarget::Original, ExportTarget::CustomMb(5)] {
+        req.target = target;
+        rig.export(&req).unwrap();
+        assert_near(&rig.beeps(&req.output_path, 4000), &[0.5, 1.5]);
+        assert_eq!(rig.beeps(&req.output_path, 1000).len(), 4);
+        assert_near(&rig.beeps(&req.output_path, 7000), &[]);
+    }
+
+    // Only the joined clip is left, so its picture is copied and not encoded.
+    req.target = ExportTarget::Original;
+    req.segments.remove(0);
+    let (game, mic) = (req.tracks[0], req.tracks[1]);
+    for (tracks, game_beeps) in [(vec![game, mic], 2), (vec![game], 2), (vec![mic], 0), (vec![], 0)] {
+        req.tracks = tracks;
+        rig.export(&req).unwrap();
+        assert_eq!(rig.beeps_if_any(&req.output_path, 1000), game_beeps, "{:?}", req.tracks);
+        assert_eq!(rig.beeps_if_any(&req.output_path, 4000), 0, "{:?}", req.tracks);
+        assert_eq!(rig.beeps_if_any(&req.output_path, 7000), 0, "{:?}", req.tracks);
+    }
+}
+
+#[test]
+fn a_clip_with_only_one_track_can_be_muted_whatever_the_file_calls_it() {
+    let rig = Rig::new();
+    let picture = "testsrc2=s=160x90:r=10";
+    let main = rig.clip("main.mp4", picture, 2, &[GAME]);
+    let mix = rig.clip("mix.mp4", picture, 2, &[MIX]);
+    // An export that kept its track's old name, though the app lists it as a mix.
+    let export = rig.clip("export.mp4", picture, 2, &[("Game Audio", 7000, 0.25)]);
+    let listed = ClipMetadata {
+        file_path: export.clone(),
+        tracks: vec![AudioTrack::new(TrackKind::Mix, 0)],
+        ..ClipMetadata::default()
+    };
+    FsLibraryStore::new(rig.dir.path().into()).save_sidecar(&listed).unwrap();
+    for joined in [mix, export] {
+        let parts = vec![Segment::new(&main, 0.0, 2.0), Segment::new(&joined, 0.0, 2.0)];
+        let mut req = rig.request(parts);
+        req.tracks = vec![AudioTrack::new(TrackKind::Game, 0), AudioTrack::new(TrackKind::Mix, 0)];
+        rig.export(&req).unwrap();
+        assert_near(&rig.beeps(&req.output_path, 7000), &[2.25, 3.25]);
+
+        // Muted in this edit, then in its own.
+        req.tracks[1].muted = true;
+        rig.export(&req).unwrap();
+        assert_near(&rig.beeps(&req.output_path, 7000), &[]);
+        req.tracks[1].muted = false;
+        muting(TrackKind::Mix).save(&joined).unwrap();
+        rig.export(&req).unwrap();
+        assert_near(&rig.beeps(&req.output_path, 7000), &[]);
+        assert_eq!(rig.beeps(&req.output_path, 1000).len(), 2);
+        req.segments.remove(0);
+        rig.export(&req).unwrap();
+        assert_eq!(rig.beeps_if_any(&req.output_path, 7000), 0);
+    }
 }

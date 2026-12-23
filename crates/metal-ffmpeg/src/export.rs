@@ -148,6 +148,13 @@ fn copy_args(req: &ExportRequest, sources: &Sources, duration: f64) -> Vec<Strin
     ];
     let tracks = sources.matched(&segment.source, &req.tracks);
     if tracks.len() <= 1 && tracks.iter().all(|(_, volume)| (volume - 1.0).abs() < 0.01) {
+        // The track is named, and none is copied without one: by itself FFmpeg picks the full mix,
+        // with everything in it.
+        args.extend(["-map".into(), "0:v:0".into()]);
+        if let Some((stream, _)) = tracks.first() {
+            args.extend(["-map".into(), format!("0:a:{stream}")]);
+            args.extend(["-metadata:s:a:0".into(), mix_name()]);
+        }
         args.extend(["-c".into(), "copy".into(), "-movflags".into(), "+faststart".into()]);
         return args;
     }
@@ -194,12 +201,17 @@ fn encode_args(req: &ExportRequest, sources: &Sources, budget: &Budget) -> Vec<S
     args
 }
 
+/// Exports have one track, listed as a mix, whatever it was made from.
+fn mix_name() -> String {
+    format!("handler_name={}", TrackKind::Mix.label())
+}
+
 fn audio_args(kbps: u32) -> [String; 8] {
     [
         "-map".into(),
         "[a]".into(),
         "-metadata:s:a:0".into(),
-        format!("handler_name={}", TrackKind::Mix.label()),
+        mix_name(),
         "-c:a".into(),
         "aac".into(),
         "-b:a".into(),

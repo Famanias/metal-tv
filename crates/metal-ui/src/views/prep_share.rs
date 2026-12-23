@@ -226,7 +226,7 @@ pub fn show_prep_share_modal(
                 });
                 summary_row(ui, "Local File", |ui| {
                     let Some(path) = shareable.map(Path::to_string_lossy) else {
-                        let text = "Parts are hidden, so export it first";
+                        let text = "Something is hidden or muted, so export it first";
                         ui.label(RichText::new(text).size(12.0).color(ACCENT_AMBER));
                         return;
                     };
