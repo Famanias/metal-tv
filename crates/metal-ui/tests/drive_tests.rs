@@ -6,13 +6,15 @@ use egui::{Event, Modifiers, PointerButton, Pos2, RawInput, Rect};
 use metal_cloud::state::{state_path, AccountState, CloudClip, CloudState};
 use metal_core::config::AppConfig;
 use metal_core::ipc::{IpcRequest, IpcResponse};
-use metal_core::models::{CaptureStatus, DriveActivity, DriveStatus};
+use metal_core::models::{CaptureStatus, ClipMetadata, DriveActivity, DriveStatus};
 use metal_daemon::ipc_server::run_ipc_server;
 use metal_ui::app::{ActiveRoute, MetalApp};
+use metal_ui::drive::DriveBadge;
 use metal_ui::ipc_client::BackgroundDaemonClient;
 use metal_ui::qa_seed::{seed_qa_clips, show_qa_drive};
 use metal_ui::share::secrets::{Secret, SecretKind, SecretStore};
 use metal_ui::theme::apply_theme;
+use metal_ui::views::library::{DriveFilter, DRIVE_FILTER_MENU};
 use metal_ui::views::settings::SettingsSection;
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -157,7 +159,10 @@ fn the_card_says_what_is_going_on() {
         ),
         ("connecting", &["Connected", "Connecting…", "Disconnect"], &["Connect Google Drive"]),
         ("idle", &[EMAIL, "Everything is uploaded.", "stays there"], &["still to upload"]),
-        ("uploading", &[EMAIL, "Uploading Ascent 1v4 Clutch (42%)", "3 clips still to upload"], &[]),
+        ("uploading", &[EMAIL, "Uploading Final Ring Wipe (42%)", "3 clips still to upload", "9.8 GB of 15 GB used"], &[]),
+        ("favorites", &["All new favorites are uploaded.", "9.8 GB of 15 GB used"], &["almost full"]),
+        ("low", &["12.4 GB of 15 GB used", "almost full: 2.6 GB left, and uploads stop at 2 GB"], &["Stopped"]),
+        ("no-limit", &["9.8 GB used"], &[" of ", "almost full"]),
         ("waiting", &["Waiting until your game closes."], &["Stopped"]),
         ("stopped", &["Stopped. Google Drive is almost full.", "Disconnect"], &["Connect Again"]),
         ("signed-out", &["The sign-in no longer works.", "Connect Again", "Disconnect"], &[]),
@@ -314,27 +319,100 @@ fn deleting_closing_and_stopping_say_what_happens_on_drive() {
 }
 
 #[test]
-fn uploading_only_the_videos_is_saved_straight_away_and_alone() {
-    let mut s = setup();
-    s.app.config.save_atomic(&s.app.config_path).unwrap();
-    let before = s.app.config.clone();
-    let seen = s.recorder(IpcResponse::Ok, Arc::default());
-    // Being changed on the settings page, and not saved yet.
-    s.app.config.fps = before.fps + 1;
-    s.open_card();
-    s.expect("Upload Only the Videos");
-    let shown = s.frame(vec![]);
-    let y = shown.iter().find(|(t, _)| t == "Upload Only the Videos").unwrap().1.y;
-    // The switch is at the right end of its row, wherever that is.
-    for x in (600..1240).step_by(12) {
-        if !s.app.config.drive_videos_only {
-            s.click_at(Pos2::new(x as f32, y), PointerButton::Primary);
+fn the_switches_are_saved_straight_away_and_alone() {
+    type Read = fn(&mut AppConfig) -> &mut bool;
+    let switches: [(&str, Read); 2] = [
+        ("Upload Only the Videos", |c| &mut c.drive_videos_only),
+        ("Upload Favorites Only", |c| &mut c.drive_favorites_only),
+    ];
+    for (label, switch) in switches {
+        let mut s = setup();
+        s.app.config.save_atomic(&s.app.config_path).unwrap();
+        let before = s.app.config.clone();
+        let seen = s.recorder(IpcResponse::Ok, Arc::default());
+        // Being changed on the settings page, and not saved yet.
+        s.app.config.fps = before.fps + 1;
+        s.open_card();
+        s.expect(label);
+        let shown = s.frame(vec![]);
+        let y = shown.iter().find(|(t, _)| t == label).unwrap().1.y;
+        // The switch is at the right end of its row, wherever that is.
+        for x in (600..1240).step_by(12) {
+            if !*switch(&mut s.app.config) {
+                s.click_at(Pos2::new(x as f32, y), PointerButton::Primary);
+            }
         }
-    }
-    assert!(s.app.config.drive_videos_only, "the switch can't be clicked");
+        assert!(*switch(&mut s.app.config), "{label:?} can't be clicked");
 
-    let wanted = AppConfig { drive_videos_only: true, ..before.clone() };
-    assert_eq!(told(&seen), IpcRequest::UpdateConfig { config: Box::new(wanted.clone()) });
-    assert_eq!(AppConfig::load_or_default(&s.app.config_path).unwrap(), wanted);
-    assert_eq!(s.app.config.fps, before.fps + 1, "what's being changed stays as it is");
+        let mut wanted = before.clone();
+        *switch(&mut wanted) = true;
+        assert_eq!(told(&seen), IpcRequest::UpdateConfig { config: Box::new(wanted.clone()) });
+        assert_eq!(AppConfig::load_or_default(&s.app.config_path).unwrap(), wanted);
+        assert_eq!(s.app.config.fps, before.fps + 1, "what's being changed stays as it is");
+    }
+}
+
+#[test]
+fn each_clip_says_how_it_stands_with_drive() {
+    let mut s = setup();
+    show_qa_drive(&mut s.app, "uploading", &s.ctx);
+    s.app.route = ActiveRoute::Library;
+    let badges = |s: &Setup| s.app.clips.iter().map(|c| s.app.drive.badge(c)).collect::<Vec<_>>();
+    let uploading = Some(DriveBadge::Uploading { percent: 42 });
+    let (done, waiting, failed) = (Some(DriveBadge::Done), Some(DriveBadge::Waiting), Some(DriveBadge::Failed));
+    for grid in [true, false] {
+        s.app.filter.grid_mode = grid;
+        assert!(s.shows("42%"));
+    }
+    assert_eq!(badges(&s), [done, uploading, waiting, None, failed, waiting]);
+
+    // A new clip waits before the recorder has listed it, unless only favorites upload.
+    let mut new = ClipMetadata { id: "new".into(), made_by_us: true, created_at: Utc::now(), ..Default::default() };
+    assert_eq!(s.app.drive.badge(&new), waiting);
+    s.app.drive.cloud.favorites_only = true;
+    assert_eq!(s.app.drive.badge(&new), None);
+    new.favorite = true;
+    assert_eq!(s.app.drive.badge(&new), waiting);
+
+    // An older recorder doesn't say which clip it is.
+    let activity = DriveActivity::Uploading { title: "Final Ring Wipe".into(), percent: 42, clip: String::new() };
+    let drive = DriveStatus { activity, ..Default::default() };
+    s.app.ipc = BackgroundDaemonClient::pretending(CaptureStatus { drive, ..Default::default() });
+    s.frame(vec![]);
+    assert_eq!(badges(&s)[1], waiting);
+
+    show_qa_drive(&mut s.app, "uploading", &s.ctx);
+    s.app.drive.connected = false;
+    assert!(!s.shows("42%"));
+}
+
+#[test]
+fn the_library_can_be_filtered_by_what_is_on_drive() {
+    let mut s = setup();
+    show_qa_drive(&mut s.app, "idle", &s.ctx);
+    s.app.route = ActiveRoute::Library;
+    let (there, other) = ("Ascent 1v4 Clutch", "Final Ring Wipe");
+    let menu = egui::Id::new(DRIVE_FILTER_MENU);
+    for (choice, shown) in [
+        ("On Google Drive", [true, false]),
+        ("Not on Google Drive", [false, true]),
+        ("All Clips", [true, true]),
+        ("On Google Drive", [true, false]),
+    ] {
+        s.ctx.memory_mut(|m| m.open_popup(menu));
+        s.click(choice);
+        assert_eq!([s.shows(there), s.shows(other)], shown, "{choice}");
+    }
+
+    s.app.drive.cloud.accounts.clear();
+    s.click("Clear Filters");
+    assert_eq!(s.app.filter.drive, DriveFilter::All);
+    assert!(s.shows(there) && s.shows(other));
+
+    s.app.filter.drive = DriveFilter::There;
+    s.expect("No clips match");
+    s.app.drive.connected = false;
+    assert!(s.shows(there) && s.shows(other), "nothing is left hidden once it's disconnected");
+    s.app.drive.connected = true;
+    assert!(s.shows(there), "and it's off after connecting again");
 }

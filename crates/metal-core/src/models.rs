@@ -274,6 +274,15 @@ pub enum VoiceStatus {
     Unsupported,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClipKind {
+    Clip,
+    /// A full recording.
+    Session,
+    Export,
+}
+
 /// What the upload to Google Drive is doing.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
@@ -286,6 +295,9 @@ pub enum DriveActivity {
     Uploading {
         title: String,
         percent: u8,
+        /// `ClipMetadata::id`. Empty from a recorder that doesn't say it yet.
+        #[serde(default)]
+        clip: String,
     },
     /// Goes on by itself. Completes "Waiting …", such as "until your game closes".
     Waiting {
@@ -309,6 +321,10 @@ pub struct DriveStatus {
     pub left: u32,
     /// Goes up whenever `cloud.json` says something new about a clip.
     pub version: u64,
+    /// Bytes used in the whole Google account. `None` until Google said it.
+    pub used_bytes: Option<u64>,
+    /// `None` if the account has no limit.
+    pub limit_bytes: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

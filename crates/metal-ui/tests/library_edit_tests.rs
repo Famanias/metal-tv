@@ -79,7 +79,7 @@ fn search_covers_title_game_and_tags_and_combines_with_favorites() {
             favorites_only,
             ..LibraryFilterState::default()
         };
-        filter_clips(&clips, &filter).iter().map(|c| c.id.clone()).collect()
+        filter_clips(&clips, &filter, None).iter().map(|c| c.id.clone()).collect()
     };
     assert_eq!(found("", false), ["1", "2", "3"]);
     assert_eq!(found("clutch", false), ["1", "2"], "tags, whatever their case");
@@ -96,7 +96,7 @@ fn search_covers_title_game_and_tags_and_combines_with_favorites() {
         selected_collection: Some("CLUTCH".into()),
         ..LibraryFilterState::default()
     };
-    let ids: Vec<_> = filter_clips(&clips, &filter).iter().map(|c| c.id.as_str()).collect();
+    let ids: Vec<_> = filter_clips(&clips, &filter, None).iter().map(|c| c.id.as_str()).collect();
     assert_eq!(ids, ["1", "2"]);
 }
 

@@ -94,6 +94,8 @@ pub struct AppConfig {
     pub check_for_updates: bool,
     /// Leaves out the details file and preview picture that go to Google Drive with each clip.
     pub drive_videos_only: bool,
+    /// New clips upload to Google Drive by themselves only once they're favorites.
+    pub drive_favorites_only: bool,
 }
 
 impl Default for AppConfig {
@@ -141,6 +143,7 @@ impl Default for AppConfig {
             game_audio: GameAudio::Everything,
             check_for_updates: true,
             drive_videos_only: false,
+            drive_favorites_only: false,
         }
     }
 }

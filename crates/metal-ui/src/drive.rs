@@ -7,7 +7,7 @@ use metal_cloud::secrets::{SecretKind, SecretStore};
 use metal_cloud::signin;
 use metal_cloud::state::{state_path, CloudState};
 use metal_core::ipc::{IpcRequest, IpcResponse};
-use metal_core::models::{DriveActivity, DriveStatus};
+use metal_core::models::{ClipMetadata, DriveActivity, DriveStatus};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
@@ -23,6 +23,15 @@ struct Waiting {
     result: Receiver<Result<(), String>>,
 }
 
+/// What the library shows on a clip while Google Drive is connected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DriveBadge {
+    Waiting,
+    Uploading { percent: u8 },
+    Done,
+    Failed,
+}
+
 pub struct DriveLink {
     /// Whether this copy was built with what signing in needs.
     pub available: bool,
@@ -32,6 +41,8 @@ pub struct DriveLink {
     cloud_path: PathBuf,
     /// The `DriveStatus::version` that `cloud` reflects.
     version: u64,
+    /// ID of the clip that's uploading now, and how far it is.
+    uploading: Option<(String, u8)>,
     /// Replaced in tests.
     pub sign_in: SignIn,
     waiting: Option<Waiting>,
@@ -51,6 +62,7 @@ impl DriveLink {
             cloud: CloudState::load(&cloud_path).unwrap_or_default(),
             cloud_path,
             version: 0,
+            uploading: None,
             sign_in: signin::sign_in,
             waiting: None,
             message: None,
@@ -78,6 +90,16 @@ impl DriveLink {
     /// Whether the whole clip is on some account's Drive, also after disconnecting.
     pub fn has_copy(&self, clip_id: &str) -> bool {
         self.cloud.accounts.values().any(|a| a.clips.get(clip_id).is_some_and(|c| c.done))
+    }
+
+    /// `None` for a clip that isn't going to upload.
+    pub fn badge(&self, clip: &ClipMetadata) -> Option<DriveBadge> {
+        match &self.uploading {
+            Some((id, percent)) if *id == clip.id => Some(DriveBadge::Uploading { percent: *percent }),
+            _ if self.cloud.has_video(&clip.id) => Some(DriveBadge::Done),
+            _ if self.cloud.has_failed(clip) => Some(DriveBadge::Failed),
+            _ => self.cloud.is_waiting(clip).then_some(DriveBadge::Waiting),
+        }
     }
 
     /// Opens Google's page in the browser and waits for the user on another thread.
@@ -148,6 +170,10 @@ impl DriveLink {
             ipc.send_async(IpcRequest::DriveChanged);
         }
 
+        self.uploading = match &status.activity {
+            DriveActivity::Uploading { percent, clip, .. } if online => Some((clip.clone(), *percent)),
+            _ => None,
+        };
         let mut notice = None;
         if online {
             if status.version != self.version {

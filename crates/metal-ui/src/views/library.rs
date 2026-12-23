@@ -1,3 +1,4 @@
+use crate::drive::{DriveBadge, DriveLink};
 use crate::icons::{icon_button, paint_icon, VectorIcon};
 use crate::theme::{
     format_bytes, format_duration, format_when, mono, semibold, ACCENT_AMBER, BG_CANVAS, BG_CONTROL,
@@ -9,12 +10,12 @@ use crate::widgets::{
     combo, fit_text, hint, paint_image_cover, paint_text_left, secondary_button, segmented, CONTROL_H,
 };
 use egui::{
-    vec2, Color32, CornerRadius, FontId, Margin, Pos2, Rect, RichText, Sense, Stroke, StrokeKind,
+    popup_below_widget, vec2, Color32, CornerRadius, FontId, Margin, PopupCloseBehavior, Pos2, Rect, RichText, Sense, Stroke, StrokeKind,
     TextureHandle, Ui, WidgetInfo, WidgetType,
 };
 use metal_cloud::state::CloudState;
 use metal_core::library::FsLibraryStore;
-use metal_core::models::ClipMetadata;
+use metal_core::models::{ClipKind, ClipMetadata};
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
@@ -25,6 +26,13 @@ pub enum ClipTypeFilter {
     Sessions,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DriveFilter {
+    All,
+    There,
+    NotThere,
+}
+
 #[derive(Debug, Clone)]
 pub struct LibraryFilterState {
     pub search_query: String,
@@ -32,6 +40,8 @@ pub struct LibraryFilterState {
     pub selected_game: Option<String>,
     pub selected_collection: Option<String>,
     pub favorites_only: bool,
+    /// Back to `All` when Google Drive is disconnected.
+    pub drive: DriveFilter,
     pub grid_mode: bool,
     pub selected_clip_id: Option<String>,
     /// A card's right-click menu was open in the last frame.
@@ -48,6 +58,7 @@ impl Default for LibraryFilterState {
             selected_game: None,
             selected_collection: None,
             favorites_only: false,
+            drive: DriveFilter::All,
             grid_mode: true,
             selected_clip_id: None,
             menu_open: false,
@@ -95,6 +106,7 @@ pub fn get_or_load_thumbnail<'a>(
 pub fn filter_clips<'a>(
     clips: &'a [ClipMetadata],
     filter: &LibraryFilterState,
+    drive: Option<&CloudState>,
 ) -> Vec<&'a ClipMetadata> {
     let query = filter.search_query.to_lowercase();
     let words: Vec<&str> = query.split_whitespace().map(|w| w.trim_start_matches('#')).collect();
@@ -116,6 +128,10 @@ pub fn filter_clips<'a>(
             picked.is_none_or(|name| c.tags.iter().any(|t| same_tag(t, name)))
         })
         .filter(|c| c.favorite || !filter.favorites_only)
+        .filter(|c| match (filter.drive, drive) {
+            (DriveFilter::All, _) | (_, None) => true,
+            (wanted, Some(drive)) => drive.has_video(&c.id) == (wanted == DriveFilter::There),
+        })
         .filter(|c| {
             // Every word has to be somewhere, so "valorant clutch" finds a game and a tag.
             words.is_empty() || {
@@ -226,6 +242,36 @@ fn storage_meter(
 /// Everything in the toolbar but the search box.
 const TOOLBAR_REST_W: f32 = 840.0;
 
+pub const DRIVE_FILTER_MENU: &str = "drive_filter_menu";
+
+/// Only an icon, because a small window has no room for a third wide drop-down.
+fn drive_filter(ui: &mut Ui, picked: &mut DriveFilter) {
+    let options = [
+        (DriveFilter::All, "All Clips"),
+        (DriveFilter::There, "On Google Drive"),
+        (DriveFilter::NotThere, "Not on Google Drive"),
+    ];
+    let tip = match picked {
+        DriveFilter::All => "Filter by Google Drive",
+        DriveFilter::There => "Only clips on Google Drive",
+        DriveFilter::NotThere => "Only clips not on Google Drive",
+    };
+    let on = *picked != DriveFilter::All;
+    let button = icon_button(ui, VectorIcon::HardDrive, CONTROL_H, on, tip);
+    let menu = egui::Id::new(DRIVE_FILTER_MENU);
+    if button.clicked() {
+        ui.memory_mut(|m| m.toggle_popup(menu));
+    }
+    popup_below_widget(ui, menu, &button, PopupCloseBehavior::CloseOnClick, |ui| {
+        ui.set_width(160.0);
+        for (option, text) in options {
+            if ui.selectable_label(*picked == option, text).clicked() {
+                *picked = option;
+            }
+        }
+    });
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn show_library_toolbar(
     ui: &mut Ui,
@@ -236,13 +282,20 @@ pub fn show_library_toolbar(
     capped_bytes: u64,
     protected_bytes: u64,
     cap_gb: Option<u32>,
+    drive_connected: bool,
 ) -> LibraryAction {
     let mut action = LibraryAction::None;
+    if !drive_connected {
+        filter.drive = DriveFilter::All;
+    }
+    // The Google Drive filter takes 38 points, most of them from the two drop-downs.
+    let (rest_w, combo_w) =
+        if drive_connected { (TOOLBAR_REST_W + 10.0, 136.0) } else { (TOOLBAR_REST_W, 150.0) };
 
     ui.horizontal(|ui| {
         ui.set_height(34.0);
         // The rest of the toolbar has a fixed width, so a small window takes it from the search.
-        let search_w = (ui.available_width() - TOOLBAR_REST_W).clamp(140.0, 240.0);
+        let search_w = (ui.available_width() - rest_w).clamp(140.0, 240.0);
         search_box(ui, &mut filter.search_query, search_w);
         ui.add_space(4.0);
         let kinds = [
@@ -257,7 +310,7 @@ pub fn show_library_toolbar(
 
         let games: BTreeSet<&str> = clips.iter().map(|c| c.game.as_str()).collect();
         let current = filter.selected_game.as_deref().unwrap_or("All Games").to_owned();
-        combo("game_filter_combo", 150.0, &current).show_ui(ui, |ui| {
+        combo("game_filter_combo", combo_w, &current).show_ui(ui, |ui| {
             if ui
                 .selectable_label(filter.selected_game.is_none(), "All Games")
                 .clicked()
@@ -273,7 +326,7 @@ pub fn show_library_toolbar(
         });
 
         let current = filter.selected_collection.as_deref().unwrap_or("All Collections").to_owned();
-        combo("collection_filter_combo", 150.0, &current).show_ui(ui, |ui| {
+        combo("collection_filter_combo", combo_w, &current).show_ui(ui, |ui| {
             let picked = &mut filter.selected_collection;
             if ui.selectable_label(picked.is_none(), "All Collections").clicked() {
                 *picked = None;
@@ -297,6 +350,9 @@ pub fn show_library_toolbar(
         };
         if icon_button(ui, icon, CONTROL_H, filter.favorites_only, tip).clicked() {
             filter.favorites_only = !filter.favorites_only;
+        }
+        if drive_connected {
+            drive_filter(ui, &mut filter.drive);
         }
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -341,6 +397,41 @@ fn thumb_badge(ui: &Ui, text: &str, font: FontId, color: Color32, border: Color3
         StrokeKind::Inside,
     );
     paint_text_left(ui, g, rect.left() + 7.0, rect.center().y);
+}
+
+const DRIVE_BADGE_H: f32 = 20.0;
+
+/// How a clip stands with Google Drive, with its middle left (or right) at `anchor`. On a
+/// thumbnail it needs a `plate`.
+fn drive_badge(ui: &Ui, badge: DriveBadge, card: &egui::Response, anchor: Pos2, right: bool, plate: bool) {
+    let (icon, color, tip) = match badge {
+        DriveBadge::Waiting => (VectorIcon::Clock, TEXT_SECONDARY, "Waiting to upload to Google Drive"),
+        DriveBadge::Uploading { .. } => (VectorIcon::Upload, ACCENT_AMBER, "Uploading to Google Drive"),
+        DriveBadge::Done => (VectorIcon::HardDrive, TEXT_SECONDARY, "On Google Drive"),
+        DriveBadge::Failed => (VectorIcon::Warning, STATUS_DANGER, "Couldn't be uploaded to Google Drive"),
+    };
+    let percent = match badge {
+        DriveBadge::Uploading { percent } => {
+            Some(fit_text(ui, &format!("{percent}%"), mono(11.0), TEXT_PRIMARY, 40.0))
+        }
+        _ => None,
+    };
+    let width = 24.0 + percent.as_ref().map_or(0.0, |g| g.size().x + 5.0);
+    let left = if right { anchor.x - width } else { anchor.x };
+    let rect = Rect::from_min_size(Pos2::new(left, anchor.y - DRIVE_BADGE_H / 2.0), vec2(width, DRIVE_BADGE_H));
+    if plate {
+        let fill = Color32::from_rgba_unmultiplied(0x0E, 0x0F, 0x12, 225);
+        let border = Stroke::new(1.0_f32, BORDER_ACTIVE);
+        ui.painter().rect(rect, 4.0, fill, border, StrokeKind::Inside);
+    }
+    let glyph = Rect::from_center_size(rect.left_center() + vec2(12.0, 0.0), vec2(13.0, 13.0));
+    paint_icon(ui.painter(), glyph, icon, color);
+    if let Some(percent) = percent {
+        paint_text_left(ui, percent, rect.left() + 22.0, rect.center().y);
+    }
+    let resp = ui.interact(rect, card.id.with("drive"), Sense::hover());
+    resp.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, tip));
+    resp.on_hover_text(tip);
 }
 
 fn card_border(resp: &egui::Response, selected: bool) -> Stroke {
@@ -482,10 +573,10 @@ fn clicked_action(
     card: &egui::Response,
     star: bool,
     filter: &mut LibraryFilterState,
-    drive: Option<&CloudState>,
+    drive: Option<&DriveLink>,
 ) -> LibraryAction {
     let mut picked = LibraryAction::None;
-    card.context_menu(|ui| picked = clip_menu(ui, clip, drive));
+    card.context_menu(|ui| picked = clip_menu(ui, clip, drive.map(|d| &d.cloud)));
     filter.menu_open |= card.context_menu_opened();
     if !matches!(picked, LibraryAction::None) || filter.closing_menu {
         picked
@@ -509,7 +600,7 @@ fn clip_card(
     width: f32,
     filter: &mut LibraryFilterState,
     thumbs: &mut HashMap<PathBuf, TextureHandle>,
-    drive: Option<&CloudState>,
+    drive: Option<&DriveLink>,
 ) -> LibraryAction {
     let thumb_h = (width * 9.0 / 16.0).round();
     let (rect, resp) = card_response(ui, clip, vec2(width, thumb_h + CARD_FOOTER_H));
@@ -521,17 +612,18 @@ fn clip_card(
     let top = CornerRadius { nw: 8, ne: 8, sw: 0, se: 0 };
     paint_thumbnail(ui, thumbs, clip, thumb, top);
 
-    let (label, color, border) = if FsLibraryStore::is_export(&clip.file_path) {
-        ("EXPORT", TEXT_SECONDARY, BORDER_ACTIVE)
-    } else if clip.is_full_recording {
-        ("SESSION", ACCENT_AMBER, ACCENT_AMBER)
-    } else {
-        ("CLIP", TEXT_PRIMARY, BORDER_ACTIVE)
+    let (label, color, border) = match FsLibraryStore::kind_of(clip) {
+        ClipKind::Export => ("EXPORT", TEXT_SECONDARY, BORDER_ACTIVE),
+        ClipKind::Session => ("SESSION", ACCENT_AMBER, ACCENT_AMBER),
+        ClipKind::Clip => ("CLIP", TEXT_PRIMARY, BORDER_ACTIVE),
     };
     thumb_badge(ui, label, semibold(10.5), color, border, thumb.min + vec2(10.0, 10.0), false);
     let duration = format_duration(clip.duration_secs);
     let corner = thumb.max - vec2(10.0, 10.0);
     thumb_badge(ui, &duration, mono(11.0), TEXT_PRIMARY, BORDER_ACTIVE, corner, true);
+    if let Some(badge) = drive.and_then(|d| d.badge(clip)) {
+        drive_badge(ui, badge, &resp, thumb.left_bottom() + vec2(10.0, -20.0), false, true);
+    }
 
     let text_w = width - 24.0;
     // The file name says nothing the rest of the card doesn't, so only the user's titles show.
@@ -563,7 +655,7 @@ fn clip_row(
     clip: &ClipMetadata,
     filter: &mut LibraryFilterState,
     thumbs: &mut HashMap<PathBuf, TextureHandle>,
-    drive: Option<&CloudState>,
+    drive: Option<&DriveLink>,
 ) -> LibraryAction {
     let (rect, resp) = card_response(ui, clip, vec2(ui.available_width(), LIST_ROW_H));
     let selected = filter.selected_clip_id.as_ref() == Some(&clip.id);
@@ -577,6 +669,12 @@ fn clip_row(
     let y = rect.center().y;
     let star = favorite_star(ui, clip, &resp, Pos2::new(rect.right() - 22.0, y), false);
     let mut x = rect.right() - 48.0;
+    if let Some(drive) = drive {
+        if let Some(badge) = drive.badge(clip) {
+            drive_badge(ui, badge, &resp, Pos2::new(x + 6.0, y), true, false);
+        }
+        x -= 54.0;
+    }
     for (text, col_w, color) in [
         (format_duration(clip.duration_secs), 64.0, TEXT_PRIMARY),
         (format_bytes(clip.size_bytes), 90.0, TEXT_SECONDARY),
@@ -592,12 +690,10 @@ fn clip_row(
     let text_w = (x - left - 12.0).max(40.0);
     let game = fit_text(ui, &clip.game, semibold(13.5), TEXT_PRIMARY, text_w);
     paint_text_left(ui, game, left, y - 9.0);
-    let kind = if FsLibraryStore::is_export(&clip.file_path) {
-        "Export"
-    } else if clip.is_full_recording {
-        "Session"
-    } else {
-        "Clip"
+    let kind = match FsLibraryStore::kind_of(clip) {
+        ClipKind::Export => "Export",
+        ClipKind::Session => "Session",
+        ClipKind::Clip => "Clip",
     };
     let title = fit_text(
         ui,
@@ -627,6 +723,7 @@ fn show_no_matches(ui: &mut Ui, filter: &mut LibraryFilterState) {
             filter.selected_game = None;
             filter.selected_collection = None;
             filter.favorites_only = false;
+            filter.drive = DriveFilter::All;
         }
     });
 }
@@ -636,7 +733,7 @@ pub fn show_library_grid(
     clips: &[&ClipMetadata],
     filter: &mut LibraryFilterState,
     thumbs: &mut HashMap<PathBuf, TextureHandle>,
-    drive: Option<&CloudState>,
+    drive: Option<&DriveLink>,
 ) -> LibraryAction {
     if clips.is_empty() {
         show_no_matches(ui, filter);

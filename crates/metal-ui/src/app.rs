@@ -1080,6 +1080,7 @@ impl MetalApp {
                             self.capped_bytes,
                             self.protected_bytes,
                             self.config.storage_cap_gb,
+                            self.drive.connected,
                         );
                         self.apply_library_action(action);
                     });
@@ -1115,8 +1116,8 @@ impl MetalApp {
                             EmptyStateAction::None => {}
                         }
                     } else {
-                        let visible = filter_clips(&self.clips, &self.filter);
-                        let drive = self.drive.connected.then_some(&self.drive.cloud);
+                        let drive = self.drive.connected.then_some(&self.drive);
+                        let visible = filter_clips(&self.clips, &self.filter, drive.map(|d| &d.cloud));
                         let action = show_library_grid(
                             ui,
                             &visible,
@@ -1305,6 +1306,9 @@ impl MetalApp {
                         }
                         SettingsAction::DriveVideosOnly(on) => {
                             self.change_setting(|c| c.drive_videos_only = on);
+                        }
+                        SettingsAction::DriveFavoritesOnly(on) => {
+                            self.change_setting(|c| c.drive_favorites_only = on);
                         }
                         SettingsAction::OpenStorageModal => {
                             self.show_storage_modal = true;

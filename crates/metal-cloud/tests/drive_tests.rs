@@ -339,7 +339,8 @@ fn the_access_token_is_renewed_once_and_follows_the_sign_in() {
     let drive = pretend.drive();
     let about = drive.about().unwrap();
     assert_eq!((about.account.as_str(), about.email.as_str()), ("1", "player@example.com"));
-    assert_eq!(about.free, Some(10_000_000_000));
+    assert_eq!((about.used, about.limit), (6_106_127_360, Some(16_106_127_360)));
+    assert_eq!(about.free(), Some(10_000_000_000));
     drive.about().unwrap();
     assert_eq!(pretend.count("/token"), 1, "kept in memory");
 
