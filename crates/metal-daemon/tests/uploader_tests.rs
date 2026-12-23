@@ -27,7 +27,8 @@ struct Stored {
 #[derive(Default)]
 struct World {
     account: String,
-    free: Option<u64>,
+    used: u64,
+    limit: Option<u64>,
     made: u32,
     folder: Option<String>,
     files: BTreeMap<String, Stored>,
@@ -74,7 +75,7 @@ impl Drive for Pretend {
     fn about(&self) -> Result<About, DriveError> {
         let world = self.call("about", "")?;
         let email = format!("{}@example.com", world.account);
-        Ok(About { account: world.account.clone(), email, free: world.free })
+        Ok(About { account: world.account.clone(), email, used: world.used, limit: world.limit })
     }
 
     fn folder(&self) -> Result<String, DriveError> {
@@ -533,7 +534,7 @@ fn it_stops_before_drive_is_full_and_when_the_sign_in_fails() {
     let big = rig.add("big", |_| {});
     std::fs::write(&big, vec![1; 9000]).unwrap();
     rig.add("small", |_| {});
-    rig.world().free = Some(RESERVE + 5000);
+    rig.world().limit = Some(RESERVE + 5000);
     rig.after(30);
     let videos = |rig: &Rig| rig.videos().into_iter().map(|v| v.0).collect::<Vec<_>>();
     assert_eq!(videos(&rig), ["small"], "the big one doesn't hold it up");
@@ -541,7 +542,7 @@ fn it_stops_before_drive_is_full_and_when_the_sign_in_fails() {
     let clip = FsLibraryStore::saved_details(&big).unwrap();
     assert!(!rig.state().keeps(&clip), "the storage limit may delete it now");
 
-    rig.world().free = None;
+    rig.world().limit = None;
     rig.world().fail = vec![("start", DriveError::SignedOut)];
     rig.after(30 * 60);
     assert_eq!(rig.status().activity, DriveActivity::SignedOut);
@@ -774,4 +775,168 @@ fn details_and_pictures_can_be_left_out_and_follow_later() {
     assert_eq!(sent, all, "and no video again");
     assert_eq!(rig.details("clip")["note"], "Good one");
     assert_eq!(rig.details("clip")["video"].as_str(), rig.clip_state("clip").video_id.as_deref());
+}
+
+fn only_favorites(rig: &Rig, on: bool) {
+    let clips_dir = rig.dir.path().join("clips");
+    let config = AppConfig { clips_dir, drive_favorites_only: on, ..AppConfig::default() };
+    rig.uploader.tell(News::Settings(Box::new(config)));
+}
+
+fn is_kept(rig: &Rig, path: &Path) -> bool {
+    rig.state().keeps(&FsLibraryStore::saved_details(path).unwrap())
+}
+
+#[test]
+fn only_favorites_upload_by_themselves_when_wanted() {
+    let mut rig = Rig::new();
+    only_favorites(&rig, true);
+    let plain = rig.add("plain", |_| {});
+    rig.add("star", |c| c.favorite = true);
+    rig.add("old", |c| (c.favorite, c.created_at) = (true, c.created_at - Age::hours(1)));
+    let asked = rig.add("asked", |_| {});
+    rig.after(30);
+    rig.uploader.tell(News::Upload(asked));
+    rig.run();
+    let there = |rig: &Rig| {
+        let mut ids: Vec<String> = rig.videos().into_iter().map(|v| v.0).collect();
+        ids.sort();
+        ids
+    };
+    assert_eq!(there(&rig), ["asked", "star"]);
+    assert_eq!((rig.status().activity, rig.status().left), (DriveActivity::Idle, 0));
+    assert!(!rig.sent().iter().any(|c| c.contains("plain")), "no details either");
+    assert!(!is_kept(&rig, &plain), "the storage limit may delete it");
+
+    // The star comes, and goes once it's there.
+    rig.change(&plain, |c| c.favorite = true);
+    rig.after(30);
+    assert_eq!(there(&rig), ["asked", "plain", "star"]);
+    rig.calls();
+    rig.change(&plain, |c| c.favorite = false);
+    rig.after(30);
+    assert_eq!(rig.sent(), ["details plain"]);
+    assert!(rig.state().has_video("plain"));
+
+    let skipped = rig.add("skipped", |_| {});
+    rig.after(30);
+    assert_eq!(rig.sent(), [""; 0]);
+    only_favorites(&rig, false);
+    rig.world().busy = Some("for a moment".into());
+    rig.run();
+    assert!(is_kept(&rig, &skipped));
+    rig.world().busy = None;
+    rig.after(5);
+    assert_eq!(there(&rig), ["asked", "plain", "skipped", "star"], "but not the one from before connecting");
+}
+
+#[test]
+fn a_waiting_clip_follows_the_switch_and_the_star() {
+    let mut rig = Rig::new();
+    rig.world().busy = Some("for a moment".into());
+    let clip = rig.add("clip", |_| {});
+    rig.after(30);
+    assert!(rig.state().account().unwrap().clips.contains_key("clip"), "it has an entry already");
+    let expect = |rig: &Rig, waits: bool, when: &str| {
+        assert_eq!((rig.status().left, is_kept(rig, &clip)), (u32::from(waits), waits), "{when}");
+    };
+    expect(&rig, true, "before");
+    only_favorites(&rig, true);
+    rig.run();
+    expect(&rig, false, "switched on");
+    assert_eq!(rig.status().activity, DriveActivity::Idle);
+
+    // Its details went before, so they're kept right: they may say what to hide.
+    rig.calls();
+    rig.change(&clip, |c| c.note = "changed".into());
+    rig.after(30);
+    assert_eq!(rig.sent(), ["details clip"]);
+
+    rig.change(&clip, |c| c.favorite = true);
+    rig.after(30);
+    expect(&rig, true, "with a star");
+    rig.change(&clip, |c| c.favorite = false);
+    rig.after(30);
+    expect(&rig, false, "without it again");
+    rig.restart();
+    only_favorites(&rig, true);
+    rig.run();
+    expect(&rig, false, "after a restart");
+    only_favorites(&rig, false);
+    rig.run();
+    expect(&rig, true, "switched off");
+    only_favorites(&rig, true);
+    rig.uploader.tell(News::Upload(clip.clone()));
+    rig.run();
+    expect(&rig, true, "asked for");
+    rig.world().busy = None;
+    rig.after(5);
+    expect(&rig, false, "it's on Drive");
+    assert_eq!(rig.videos().len(), 1);
+}
+
+#[test]
+fn an_upload_that_has_started_goes_on_without_the_star() {
+    let mut rig = Rig::new();
+    only_favorites(&rig, true);
+    let clip = rig.add("clip", |c| c.favorite = true);
+    rig.world().fail = vec![("piece", DriveError::Later("No connection.".into()))];
+    rig.after(30);
+    rig.change(&clip, |c| c.favorite = false);
+    rig.after(30);
+    assert!(rig.state().has_video("clip"));
+}
+
+#[test]
+fn the_status_says_how_full_drive_is_and_which_clip_is_uploading() {
+    let rig = Rig::new();
+    (rig.world().used, rig.world().limit) = (5000, Some(RESERVE * 9));
+    rig.add("clip", |_| {});
+    let (mut queue, uploader) = Queue::new(setup(rig.dir.path(), &rig.drive, &rig.connected));
+    let uploader = Arc::new(uploader);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let (during, log) = (Arc::clone(&uploader), Arc::clone(&seen));
+    *rig.drive.on_piece.lock().unwrap() =
+        Some(Box::new(move |_, _| log.lock().unwrap().push(during.status().unwrap().activity)));
+    let mut now = Instant::now();
+    // Returns how often Drive was asked how full it is.
+    let mut after = |secs: u64| {
+        now += Duration::from_secs(secs);
+        while queue.step(now).is_zero() {}
+        rig.calls().iter().filter(|c| *c == "about").count()
+    };
+    after(0);
+    let uploading = DriveActivity::Uploading { title: "clip".into(), percent: 28, clip: "clip".into() };
+    assert_eq!(seen.lock().unwrap()[2], uploading);
+    let storage = || uploader.status().map(|s| (s.used_bytes, s.limit_bytes)).unwrap();
+    assert_eq!(storage(), (Some(5000), Some(RESERVE * 9)));
+
+    assert_eq!(after(60), 0);
+    rig.world().busy = Some("until Some Game closes".into());
+    assert_eq!(after(30 * 60), 0, "not during a game");
+    (rig.world().busy, rig.world().used, rig.world().limit) = (None, 7000, None);
+    assert_eq!(after(30), 1);
+    assert_eq!(storage(), (Some(7000), None));
+    assert_eq!(after(29 * 60), 0);
+}
+
+#[test]
+fn details_from_an_older_version_are_sent_again_once_and_alone() {
+    let mut rig = Rig::new();
+    rig.add("clip", |_| {});
+    rig.after(30);
+    assert_eq!(rig.details("clip")["kind"], "clip");
+    // What an older version sent had no `kind`, so it has another fingerprint.
+    let path = rig.dir.path().join("cloud.json");
+    let mut state = rig.state();
+    for account in state.accounts.values_mut() {
+        account.clips.get_mut("clip").unwrap().details_sent = Some("older".into());
+    }
+    state.save(&path).unwrap();
+    rig.restart();
+    rig.run();
+    assert_eq!(rig.sent(), ["details clip"]);
+    rig.restart();
+    rig.run();
+    assert_eq!(rig.sent(), [""; 0]);
 }

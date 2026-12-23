@@ -128,6 +128,7 @@ pub enum SettingsAction {
     CancelDrive,
     DisconnectDrive,
     DriveVideosOnly(bool),
+    DriveFavoritesOnly(bool),
     CheckForUpdates,
     InstallUpdate,
 }
@@ -241,8 +242,7 @@ pub fn show_settings(
                 SettingsSection::Hotkeys => show_hotkeys_card(ui, config, status, daemon_online),
                 SettingsSection::Storage => show_storage_card(ui, config, &mut action),
                 SettingsSection::Share => {
-                    let videos_only = config.drive_videos_only;
-                    show_drive_card(ui, drive, &status.drive, daemon_online, videos_only, &mut action);
+                    show_drive_card(ui, drive, &status.drive, daemon_online, config, &mut action);
                     ui.add_space(8.0);
                     show_share_card(ui, &mut config.share, state, &mut action);
                 }

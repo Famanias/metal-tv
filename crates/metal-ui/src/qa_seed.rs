@@ -73,13 +73,16 @@ pub fn seed_qa_clips(dir: &Path) -> Result<Vec<ClipMetadata>, String> {
 }
 
 /// Shows Google Drive in one of its states, with an account that doesn't exist. The first clip is
-/// on Drive. Contacts nobody.
+/// on Drive. While there's something left to upload, others are uploading, waiting and failed.
+/// Contacts nobody.
 pub fn show_qa_drive(app: &mut MetalApp, state: &str, ctx: &egui::Context) {
     let activity = match state {
-        "idle" => DriveActivity::Idle,
-        "uploading" => {
-            DriveActivity::Uploading { title: "Ascent 1v4 Clutch".into(), percent: 42 }
-        }
+        "idle" | "favorites" | "low" | "no-limit" => DriveActivity::Idle,
+        "uploading" => DriveActivity::Uploading {
+            title: "Final Ring Wipe".into(),
+            percent: 42,
+            clip: app.clips.get(1).map(|c| c.id.clone()).unwrap_or_default(),
+        },
         "waiting" => DriveActivity::Waiting { why: "until your game closes".into() },
         "stopped" => DriveActivity::Stopped {
             why: "Google Drive is almost full. Free up some space, and uploads go on by themselves.".into(),
@@ -91,8 +94,15 @@ pub fn show_qa_drive(app: &mut MetalApp, state: &str, ctx: &egui::Context) {
     app.drive.available = state != "none";
     app.drive.connected = !matches!(state, "none" | "off" | "browser");
     if app.drive.connected {
+        app.config.drive_favorites_only = state == "favorites";
+        let left = if matches!(activity, DriveActivity::Idle | DriveActivity::Off) { 0 } else { 3 };
         let done = CloudClip { done: true, ..Default::default() };
-        let clips = app.clips.first().map(|c| (c.id.clone(), done)).into_iter().collect();
+        let failed = CloudClip { failed: true, ..Default::default() };
+        let waiting = CloudClip { asked: true, ..Default::default() };
+        let entries = [done, waiting.clone(), waiting.clone(), CloudClip::default(), failed, waiting];
+        let clips = app.clips.iter().map(|c| c.id.clone()).zip(entries).enumerate();
+        // The fourth is a recording that isn't going to upload.
+        let clips = clips.filter(|(i, _)| *i == 0 || left > 0 && *i != 3).map(|(_, c)| c).collect();
         let account =
             AccountState { email: email.clone(), since: Utc::now(), folder: None, clips };
         app.drive.cloud = CloudState {
@@ -101,8 +111,15 @@ pub fn show_qa_drive(app: &mut MetalApp, state: &str, ctx: &egui::Context) {
             ..Default::default()
         };
         if state != "offline" {
-            let left = if matches!(state, "idle" | "connecting") { 0 } else { 3 };
-            let drive = DriveStatus { email: Some(email), activity, left, version: 0 };
+            let gb = |n: f64| Some((n * 1024.0 * 1024.0 * 1024.0) as u64);
+            let used_bytes = match state {
+                "connecting" => None,
+                "low" => gb(12.4),
+                "stopped" => gb(13.3),
+                _ => gb(9.8),
+            };
+            let limit_bytes = gb(15.0).filter(|_| state != "no-limit");
+            let drive = DriveStatus { email: Some(email), activity, left, version: 0, used_bytes, limit_bytes };
             app.ipc = BackgroundDaemonClient::pretending(CaptureStatus {
                 drive,
                 clip_hotkey_ok: true,

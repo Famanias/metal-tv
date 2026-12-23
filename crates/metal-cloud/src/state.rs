@@ -20,6 +20,9 @@ pub struct CloudState {
     /// Uploading waits for the user: Drive is full, or the sign-in stopped working. The storage
     /// limit doesn't keep clips for it then.
     pub stopped: bool,
+    /// `AppConfig::drive_favorites_only`, as the recorder last followed it. Here too, so that
+    /// everyone who reads this file agrees on what's waiting.
+    pub favorites_only: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -41,7 +44,7 @@ pub struct CloudClip {
     pub video_id: Option<String>,
     /// Address of an unfinished upload. Works like a password, so it's never logged.
     pub upload_address: Option<String>,
-    /// Size of the file that upload is for.
+    /// Size of the file that upload is for. Stays after it, so 0 means that none was ever started.
     pub upload_size: u64,
     /// The video on Drive was checked to be complete and identical.
     pub done: bool,
@@ -77,14 +80,6 @@ impl AccountState {
             && !clip.is_full_recording
             && !FsLibraryStore::is_export(&clip.file_path)
             && clip.created_at >= self.since
-    }
-
-    /// Whether the clip's video still has to go to this account.
-    pub fn is_waiting(&self, clip: &ClipMetadata) -> bool {
-        match self.clips.get(&clip.id) {
-            Some(known) => !known.done && !known.failed,
-            None => self.uploads_by_itself(clip),
-        }
     }
 }
 
@@ -127,8 +122,29 @@ impl CloudState {
         self.account().and_then(|a| a.clips.get(clip_id)).is_some_and(|c| c.done && !c.removed)
     }
 
+    /// Whether this clip's video belongs on Drive: the user asked for it, its upload has started,
+    /// or it goes by itself. A clip that waited once has an entry, but that alone isn't enough.
+    pub fn is_wanted(&self, clip: &ClipMetadata) -> bool {
+        let Some(account) = self.account() else { return false };
+        let known = account.clips.get(&clip.id);
+        known.is_some_and(|c| c.asked || c.upload_size > 0)
+            || (known.is_some() || account.uploads_by_itself(clip)) && (clip.favorite || !self.favorites_only)
+    }
+
+    /// Whether the clip's video still has to go to the connected account.
+    pub fn is_waiting(&self, clip: &ClipMetadata) -> bool {
+        let known = self.account().and_then(|a| a.clips.get(&clip.id));
+        !known.is_some_and(|c| c.done || c.failed) && self.is_wanted(clip)
+    }
+
+    /// Whether the clip can't be uploaded, and still should be.
+    pub fn has_failed(&self, clip: &ClipMetadata) -> bool {
+        let known = self.account().and_then(|a| a.clips.get(&clip.id));
+        known.is_some_and(|c| c.failed) && self.is_wanted(clip)
+    }
+
     /// Whether the storage limit has to leave this clip alone, because it isn't on Drive yet.
     pub fn keeps(&self, clip: &ClipMetadata) -> bool {
-        !self.stopped && self.account().is_some_and(|a| a.is_waiting(clip))
+        !self.stopped && self.is_waiting(clip)
     }
 }

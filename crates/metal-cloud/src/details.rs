@@ -4,7 +4,7 @@
 use chrono::{DateTime, Utc};
 use metal_core::edit::{BlurBox, EditList, TrackVolume};
 use metal_core::library::FsLibraryStore;
-use metal_core::models::{AudioTrack, ClipMetadata, SessionEvent};
+use metal_core::models::{AudioTrack, ClipKind, ClipMetadata, SessionEvent};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::time::SystemTime;
@@ -16,6 +16,8 @@ pub const DETAILS_VERSION: u32 = 1;
 pub struct ClipDetails {
     pub version: u32,
     pub id: String,
+    /// As labelled in the library. `None` in details from before this was added.
+    pub kind: Option<ClipKind>,
     pub title: String,
     pub game: String,
     pub created_at: DateTime<Utc>,
@@ -89,6 +91,7 @@ impl ClipDetails {
         Self {
             version: DETAILS_VERSION,
             id: clip.id.clone(),
+            kind: Some(FsLibraryStore::kind_of(clip)),
             title: clip.title.clone(),
             game: clip.game.clone(),
             created_at: clip.created_at,
