@@ -33,8 +33,8 @@ fun Question(title: String, text: String, yes: String, onYes: () -> Unit, onClos
         ) {
             MetalButton("Cancel", onTap = onClose)
             MetalButton(yes, main = true) {
-                onClose()
                 onYes()
+                onClose()
             }
         }
     }
