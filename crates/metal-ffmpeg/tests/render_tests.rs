@@ -247,7 +247,7 @@ fn no_exported_frame_shows_what_the_blur_hides() {
     req.blur.clear();
     req.frame = FrameShape::Original;
     req.segments.truncate(1);
-    let edit = EditList { segments: vec![], blur: vec![SECRET] };
+    let edit = EditList { blur: vec![SECRET], ..EditList::default() };
     edit.save(&clip).unwrap();
     rig.export(&req).unwrap();
     for frame in rig.frames(&req.output_path, (640, 360)) {

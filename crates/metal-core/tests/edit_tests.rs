@@ -1,9 +1,9 @@
 use metal_core::edit::{
     load_blur_presets, locate, original_is_shareable, save_blur_presets, total_duration, BlurBox,
-    BlurPreset, BlurStyle, EditList, Segment,
+    BlurPreset, BlurStyle, EditList, Segment, TrackVolume,
 };
 use metal_core::library::FsLibraryStore;
-use metal_core::models::ClipMetadata;
+use metal_core::models::{ClipMetadata, TrackKind};
 use metal_core::sanitize::resolve_unique_path;
 use metal_core::traits::LibraryStore;
 use tempfile::tempdir;
@@ -20,7 +20,7 @@ const BOX: BlurBox = BlurBox {
 fn splitting_lands_on_a_frame_and_keeps_the_total() {
     let mut edit = EditList {
         segments: vec![Segment::new("a.mp4", 10.0, 20.0), Segment::new("b.mp4", 0.0, 5.0)],
-        blur: vec![],
+        ..EditList::default()
     };
     assert!(edit.split(12.004, 60), "12 s in is 2 s into the second part");
     assert_eq!(edit.segments.len(), 3);
@@ -43,6 +43,7 @@ fn a_blurred_clip_is_never_shareable_and_stays_so_after_a_rename() {
     let edit = EditList {
         segments: vec![Segment::new(&video, 1.0, 2.0), Segment::new("other.mp4", 0.0, 1.0)],
         blur: vec![BOX],
+        ..EditList::default()
     };
     edit.save(&video).unwrap();
     assert_eq!(EditList::load(&video).unwrap(), edit);
@@ -86,4 +87,27 @@ fn blur_presets_round_trip() {
     }];
     save_blur_presets(&path, &presets).unwrap();
     assert_eq!(load_blur_presets(&path).unwrap(), presets);
+}
+
+#[test]
+fn volumes_trim_and_thumbnail_are_kept_and_older_edits_still_open() {
+    let dir = tempdir().unwrap();
+    let video = dir.path().join("clip.mp4");
+    let volume = |kind, gain, muted| TrackVolume { kind, gain, muted };
+    let edit = EditList {
+        volumes: vec![
+            volume(TrackKind::Game, 0.5, false),
+            volume(TrackKind::Voice, 0.0, false),
+            volume(TrackKind::Mic, 1.0, true),
+        ],
+        trim: Some((1.5, 4.0)),
+        thumbnail_at: Some(2.0),
+        ..EditList::default()
+    };
+    edit.save(&video).unwrap();
+    assert_eq!(EditList::load(&video).unwrap(), edit);
+    assert_eq!(edit.silent(), [TrackKind::Voice, TrackKind::Mic]);
+
+    std::fs::write(EditList::path_for(&video), r#"{"segments":[],"blur":[]}"#).unwrap();
+    assert_eq!(EditList::load(&video).unwrap(), EditList::default());
 }

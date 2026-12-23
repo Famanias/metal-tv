@@ -1,6 +1,7 @@
 //! What the editor saves beside a clip: which parts to keep, and what to hide. The clip itself is
 //! never changed; everything here is applied when a new file is made from it.
 
+use crate::models::TrackKind;
 use serde::{Deserialize, Serialize};
 use std::io::{Error, ErrorKind};
 use std::path::{Path, PathBuf};
@@ -76,6 +77,14 @@ pub struct BlurBox {
     pub style: BlurStyle,
 }
 
+/// How loud one kind of sound is, in this clip and in what's made from it.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct TrackVolume {
+    pub kind: TrackKind,
+    pub gain: f32,
+    pub muted: bool,
+}
+
 /// Shortest part the editor makes.
 pub const MIN_SEGMENT_SECS: f64 = 0.1;
 
@@ -86,6 +95,15 @@ pub struct EditList {
     pub segments: Vec<Segment>,
     #[serde(default)]
     pub blur: Vec<BlurBox>,
+    /// Only the kinds that aren't at their normal volume.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub volumes: Vec<TrackVolume>,
+    /// Start and end of a plain trim, in seconds. Not used once the clip is cut into parts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trim: Option<(f64, f64)>,
+    /// The moment of the clip chosen as its thumbnail, in seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thumbnail_at: Option<f64>,
 }
 
 impl EditList {
@@ -130,6 +148,13 @@ impl EditList {
             }
         }
         write_json(&path, &stored)
+    }
+
+    /// The kinds of sound that can't be heard, muted or turned all the way down. Like a hidden part
+    /// of the picture, they must not leave this PC.
+    pub fn silent(&self) -> Vec<TrackKind> {
+        let silent = self.volumes.iter().filter(|v| v.muted || v.gain <= 0.0);
+        silent.map(|v| v.kind).collect()
     }
 
     /// Follows a video that was renamed. True if this edit uses it.
