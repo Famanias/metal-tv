@@ -63,6 +63,16 @@ impl ViewerState {
         }
     }
 
+    /// The moment of the open clip that's on screen. None on a joined clip's part.
+    pub fn moment_of(&self, clip: &ClipMetadata) -> Option<f64> {
+        let segments = self.segments(clip);
+        // The last picture stays on screen at the very end.
+        let at = self.playhead_secs.min(total_duration(&segments) - 1.0 / 30.0).max(0.0);
+        let (i, from) = locate(&segments, at)?;
+        let part = &segments[i];
+        (part.source == clip.file_path).then_some(part.start + at - from)
+    }
+
     /// Makes a change that Undo can take back.
     pub fn change(&mut self, change: impl FnOnce(&mut EditList)) {
         let before = self.edit.clone();
@@ -78,7 +88,8 @@ impl ViewerState {
 
     pub fn undo(&mut self) {
         if let Some(before) = self.undo.pop() {
-            self.edit = before;
+            // The thumbnail isn't part of what Undo takes back.
+            self.edit = EditList { thumbnail_at: self.edit.thumbnail_at, ..before };
             self.after_change();
         }
     }

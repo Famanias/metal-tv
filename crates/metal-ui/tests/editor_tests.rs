@@ -1,5 +1,5 @@
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, RawInput, Rect};
-use metal_core::edit::{original_is_shareable, BlurStyle, EditList};
+use metal_core::edit::{original_is_shareable, BlurBox, BlurStyle, EditList};
 use metal_core::library::FsLibraryStore;
 use metal_core::models::{AudioTrack, ClipMetadata, SessionEvent, TrackKind};
 use metal_core::traits::LibraryStore;
@@ -256,4 +256,110 @@ fn changing_the_speed_keeps_the_moment_and_whether_it_plays() {
     assert_eq!(rig.vs().speed, 2.0);
     rig.open();
     assert_eq!(rig.vs().speed, 1.0, "a clip opens at normal speed");
+}
+
+/// Red, green and blue in the middle of the picture.
+fn middle(jpg: &Path) -> [u8; 3] {
+    let picture = image::open(jpg).unwrap().into_rgb8();
+    picture.get_pixel(picture.width() / 2, picture.height() / 2).0
+}
+
+impl Rig {
+    /// Tabs to a button and presses it, wherever it is on screen.
+    fn push_button(&mut self, label: &str) {
+        let key = |key| Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        for _ in 0..60 {
+            let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1280.0, 760.0)));
+            let input = RawInput { screen_rect, events: vec![key(Key::Tab)], ..Default::default() };
+            let out = self.ctx.run(input, |c| self.app.render_ui(c)).platform_output;
+            if out.events.iter().any(|e| e.widget_info().label.as_deref() == Some(label)) {
+                self.frame(vec![key(Key::Space)]);
+                self.ctx.memory_mut(|m| m.focused().map(|id| m.surrender_focus(id)));
+                return;
+            }
+        }
+        panic!("no button called {label}");
+    }
+
+    fn frames_until(&mut self, what: &str, done: impl Fn(&mut Self) -> bool) {
+        let started = Instant::now();
+        while !done(self) {
+            assert!(started.elapsed().as_secs() < 30, "{what}");
+            std::thread::sleep(Duration::from_millis(20));
+            self.frame(vec![]);
+        }
+    }
+}
+
+#[test]
+fn a_chosen_thumbnail_follows_the_cuts_and_survives_undo_and_hiding() {
+    let mut rig = Rig::new();
+    let (main, thumb) = (rig.main(), rig.dir.path().join("main.mp4.thumb.jpg"));
+    rig.frames_until("the scan made none", |rig| rig.main().thumbnail_path.is_some());
+    let added = rig.app.clips.iter().find(|c| c.id == "other").unwrap().clone();
+
+    // The part from 4 to 10 seconds, then the other clip.
+    rig.vs().start_editing(&main);
+    rig.vs().playhead_secs = 4.0;
+    rig.vs().split(&main);
+    rig.vs().editor.selected = 0;
+    rig.vs().delete_selected();
+    rig.vs().add_clip(&main, &added);
+    rig.vs().playhead_secs = 8.0;
+    assert_eq!(rig.vs().moment_of(&main), None, "that's the other clip");
+    rig.vs().playhead_secs = 2.0;
+    assert_eq!(rig.vs().moment_of(&main), Some(6.0));
+
+    let old = std::fs::read(&thumb).unwrap();
+    rig.push_button("Use as thumbnail");
+    assert_eq!(rig.saved().thumbnail_at, Some(6.0));
+    let changed = |rig: &mut Rig| rig.vs().status_message.as_deref() == Some("Thumbnail changed");
+    rig.frames_until("no word of the new thumbnail", changed);
+    assert_ne!(std::fs::read(&thumb).unwrap(), old);
+
+    rig.press(Key::Z, Modifiers::COMMAND);
+    assert_eq!(rig.saved().thumbnail_at, Some(6.0), "Undo took the thumbnail back");
+
+    // It isn't made again for every box, only once hiding is done.
+    let whole = BlurBox { x: 0.0, y: 0.0, w: 1.0, h: 1.0, style: BlurStyle::Solid };
+    rig.vs().blur.open = true;
+    rig.vs().change(|edit| edit.blur.push(whole));
+    rig.frame(vec![]);
+    assert_ne!(middle(&thumb), [0; 3]);
+    rig.app.route = metal_ui::app::ActiveRoute::Library;
+    rig.frames_until("still not covered", |_| middle(&thumb).iter().all(|c| *c < 8));
+    assert_eq!(rig.saved().thumbnail_at, Some(6.0));
+}
+
+#[test]
+fn the_scan_covers_what_was_hidden_before_thumbnails_did() {
+    let mut rig = Rig::new();
+    let (main, thumb) = (rig.main(), rig.dir.path().join("main.mp4.thumb.jpg"));
+    rig.frames_until("the scan made none", |rig| rig.main().thumbnail_path.is_some());
+    rig.app.viewer = None;
+    rig.app.route = metal_ui::app::ActiveRoute::Library;
+    rig.frame(vec![]);
+    assert!(rig.app.thumbs.contains_key(&thumb), "the library shows it");
+
+    let whole = BlurBox { x: 0.0, y: 0.0, w: 1.0, h: 1.0, style: BlurStyle::Solid };
+    let edit = EditList { blur: vec![whole], ..EditList::default() };
+    edit.save(&main.file_path).unwrap();
+    let shown = rig.app.thumbs[&thumb].id();
+    rig.app.reload_library();
+    rig.frames_until("still not covered", |rig| {
+        thumb.exists()
+            && middle(&thumb).iter().all(|c| *c < 8)
+            && rig.app.thumbs.get(&thumb).is_some_and(|t| t.id() != shown)
+    });
+
+    // An edit that can't be read may hide something, so nothing is shown.
+    std::fs::write(EditList::path_for(&main.file_path), "{").unwrap();
+    rig.app.reload_library();
+    rig.frames_until("still there", |rig| !thumb.exists() && !rig.app.thumbs.contains_key(&thumb));
 }

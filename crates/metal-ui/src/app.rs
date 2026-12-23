@@ -48,9 +48,10 @@ use metal_ffmpeg::animation::AnimationFormat;
 use metal_ffmpeg::discovery::discover_ffmpeg;
 use metal_ffmpeg::job_object::JobObject;
 use metal_ffmpeg::probe::probe_media;
-use metal_ffmpeg::thumbnail::generate_thumbnail;
+use metal_ffmpeg::thumbnail::{drop_stale_thumbnail, generate_thumbnail};
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::mpsc::TryRecvError;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -72,6 +73,21 @@ fn copy_file_details(to: &mut ClipMetadata, from: &ClipMetadata) {
     to.size_bytes = from.size_bytes;
     to.tracks.clone_from(&from.tracks);
     to.thumbnail_path.clone_from(&from.thumbnail_path);
+}
+
+/// The moment a clip's thumbnail shows until another one is chosen.
+fn usual_moment(duration_secs: f64) -> f64 {
+    (duration_secs * 0.1).clamp(0.5, 3.0).min(duration_secs * 0.5)
+}
+
+const THUMBNAIL_CHANGED: &str = "Thumbnail changed";
+
+/// A thumbnail that was made for the open clip.
+struct MadeThumbnail {
+    video: PathBuf,
+    /// Whether the user clicked for it, and waits to hear how it went.
+    asked: bool,
+    result: Result<(), String>,
 }
 
 pub struct MetalApp {
@@ -109,6 +125,9 @@ pub struct MetalApp {
     pub thumbs: HashMap<PathBuf, egui::TextureHandle>,
     pub player: Option<ClipPlayer>,
     pub enrich_rx: Option<std::sync::mpsc::Receiver<ClipMetadata>>,
+    thumbnail_rx: Option<std::sync::mpsc::Receiver<MadeThumbnail>>,
+    /// When the viewer said the thumbnail was changed.
+    thumbnail_said: Option<Instant>,
     pub jobs: JobQueue,
     exports_seen: u64,
     pub secrets: SecretStore,
@@ -184,6 +203,8 @@ impl MetalApp {
             thumbs: HashMap::new(),
             player: None,
             enrich_rx: None,
+            thumbnail_rx: None,
+            thumbnail_said: None,
             jobs: JobQueue::new(secrets.clone(), Desktop::default()),
             exports_seen: 0,
             secrets,
@@ -223,7 +244,8 @@ impl MetalApp {
     }
 
     /// Probes real duration/dimensions and generates thumbnails in background for any clip
-    /// missing a `.meta.json` duration or `.thumb.jpg`, saving sidecars so next launch is instant.
+    /// missing a `.meta.json` duration or `.thumb.jpg`, or whose thumbnail doesn't follow its edit
+    /// file, saving sidecars so next launch is instant.
     pub fn start_library_enrichment(&mut self) {
         let clips = self.clips.clone();
         let root = self.config.clips_dir.clone();
@@ -233,9 +255,16 @@ impl MetalApp {
         std::thread::spawn(move || {
             let pending: Vec<ClipMetadata> = clips
                 .into_iter()
-                .filter(|c| {
-                    c.duration_secs <= 0.0
-                        || c.thumbnail_path.as_ref().is_none_or(|p| !p.exists())
+                .filter_map(|mut c| {
+                    let thumb = FsLibraryStore::thumbnail_path_for(&c.file_path);
+                    if drop_stale_thumbnail(&c.file_path, &thumb) {
+                        c.thumbnail_path = None;
+                        // Off the screen now, whether or not a new one can be made.
+                        let _ = tx.send(c.clone());
+                    }
+                    let missing = c.duration_secs <= 0.0
+                        || c.thumbnail_path.as_ref().is_none_or(|p| !p.exists());
+                    missing.then_some(c)
                 })
                 .collect();
             if pending.is_empty() {
@@ -263,7 +292,7 @@ impl MetalApp {
                 }
                 let thumb_path = FsLibraryStore::thumbnail_path_for(&clip.file_path);
                 if !thumb_path.exists() && clip.duration_secs > 0.0 {
-                    let seek = (clip.duration_secs * 0.1).clamp(0.5, 3.0).min(clip.duration_secs * 0.5);
+                    let seek = usual_moment(clip.duration_secs);
                     if generate_thumbnail(&paths, &job, &clip.file_path, &thumb_path, seek).is_ok() {
                         clip.thumbnail_path = Some(thumb_path);
                         changed = true;
@@ -285,6 +314,78 @@ impl MetalApp {
                 }
             }
         });
+    }
+
+    /// Makes the open clip's thumbnail again once another moment was chosen or other parts are
+    /// hidden, on another thread. While parts are being hidden it waits until that's finished.
+    fn keep_thumbnail(&mut self, ctx: &egui::Context) {
+        if let Some(rx) = &self.thumbnail_rx {
+            let made = match rx.try_recv() {
+                Err(TryRecvError::Empty) => return,
+                made => made.ok(),
+            };
+            self.thumbnail_rx = None;
+            if let Some(made) = made {
+                self.show_made_thumbnail(made);
+            }
+        }
+        let Some(vs) = self.viewer.as_mut() else { return };
+        if self.thumbnail_said.is_some_and(|at| at.elapsed() > Duration::from_secs(4)) {
+            self.thumbnail_said = None;
+            vs.status_message.take_if(|m| m == THUMBNAIL_CHANGED);
+        }
+        let now = (vs.edit.blur.clone(), vs.edit.thumbnail_at);
+        let hiding = vs.blur.open && matches!(self.route, ActiveRoute::Viewer(_));
+        let asked = vs.thumbnail_of.is_none();
+        if vs.thumbnail_of.as_ref() == Some(&now) || (hiding && !asked) {
+            return;
+        }
+        let Some(clip) = self.clips.iter().find(|c| c.id == vs.clip_id) else { return };
+        let (video, seek, chosen) = (clip.file_path.clone(), usual_moment(clip.duration_secs), now.1);
+        vs.thumbnail_of = Some(now);
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.thumbnail_rx = Some(rx);
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let thumb = FsLibraryStore::thumbnail_path_for(&video);
+            let make = || {
+                let paths = discover_ffmpeg().map_err(|e| e.to_string())?;
+                let job = JobObject::new().map_err(|e| e.to_string())?;
+                generate_thumbnail(&paths, &job, &video, &thumb, seek).map_err(|e| e.to_string())?;
+                match EditList::load(&video) {
+                    Ok(edit) if edit.thumbnail_at == chosen => Ok(()),
+                    _ => Err("your choice couldn't be saved".to_owned()),
+                }
+            };
+            let result = make();
+            if result.is_err() {
+                drop_stale_thumbnail(&video, &thumb);
+            }
+            let _ = tx.send(MadeThumbnail { video, asked, result });
+            ctx.request_repaint();
+        });
+    }
+
+    fn show_made_thumbnail(&mut self, made: MadeThumbnail) {
+        let thumb = FsLibraryStore::thumbnail_path_for(&made.video);
+        self.thumbs.remove(&thumb);
+        let clip = self.clips.iter_mut().find(|c| c.file_path == made.video);
+        let open = clip.and_then(|clip| {
+            clip.thumbnail_path = thumb.exists().then_some(thumb);
+            self.viewer.as_mut().filter(|vs| vs.clip_id == clip.id)
+        });
+        let Some(vs) = open else {
+            // Renamed or left in the meantime. The scan makes what's still missing.
+            self.reload_library();
+            return;
+        };
+        if made.asked {
+            self.thumbnail_said = Some(Instant::now());
+            vs.status_message = Some(match made.result {
+                Ok(()) => THUMBNAIL_CHANGED.into(),
+                Err(e) => format!("Couldn't change the thumbnail: {e}"),
+            });
+        }
     }
 
     /// Reads the library now, holding up the window until it's done.
@@ -441,6 +542,7 @@ impl MetalApp {
                     );
                 }
             }
+            viewer.thumbnail_of = Some((viewer.edit.blur.clone(), viewer.edit.thumbnail_at));
             self.viewer = Some(viewer);
             self.open_player(&clip);
             self.route = ActiveRoute::Viewer(clip.id);
@@ -730,6 +832,7 @@ impl MetalApp {
                     .find(|c| c.file_path == updated.file_path)
                 {
                     copy_file_details(existing, &updated);
+                    self.thumbs.remove(&FsLibraryStore::thumbnail_path_for(&updated.file_path));
                     // If this clip is currently open in Viewer with an old 0s duration, update trim_end
                     if let Some(vs) = self.viewer.as_mut() {
                         if vs.clip_id == existing.id && vs.trim_end_secs < 1.0 && existing.duration_secs > 1.0 {
@@ -1209,6 +1312,8 @@ impl MetalApp {
                 self.keep_note();
             }
         }
+
+        self.keep_thumbnail(ctx);
 
         if let Some(id) = self.pending_delete.clone() {
             match self.clips.iter().find(|c| c.id == id).cloned() {

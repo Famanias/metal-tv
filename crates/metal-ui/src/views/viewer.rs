@@ -19,7 +19,7 @@ use egui::{
     vec2, Align, Color32, CornerRadius, FontId, Layout, Pos2, Rect, Sense, Stroke, StrokeKind,
     TextureHandle, Ui, UiBuilder,
 };
-use metal_core::edit::{snap_to_frame, BlurPreset, EditList, FrameShape, Segment};
+use metal_core::edit::{snap_to_frame, BlurBox, BlurPreset, EditList, FrameShape, Segment};
 use metal_core::models::{AudioTrack, ClipMetadata, EncoderKind, ExportTarget, TrackKind};
 use metal_ffmpeg::animation::{AnimationFormat, MAX_ANIMATION_SECS};
 use metal_ffmpeg::render::fit;
@@ -57,6 +57,8 @@ pub struct ViewerState {
     pub undo: Vec<EditList>,
     pub editor: EditorUi,
     pub blur: BlurUi,
+    /// The hidden parts and the moment the thumbnail was last made with. `None` asks for a new one.
+    pub thumbnail_of: Option<(Vec<BlurBox>, Option<f64>)>,
     /// Last export of the edit as it is now.
     pub exported: Option<PathBuf>,
     pub status_message: Option<String>,
@@ -90,6 +92,7 @@ impl ViewerState {
             undo: Vec::new(),
             editor: EditorUi::default(),
             blur: BlurUi::default(),
+            thumbnail_of: Some((Vec::new(), None)),
             exported: None,
             status_message: None,
             drag: None,
@@ -369,17 +372,30 @@ fn transport(ui: &mut Ui, clip: &ClipMetadata, state: &mut ViewerState, action: 
         }
     }
 
+    let moment = state.moment_of(clip);
+    ui.add_enabled_ui(moment.is_some(), |ui| {
+        let tip = "Use as thumbnail";
+        let pick = ghost_icon_button(ui, VectorIcon::Picture, 28.0, TEXT_SECONDARY, BG_HOVER, tip)
+            .on_disabled_hover_text("This part is from another clip");
+        if pick.clicked() {
+            state.edit.thumbnail_at = moment;
+            state.thumbnail_of = None;
+        }
+    });
+
     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
         ui.add_space(6.0);
         ui.spacing_mut().item_spacing.x = 8.0;
         let full = clip.duration_secs.max(0.2);
         let total = if state.is_editing() { state.trimmed_duration() } else { full };
+        // In a small window the times matter more than how long the trim is.
+        let roomy = ui.available_width() > 275.0;
         let mut readout = |text: String, color| {
             let g = fit_text(ui, &text, mono(12.0), color, ui.available_width());
             let (r, _) = ui.allocate_exact_size(vec2(g.size().x, 20.0), Sense::hover());
             paint_text_left(ui, g, r.left(), r.center().y);
         };
-        if state.trimmed_duration() < total - 0.05 {
+        if roomy && state.trimmed_duration() < total - 0.05 {
             readout(format!("({:.1}s trimmed)", state.trimmed_duration()), TEXT_MUTED);
         }
         readout(format!("/ {}", format_timestamp_precise(total)), TEXT_SECONDARY);

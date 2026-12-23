@@ -28,6 +28,7 @@ For the owner to go through once, when the features are done and before the firs
 
 - [ ] Cut, reorder and join clips, hide part of the picture, and export.
 - [ ] Watch a real clip at 0.25x, 0.5x, 1.5x and 2x: it's smooth, the sound fits the picture, and voices keep their pitch. Save a trim at 0.5x: the new file plays at normal speed.
+- [ ] Use a frame as the thumbnail, then hide part of the picture: the library shows that frame, covered.
 - [ ] Export for Discord: the file is under 20 MB and plays there.
 - [ ] Make a GIF and paste it somewhere.
 - [ ] Upload a clip to each service you want to offer, and open the link on another device.
