@@ -3,7 +3,6 @@ package io.github.famanias.metaltv
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.provider.OpenableColumns
 import androidx.core.content.FileProvider
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -68,7 +67,7 @@ class SharingTest {
     /** Answers one after the other, and writes down every step. */
     private fun store(vararg answers: Clip?) = SampleStore().apply {
         val left = answers.toMutableList()
-        now = { calls += "ask"; left.removeAt(0) ?: throw java.io.IOException() }
+        now = { calls += "ask"; left.removeAt(0) ?: throw DriveError("There's no internet connection.") }
     }
 
     private val never: suspend () -> Boolean = { throw AssertionError("asked about the trim") }
@@ -105,7 +104,7 @@ class SharingTest {
     }
 
     @Test fun shares_nothing_without_internet() = runTest {
-        val offline = ShareEnd.Problem("Connect to the internet to share this clip.")
+        val offline = ShareEnd.Problem("There's no internet connection.")
         assertEquals(offline, prepareShare(store(null).also { it.set(clip, Download.Done(1)) }, clip, never))
         val lost = store(clip, null)
         val end = async { prepareShare(lost, clip, never) }
@@ -155,34 +154,40 @@ class SharingTest {
 
     private val context: Context = ApplicationProvider.getApplicationContext()
 
-    @Test fun the_provider_knows_the_downloads_folder_and_no_other() {
-        val paths = FileProvider::class.java.getDeclaredMethod("getPathStrategy", Context::class.java, String::class.java, Int::class.java)
-            .apply { isAccessible = true }.invoke(null, context, "${context.packageName}.share", 0)!!
-        val roots = paths.javaClass.getDeclaredField("mRoots").apply { isAccessible = true }.get(paths)
-        assertEquals(mapOf("videos" to File(context.noBackupFilesDir, "videos").canonicalFile), roots)
+    /** FileProvider compares paths with "/" in them, so Windows' own would never fit. */
+    private class Slashed(path: String) : File(path) {
+        override fun getPath() = super.getPath().replace('\\', '/')
+        override fun getCanonicalPath() = super.getCanonicalPath().replace('\\', '/')
     }
 
+    @Suppress("DEPRECATION", "UNCHECKED_CAST")
     @Test fun only_downloaded_videos_can_be_handed_out() {
-        assumeTrue("FileProvider only works with / in paths", File.separatorChar == '/')
-        val video = File(context.noBackupFilesDir, "videos/v1.mp4").apply { parentFile!!.mkdirs(); writeText("video") }
+        val authority = "${context.packageName}.share"
+        val paths = FileProvider::class.java.getDeclaredMethod("getPathStrategy", Context::class.java, String::class.java, Int::class.java)
+            .apply { isAccessible = true }.invoke(null, context, authority, 0)!!
+        val roots = paths.javaClass.getDeclaredField("mRoots").apply { isAccessible = true }.get(paths) as MutableMap<String, File>
+        assertEquals(mapOf("videos" to File(context.noBackupFilesDir, "drive/videos").canonicalFile), roots)
+        roots.replaceAll { _, root -> Slashed(root.path) }
+
+        // Where DriveStore puts it.
+        val video = Slashed("${context.noBackupFilesDir}/drive/videos/v1.mp4").apply { parentFile!!.mkdirs(); writeText("video") }
         val chooser = shareIntent(context, ShareEnd.Ready(clip, video))
         assertEquals(Intent.ACTION_CHOOSER, chooser.action)
-        @Suppress("DEPRECATION") val send = chooser.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)!!
+        val send = chooser.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)!!
         assertEquals("video/mp4", send.type)
-        assertEquals(Intent.FLAG_GRANT_READ_URI_PERMISSION, send.flags and
-            (Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION))
-        @Suppress("DEPRECATION") val uri = send.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)!!
-        assertEquals("content", uri.scheme)
-        assertEquals("video", context.contentResolver.openInputStream(uri)!!.reader().readText())
-        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)!!.use {
-            it.moveToFirst()
-            assertEquals("ascent.mp4", it.getString(0))
-        }
+        val both = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        assertEquals(Intent.FLAG_GRANT_READ_URI_PERMISSION, send.flags and both)
+        val uri = send.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)!!
+        assertEquals("content://$authority/videos/v1.mp4?displayName=ascent.mp4", uri.toString())
+
         for (other in listOf(
-            File(context.filesDir, "a"), File(context.noBackupFilesDir, "account"), File(context.dataDir, "a"),
-            File(context.noBackupFilesDir, "videos/../account"),
-        )) assertThrows(IllegalArgumentException::class.java) {
-            FileProvider.getUriForFile(context, "${context.packageName}.share", other)
+            "drive/library.json", "drive/pictures/p.jpg", "drive/videos/../library.json", "drive/videos.txt", "account",
+            "../files/a", "../shared_prefs/settings.xml",
+        )) assertThrows(other, IllegalArgumentException::class.java) {
+            FileProvider.getUriForFile(context, authority, Slashed("${context.noBackupFilesDir}/$other"))
         }
+
+        assumeTrue("Reading makes its own paths", File.separatorChar == '/')
+        assertEquals("video", context.contentResolver.openInputStream(uri)!!.reader().readText())
     }
 }

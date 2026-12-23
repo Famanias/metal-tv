@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
@@ -127,7 +126,7 @@ fun ClipScreen(
             val height = if (full) maxHeight else minOf(maxWidth / shape, maxHeight * 0.65f)
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState(), enabled = !full)) {
                 Box(Modifier.fillMaxWidth().heightIn(min = height).background(Color.Black), Alignment.Center) {
-                    if (playback == null) Message(wait.orEmpty(), "Play Anyway") { anyway = true }
+                    if (playback == null) VideoMessage(wait.orEmpty(), "Play Anyway") { anyway = true }
                     else {
                         Video(
                             playback, shape, details?.edit?.blur.orEmpty(),
@@ -143,7 +142,7 @@ fun ClipScreen(
                                 .clickable(null, null, onClickLabel = if (playback.playing) "Pause" else "Play") { playback.toggle() }
                                 .semantics { contentDescription = "Video" },
                         )
-                        playback.problem?.let { Message(it, "Try Again") { playback.retry(store.videoUri(clip)) } }
+                        playback.problem?.let { VideoMessage(it, "Try Again") { playback.retry(store.videoUri(clip)) } }
                     }
                 }
                 if (!full) {
@@ -180,8 +179,6 @@ private fun Actions(store: ClipStore, download: Download?, clip: Clip, handOver:
                 val result = prepareShare(store, clip) {
                     CompletableDeferred<Boolean>().also { question = it }.await()
                 }
-                // What's hidden on the PC since this list was read has to be covered here too.
-                if (result is ShareEnd.Refused && result.clip.details != clip.details) store.refresh()
                 if (result !is ShareEnd.Ready) end = result
                 // Not once the user is in another app: the clip is downloaded, so sharing again is quick.
                 else if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) handOver(result)
@@ -210,7 +207,7 @@ private fun Actions(store: ClipStore, download: Download?, clip: Clip, handOver:
                         Metal.Amber, Color.Transparent, drawStopIndicator = {},
                     )
                 }
-                is Download.Done -> MetalButton("Downloaded", modifier, R.drawable.ic_on_phone) { removing = true }
+                is Download.Done -> MetalButton("Downloaded", modifier, R.drawable.ic_check) { removing = true }
                 is Download.Failed, null -> MetalButton("Download", modifier, R.drawable.ic_download) { store.download(clip) }
             }
         }
@@ -226,32 +223,38 @@ private fun Actions(store: ClipStore, download: Download?, clip: Clip, handOver:
         if (problem != null) Text(problem, style = Metal.Small.copy(color = Metal.Text))
     }
 
-    (end as? ShareEnd.Refused)?.let { refused ->
-        Sheet("Can't share this clip here", refused.reason.why, { end = null }) { close ->
-            CoveredPicture(store, refused)
-            MetalButton("OK", Modifier.fillMaxWidth(), onTap = close)
-        }
-    }
+    (end as? ShareEnd.Refused)?.let { RefusedSheet(store, it) { end = null } }
     question?.let { asked ->
-        fun answer(yes: Boolean) {
-            question = null
-            asked.complete(yes)
-        }
-        Sheet(
+        Question(
             "Share the whole clip?",
             "You trimmed this clip on your PC, but the file on Google Drive is still whole. The parts you trimmed off would be shared too.",
-            { answer(false) },
-        ) { close ->
-            MetalButton("Share Whole Clip", Modifier.fillMaxWidth(), main = true) { answer(true) }
-            MetalButton("Cancel", Modifier.fillMaxWidth(), onTap = close)
-        }
+            "Share", { asked.complete(true) },
+            onClose = {
+                question = null
+                asked.complete(false) // Does nothing after the answer above.
+            },
+        )
     }
-    if (removing) Sheet("Remove the download?", "The clip stays on Google Drive.", { removing = false }) { close ->
-        MetalButton("Remove Download", Modifier.fillMaxWidth()) {
-            removing = false
-            store.removeDownload(clip)
-        }
-        MetalButton("Keep", Modifier.fillMaxWidth(), onTap = close)
+    if (removing) Question(
+        "Remove the download?", "This removes the clip from this phone. Google Drive and your PC stay as they are.",
+        "Remove", { store.removeDownload(clip) }, onClose = { removing = false },
+    )
+}
+
+@kotlin.OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun RefusedSheet(store: ClipStore, refused: ShareEnd.Refused, onClose: () -> Unit) = ModalBottomSheet(
+    onClose, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+    shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp), containerColor = Metal.Surface,
+) {
+    Column(
+        Modifier.verticalScroll(rememberScrollState()).padding(horizontal = Metal.Margin).padding(bottom = 16.dp),
+        Arrangement.spacedBy(16.dp), Alignment.CenterHorizontally,
+    ) {
+        Text("Can't share this clip here", Modifier.fillMaxWidth().semantics { heading() }, style = Metal.Heading)
+        Text(refused.reason.why, Modifier.fillMaxWidth(), style = Metal.Body.copy(color = Metal.TextSecondary))
+        CoveredPicture(store, refused)
+        MetalButton("OK", Modifier.fillMaxWidth(), onTap = onClose)
     }
 }
 
@@ -272,24 +275,6 @@ private fun CoveredPicture(store: ClipStore, refused: ShareEnd.Refused) {
         contentScale = ContentScale.FillBounds,
     )
 }
-
-/** From the bottom, over the page. [content] gets what closes it. */
-@kotlin.OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun Sheet(title: String, text: String, onClose: () -> Unit, content: @Composable ColumnScope.(() -> Unit) -> Unit) =
-    ModalBottomSheet(
-        onClose, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp), containerColor = Metal.Surface,
-    ) {
-        Column(
-            Modifier.verticalScroll(rememberScrollState()).padding(horizontal = Metal.Margin).padding(bottom = 16.dp),
-            Arrangement.spacedBy(16.dp), Alignment.CenterHorizontally,
-        ) {
-            Text(title, Modifier.fillMaxWidth().semantics { heading() }, style = Metal.Heading)
-            Text(text, Modifier.fillMaxWidth(), style = Metal.Body.copy(color = Metal.TextSecondary))
-            content(onClose)
-        }
-    }
 
 @Composable
 private fun About(clip: Clip) = Column(Modifier.fillMaxWidth().panel().padding(14.dp), Arrangement.spacedBy(10.dp)) {

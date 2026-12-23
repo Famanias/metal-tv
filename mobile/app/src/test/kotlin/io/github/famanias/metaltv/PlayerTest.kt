@@ -9,9 +9,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Timeline
 import androidx.media3.common.TrackGroup
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
-import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.RendererCapabilities
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.TrackGroupArray
@@ -79,14 +77,14 @@ class PlayerTest {
 
     @Test fun says_what_went_wrong_in_plain_words() {
         fun say(code: Int, cause: Throwable? = null) = sentenceFor(PlaybackException("secret", cause, code))
-        fun answer(code: Int) = HttpDataSource.InvalidResponseCodeException(
-            code, "secret", null, emptyMap(), DataSpec(Uri.EMPTY), ByteArray(0),
-        )
-        assertEquals("There's no internet connection.", say(PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED))
-        assertEquals("This clip isn't on Google Drive any more.", say(PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS, answer(404)))
+        val network = PlaybackException.ERROR_CODE_IO_UNSPECIFIED
+        assertEquals("There's no internet connection.", say(network, java.net.UnknownHostException("secret")))
+        assertEquals("This clip isn't on Google Drive anymore.", say(network, DriveError("This isn't on Google Drive anymore.", 404)))
+        assertEquals("Google Drive is busy.", say(network, DriveError("Google Drive is busy.", 429)))
+        assertEquals("Connect Google Drive again.", say(network, SignedOut()))
         assertEquals("This phone can't play this video.", say(PlaybackException.ERROR_CODE_DECODER_INIT_FAILED))
-        assertEquals("This phone can't play this video.", say(PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED))
-        assertEquals("The video couldn't be loaded.", say(PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS, answer(500)))
+        assertEquals("This phone can't play this video.", say(PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED, java.io.IOException("secret")))
+        assertEquals("The video couldn't be played.", say(PlaybackException.ERROR_CODE_UNSPECIFIED, IllegalStateException("secret")))
     }
 
     @Test fun goes_on_from_drive_when_its_download_is_removed() {

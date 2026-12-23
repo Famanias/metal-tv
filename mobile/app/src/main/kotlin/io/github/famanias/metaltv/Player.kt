@@ -92,7 +92,6 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
-import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.RendererCapabilities
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -233,19 +232,16 @@ class Playback(private val player: Player, uri: Uri, private val guessedMs: Long
 
 private const val CANNOT_PLAY = "This phone can't play this video."
 
-@OptIn(UnstableApi::class)
 fun sentenceFor(error: PlaybackException): String {
-    val answer = generateSequence<Throwable>(error) { it.cause }
-        .filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()?.responseCode
+    val cause = error.cause
     return when {
-        answer == 404 || answer == 410 -> "This clip isn't on Google Drive any more."
-        answer == 401 || answer == 403 -> "Google Drive didn't send the video. Check your account in Settings."
-        error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
-            error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT -> "There's no internet connection."
+        cause is DriveError && cause.status == 404 -> "This clip isn't on Google Drive anymore."
+        cause is DriveError || cause is SignedOut -> sentence(cause)
         error.errorCode == PlaybackException.ERROR_CODE_DECODING_RESOURCES_RECLAIMED -> "Another app needed the video player."
-        // What's wrong with the file (3xxx), or with playing it (4xxx).
+        // Something's wrong with the file (3xxx), or with playing it (4xxx).
         error.errorCode in 3000..4999 -> CANNOT_PLAY
-        else -> "The video couldn't be loaded."
+        error.errorCode in 2000..2999 && cause != null -> sentence(cause)
+        else -> "The video couldn't be played."
     }
 }
 
@@ -451,7 +447,7 @@ private fun Speed(playback: Playback, onChoosing: (Boolean) -> Unit) {
                 { Text(say(speed), style = Metal.Body) },
                 { playback.playAt(speed); open(false) },
                 Modifier.semantics { selected = speed == playback.speed },
-                trailingIcon = { if (speed == playback.speed) Text("✓", style = Metal.Body.copy(color = Metal.Amber)) },
+                trailingIcon = { if (speed == playback.speed) MetalIcon(R.drawable.ic_check, null, Metal.Amber, 20.dp) },
             )
         }
     }
@@ -520,7 +516,7 @@ fun Timeline(playback: Playback, bookmarks: List<Bookmark>) {
 
 /** A sentence in the place of the video, with something to do about it. */
 @Composable
-fun Message(text: String, button: String, onTap: () -> Unit) = Column(
+fun VideoMessage(text: String, button: String, onTap: () -> Unit) = Column(
     Modifier.padding(24.dp).widthIn(max = 420.dp), Arrangement.spacedBy(16.dp), Alignment.CenterHorizontally,
 ) {
     Text(text, style = Metal.Body, textAlign = TextAlign.Center)

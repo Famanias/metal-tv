@@ -30,7 +30,7 @@ interface ClipStore {
     /** The preview, or null if there's none that is safe to show, or not yet. */
     fun picture(clip: Clip): File?
 
-    /** The whole video, once downloaded. In `noBackupFilesDir/videos`, the only folder that can be shared. */
+    /** The whole video, once downloaded. In `noBackupFilesDir/drive/videos`, the only folder that can be shared. */
     fun video(clip: Clip): File?
 
     /** The downloaded video, or the one on Drive. Play it with [playerSource]. */

@@ -61,8 +61,8 @@ suspend fun prepareShare(store: ClipStore, clip: Clip, agreeToWhole: suspend () 
     while (true) {
         val now = try {
             store.latest(clip)
-        } catch (_: IOException) {
-            return ShareEnd.Problem("Connect to the internet to share this clip.")
+        } catch (e: IOException) {
+            return ShareEnd.Problem(sentence(e))
         }
         notShareable(now)?.let { return ShareEnd.Refused(now, it) }
         if (now.trimmed && !agreed) {

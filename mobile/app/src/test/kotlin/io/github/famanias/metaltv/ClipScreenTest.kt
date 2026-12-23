@@ -11,7 +11,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -127,7 +129,7 @@ class ClipScreenTest {
         compose.mainClock.advanceTimeBy(1_000)
         compose.onNodeWithContentDescription("Loading").assertExists()
         compose.runOnIdle {
-            player.become(Player.STATE_IDLE, PlaybackException("", null, PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED))
+            player.become(Player.STATE_IDLE, PlaybackException("", java.net.UnknownHostException(), PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED))
         }
         says("There's no internet connection.")
         compose.shot("clip-error")
@@ -289,10 +291,24 @@ class ClipScreenTest {
         store.set(ascent, Download.Done(1))
         compose.onNodeWithText("Downloaded").performClick()
         compose.shot("clip-remove")
-        compose.onNodeWithText("Remove Download").performClick()
+        compose.onNodeWithText("Remove").performClick()
         compose.waitForIdle()
         assertEquals(listOf("download ascent", "cancel ascent", "remove ascent"), store.calls)
         assertEquals("one place, one start", 1, player.loaded.size)
+    }
+
+    /** Gone from Drive, and then its download is removed too. */
+    @Test fun closes_by_itself_when_the_clip_is_gone() {
+        store.set(ascent, Download.Done(1))
+        compose.show { MetalApp(store) {} }
+        compose.onNodeWithText(ascent.heading).performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Downloaded").performClick()
+        compose.onNodeWithText("Remove").performClick()
+        store.state.value = store.state.value.let { it.copy(clips = it.clips - ascent, downloads = emptyMap()) }
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("Timeline").assertDoesNotExist()
+        compose.onNodeWithText(baron.heading).assertExists()
     }
 
     @Test fun shares_once_it_is_downloaded() {
@@ -343,15 +359,9 @@ class ClipScreenTest {
         compose.onNodeWithText("OK").performClick()
         compose.waitForIdle()
         compose.onNodeWithText("OK").assertDoesNotExist()
-        assertEquals("nothing new to cover", emptyList<String>(), store.calls)
-        store.now = { it.copy(details = it.details!!.copy(note = "changed")) }
-        compose.onNodeWithText("Share").performClick()
-        compose.onNodeWithText("OK").performClick()
-        compose.waitForIdle()
-        assertEquals(listOf("refresh"), store.calls)
         store.now = null
         compose.onNodeWithText("Share").performClick()
-        says("Connect to the internet to share this clip.")
+        says("The connection to Google Drive broke off. Try again.")
         assertTrue(shared.isEmpty())
     }
 
@@ -363,6 +373,10 @@ class ClipScreenTest {
         compose.waitForIdle()
         compose.onNodeWithText("Share").assertExists()
         assertTrue(store.calls.none { it.startsWith("download") })
+        compose.onNodeWithText("Share").performClick()
+        compose.onNode(hasText("Share") and hasAnyAncestor(isDialog())).performClick()
+        compose.waitForIdle()
+        assertEquals(listOf("download ascent"), store.calls)
     }
 
     @Test @Config(qualifiers = SMALL, fontScale = 1.5f) fun fits_a_small_phone_with_large_text() {
