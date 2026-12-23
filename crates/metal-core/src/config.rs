@@ -92,6 +92,8 @@ pub struct AppConfig {
     pub voice_apps: Vec<String>,
     pub game_audio: GameAudio,
     pub check_for_updates: bool,
+    /// Leaves out the details file and preview picture that go to Google Drive with each clip.
+    pub drive_videos_only: bool,
 }
 
 impl Default for AppConfig {
@@ -138,6 +140,7 @@ impl Default for AppConfig {
             .to_vec(),
             game_audio: GameAudio::Everything,
             check_for_updates: true,
+            drive_videos_only: false,
         }
     }
 }
