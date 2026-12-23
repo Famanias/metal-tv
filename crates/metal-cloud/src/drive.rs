@@ -38,8 +38,17 @@ pub struct About {
     /// Google's own ID for the account, which stays the same if the address changes.
     pub account: String,
     pub email: String,
+    /// Bytes used, also by Gmail and Google Photos.
+    pub used: u64,
+    /// `None` if the account has no limit.
+    pub limit: Option<u64>,
+}
+
+impl About {
     /// Bytes left. `None` if the account has no limit.
-    pub free: Option<u64>,
+    pub fn free(&self) -> Option<u64> {
+        self.limit.map(|limit| limit.saturating_sub(self.used))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -291,11 +300,11 @@ impl Drive for GoogleDrive {
     fn about(&self) -> Result<About, DriveError> {
         let fields = "user(permissionId,emailAddress),storageQuota(limit,usage)";
         let about = self.get("about", &[("fields", fields)])?;
-        let used = number(&about["storageQuota"]["usage"]).unwrap_or(0);
         Ok(About {
             account: text(&about["user"]["permissionId"])?,
             email: text(&about["user"]["emailAddress"])?,
-            free: number(&about["storageQuota"]["limit"]).map(|limit| limit.saturating_sub(used)),
+            used: number(&about["storageQuota"]["usage"]).unwrap_or(0),
+            limit: number(&about["storageQuota"]["limit"]),
         })
     }
 

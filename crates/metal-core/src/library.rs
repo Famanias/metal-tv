@@ -1,5 +1,5 @@
 use crate::edit::{original_is_shareable, EditList, MadeFrom, Private};
-use crate::models::{AudioTrack, ClipMetadata, TrackKind};
+use crate::models::{AudioTrack, ClipKind, ClipMetadata, TrackKind};
 use crate::sanitize::{resolve_unique_path, sanitize_filename_segment};
 use crate::traits::{LibraryStore, StoreError};
 use chrono::{DateTime, Utc};
@@ -174,6 +174,16 @@ impl FsLibraryStore {
             .parent()
             .and_then(Path::file_name)
             .is_some_and(|dir| dir.eq_ignore_ascii_case(Self::EXPORTS_DIR))
+    }
+
+    pub fn kind_of(clip: &ClipMetadata) -> ClipKind {
+        if Self::is_export(&clip.file_path) {
+            ClipKind::Export
+        } else if clip.is_full_recording {
+            ClipKind::Session
+        } else {
+            ClipKind::Clip
+        }
     }
 
     /// Game an export came from, read from its `<Game>_YYYY-MM-DD_HH-MM-SS_export` file name.

@@ -1,7 +1,7 @@
 use metal_cloud::details::ClipDetails;
 use metal_core::edit::{EditList, Segment};
 use metal_core::library::FsLibraryStore;
-use metal_core::models::{ClipMetadata, SessionEvent};
+use metal_core::models::{ClipKind, ClipMetadata, SessionEvent};
 use metal_core::traits::LibraryStore;
 
 #[test]
@@ -50,4 +50,20 @@ fn details_name_clips_by_id_and_say_when_an_edit_cannot_be_read() {
     std::fs::write(EditList::path_for(&clip.file_path), "{ half").unwrap();
     let details = ClipDetails::new(&clip, "video-id".into(), None);
     assert!(details.edit_unreadable && details.edit.is_none());
+}
+
+#[test]
+fn details_say_what_kind_of_clip_it_is() {
+    let kind = |path: &str, is_full_recording| {
+        let clip = ClipMetadata { file_path: path.into(), is_full_recording, ..ClipMetadata::default() };
+        serde_json::to_value(ClipDetails::new(&clip, String::new(), None)).unwrap()
+    };
+    assert_eq!(kind("clips/a.mp4", false)["kind"], "clip");
+    assert_eq!(kind("clips/a.mp4", true)["kind"], "session");
+    let mut details = kind("clips/exports/a.mp4", false);
+    assert_eq!(details["kind"], "export");
+    let read = |json| serde_json::from_value::<ClipDetails>(json).unwrap().kind;
+    assert_eq!(read(details.clone()), Some(ClipKind::Export));
+    details.as_object_mut().unwrap().remove("kind");
+    assert_eq!(read(details), None, "from before it was added");
 }

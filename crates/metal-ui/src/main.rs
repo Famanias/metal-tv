@@ -11,6 +11,7 @@ use metal_ui::startup::{
 };
 use metal_ui::updates::{remove_startup_entry, UpdateStatus};
 use metal_ui::views::rename_modal::Renaming;
+use metal_ui::views::library::{DriveFilter, DRIVE_FILTER_MENU};
 use metal_ui::views::settings::SettingsSection;
 use std::path::PathBuf;
 use windows::core::w;
@@ -78,7 +79,7 @@ fn main() -> eframe::Result<()> {
 
             if let Some(screen) = qa_screen.as_deref() {
                 // `drive-waiting` shows a state of the Google Drive card. `library-drive`,
-                // `delete-drive` and `quit-drive` are those screens while it's connected.
+                // `library-list-drive`, `library-filter-drive`, `delete-drive` and `quit-drive` are those screens while it's connected.
                 if let Some(state) = screen.strip_prefix("drive-") {
                     show_qa_drive(&mut app, state, &cc.egui_ctx);
                     app.route = ActiveRoute::Settings;
@@ -166,12 +167,16 @@ fn main() -> eframe::Result<()> {
                             ..Default::default()
                         }));
                     }
-                    "library-list" | "storage" | "delete" | "rename" | "quit" => {
+                    "library-list" | "library-filter" | "storage" | "delete" | "rename" | "quit" => {
                         if app.clips.is_empty() {
                             let _ = seed_qa_clips(&app.config.clips_dir);
                             app.refresh_library();
                         }
                         app.filter.grid_mode = screen != "library-list";
+                        if screen == "library-filter" {
+                            app.filter.drive = DriveFilter::There;
+                            cc.egui_ctx.memory_mut(|m| m.open_popup(egui::Id::new(DRIVE_FILTER_MENU)));
+                        }
                         app.show_storage_modal = screen == "storage";
                         app.ask_quit = screen == "quit";
                         if let Some(clip) = app.clips.first().filter(|_| screen == "rename") {

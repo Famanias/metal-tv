@@ -8,7 +8,7 @@ use crate::recorder::remux_command;
 use crate::targets::enumerate_windows;
 use chrono::{DateTime, Utc};
 use metal_cloud::details::{current_picture, ClipDetails};
-use metal_cloud::drive::{md5_of, Drive, DriveError, FileKind, GoogleDrive, NewFile};
+use metal_cloud::drive::{md5_of, About, Drive, DriveError, FileKind, GoogleDrive, NewFile};
 use metal_cloud::secrets::{SecretKind, SecretStore};
 use metal_cloud::state::{AccountState, CloudClip, CloudState};
 use metal_core::config::AppConfig;
@@ -52,6 +52,8 @@ const FOLDER_FOR: Duration = Duration::from_secs(10 * 60);
 /// Older uploads looked at each time there's nothing to do, to notice ones deleted on Drive.
 const CHECKS_AT_ONCE: usize = 10;
 const A_LONG_TIME: Duration = Duration::from_secs(3600);
+/// How often to ask how full Drive is while there's nothing to upload.
+const STORAGE_EVERY: Duration = Duration::from_secs(30 * 60);
 
 pub type SharedDrive = Arc<dyn Drive + Send + Sync>;
 /// The signed-in Drive, or `None` when not connected.
@@ -278,6 +280,8 @@ pub struct Queue {
     state_path: PathBuf,
     /// No details files or pictures. Those already on Drive stay as they are.
     videos_only: bool,
+    /// `CloudState::favorites_only` follows it.
+    favorites_only: bool,
     watch: Watch,
 
     /// `None` until it's been read.
@@ -300,6 +304,8 @@ pub struct Queue {
     sent: HashMap<String, Stamp>,
     /// Uploads looked at on Drive since the start.
     checked: HashSet<String>,
+    /// When to ask again how full Drive is.
+    storage_at: Instant,
 
     pause: Option<(DriveActivity, Instant)>,
     /// Failures in a row.
@@ -393,6 +399,7 @@ impl Queue {
             ffmpeg: setup.ffmpeg,
             state_path: setup.state_path,
             videos_only: setup.config.drive_videos_only,
+            favorites_only: setup.config.drive_favorites_only,
             watch,
             state: None,
             unsaved: false,
@@ -407,6 +414,7 @@ impl Queue {
             asked: Vec::new(),
             sent: HashMap::new(),
             checked: HashSet::new(),
+            storage_at: now,
             pause: None,
             failures: 0,
             full_until: None,
@@ -459,6 +467,7 @@ impl Queue {
                 News::Upload(path) => self.asked.push(path),
                 News::Settings(config) => {
                     self.videos_only = config.drive_videos_only;
+                    self.favorites_only = config.drive_favorites_only;
                     self.watch.clips_dir = config.clips_dir;
                     self.watch.detector = GameDetector::from_embedded(&config.custom_game_exes);
                     self.scan_at = self.now;
@@ -512,6 +521,11 @@ impl Queue {
 
     fn work(&mut self) -> Outcome<Duration> {
         self.load_state()?;
+        let favorites_only = self.favorites_only;
+        if let Some(state) = self.state.as_mut().filter(|s| s.favorites_only != favorites_only) {
+            state.favorites_only = favorites_only;
+            self.unsaved = true;
+        }
         if self.unsaved {
             self.save()?;
         }
@@ -567,6 +581,7 @@ impl Queue {
             self.set_stopped(false);
             self.show(self.resting());
             self.look_for_deleted()?;
+            self.look_at_storage()?;
             return Ok(until_scan);
         }
         let almost_full = || DriveActivity::Stopped {
@@ -588,12 +603,10 @@ impl Queue {
             (tries, !known.is_some_and(|c| c.asked), !started, f.clip.created_at)
         });
         let about = self.drive()?.about()?;
-        if Some(&about.account) != self.state()?.current.as_ref() {
-            // The app signed in to another one a moment ago.
-            self.known = false;
+        if !self.is_same_account(&about)? {
             return Ok(Duration::ZERO);
         }
-        let fits = |f: &Found| about.free.is_none_or(|free| f.stamp.size.saturating_add(RESERVE) <= free);
+        let fits = |f: &Found| about.free().is_none_or(|free| f.stamp.size.saturating_add(RESERVE) <= free);
         let Some(next) = waiting.into_iter().find(fits) else {
             self.full_until = Some(self.now + RETRY_LONGEST);
             self.set_stopped(true);
@@ -607,6 +620,7 @@ impl Queue {
             Ok(()) => {
                 self.failures = 0;
                 self.tries.remove(&id);
+                self.storage_at = self.now;
             }
             Err(DriveError::Failed(why)) => {
                 at_normal_priority(|| tracing::warn!("Clip {id} not uploaded: {why}"));
@@ -675,8 +689,7 @@ impl Queue {
     }
 
     fn is_waiting(&self, clip: &ClipMetadata) -> bool {
-        let account = self.state.as_ref().and_then(CloudState::account);
-        account.is_some_and(|a| a.is_waiting(clip))
+        self.state.as_ref().is_some_and(|s| s.is_waiting(clip))
     }
 
     /// Everything that says what's on Drive has to be saved before the next request, or a restart
@@ -716,7 +729,7 @@ impl Queue {
 
     /// With no videos left: done, or what's wrong with the ones that can't be uploaded.
     fn resting(&self) -> DriveActivity {
-        let failed = self.clips.iter().find(|f| self.entry_of(&f.clip.id).is_some_and(|c| c.failed));
+        let failed = self.clips.iter().find(|f| self.state.as_ref().is_some_and(|s| s.has_failed(&f.clip)));
         failed.map_or(DriveActivity::Idle, |f| {
             let why = self.why_failed.get(&f.clip.id).map_or("", String::as_str);
             let why = format!("“{}” couldn't be uploaded. {why}", f.clip.title).trim_end().to_string();
@@ -742,6 +755,7 @@ impl Queue {
     /// for it before still do.
     fn recognise(&mut self) -> Outcome {
         let about = self.drive()?.about()?;
+        self.show_storage(&about);
         let since = self.connected_at;
         let state = self.state.as_mut().ok_or(DriveError::Cancelled)?;
         let new = AccountState { email: String::new(), since, folder: None, clips: Default::default() };
@@ -757,6 +771,34 @@ impl Queue {
         self.folder_until = None;
         self.known = true;
         self.save()
+    }
+
+    fn show_storage(&mut self, about: &About) {
+        self.storage_at = self.now + STORAGE_EVERY;
+        self.shared.change(|s| (s.used_bytes, s.limit_bytes) = (Some(about.used), about.limit));
+    }
+
+    /// False if the app signed in to another one a moment ago.
+    fn is_same_account(&mut self, about: &About) -> Outcome<bool> {
+        self.known = Some(&about.account) == self.state()?.current.as_ref();
+        if self.known {
+            self.show_storage(about);
+        }
+        Ok(self.known)
+    }
+
+    /// Now and then with nothing to upload, but not during a game.
+    fn look_at_storage(&mut self) -> Outcome {
+        if self.now < self.storage_at || self.watch.busy().is_some() {
+            return Ok(());
+        }
+        self.storage_at = self.now + STORAGE_EVERY;
+        match self.drive()?.about() {
+            Ok(about) => self.is_same_account(&about).map(drop),
+            Err(DriveError::SignedOut) => Err(DriveError::SignedOut),
+            // Nothing the user is waiting for.
+            Err(_) => Ok(()),
+        }
     }
 
     /// Looks through the library for new, changed and moved clips.
@@ -837,9 +879,11 @@ impl Queue {
 
     fn details_changed(&self, found: &Found) -> bool {
         let known = self.entry_of(&found.clip.id);
+        // A clip that stopped waiting needs none, unless there are some that could now be wrong.
+        let wanted = self.state.as_ref().is_some_and(|s| s.is_wanted(&found.clip));
         // An export's details also depend on the clips in it, which can change by themselves.
         !self.videos_only
-            && known.is_some_and(|c| !c.removed || c.asked)
+            && known.is_some_and(|c| (!c.removed || c.asked) && (wanted || c.done || c.details_id.is_some()))
             && (self.sent.get(&found.clip.id) != Some(&found.stamp) || !found.clip.made_from.is_empty())
     }
 
@@ -992,7 +1036,7 @@ impl Queue {
 
     fn send_video(&mut self, found: &Found) -> Outcome {
         let (id, title) = (&found.clip.id, &found.clip.title);
-        self.show(DriveActivity::Uploading { title: title.clone(), percent: 0 });
+        self.show(DriveActivity::Uploading { title: title.clone(), percent: 0, clip: id.clone() });
         let (path, size) = self.file_to_send(&found.clip)?;
         let drive = self.drive()?;
         let entry = self.entry(id)?;
@@ -1025,7 +1069,9 @@ impl Queue {
             first.get_or_insert(sent);
             last = sent;
             let percent = (sent.min(size) * 100 / size.max(1)) as u8;
-            shared.change(|s| s.activity = DriveActivity::Uploading { title: title.clone(), percent });
+            shared.change(|s| {
+                s.activity = DriveActivity::Uploading { title: title.clone(), percent, clip: id.clone() };
+            });
             watch.keep_going()
         });
         if last > first.unwrap_or(0) {

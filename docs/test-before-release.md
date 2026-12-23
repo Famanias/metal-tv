@@ -343,6 +343,34 @@ Do I1 first; the others need it. Use a Google account you can sign in to on your
   3. Turn the switch off and wait a minute.
   - **Expect:** the clip's `.jpg` and `.json` arrive. The video isn't uploaded again, so there's still one `.mp4`.
 
+- [ ] **I12. Badges and the filter in the library**
+  1. While Google Drive is connected and a game is open, save a clip with F8 and open the library.
+  - **Expect:** the clip has a small clock at the bottom left of its picture.
+  2. Close the game and watch the clip.
+  - **Expect:** the clock becomes an arrow with a percentage, then a small drive. An export that you didn't upload has none of them. The list view shows the same.
+  3. Click the drive button in the toolbar and choose **Not on Google Drive**, then **On Google Drive**.
+  - **Expect:** only the clips that fit.
+  4. Leave the filter on, and disconnect in Settings > **Sharing**.
+  - **Expect:** the library shows every clip again, without badges and without the drive button.
+
+- [ ] **I13. Only favorites**
+  1. In the **GOOGLE DRIVE** box, turn on **Upload Favorites Only**. Save a clip with F8 and wait a minute.
+  - **Expect:** it doesn't upload and has no badge.
+  2. Give it a star.
+  - **Expect:** it uploads within a minute.
+  3. Take the star away.
+  - **Expect:** it stays on Drive.
+  4. Save another clip, and right-click it > **Upload to Google Drive**.
+  - **Expect:** it uploads without a star.
+  5. Save one more clip, then turn the switch off.
+  - **Expect:** that clip uploads.
+
+- [ ] **I14. How full Drive is**
+  1. Compare **Storage** in the **GOOGLE DRIVE** box with one.google.com/storage.
+  - **Expect:** about the same numbers.
+  2. Only if you have an account with less than 3 GB left: connect it.
+  - **Expect:** a warning that Google Drive is almost full, and what to do about it.
+
 ## J. Automatic clips
 
 To be filled in per game as each one is built.

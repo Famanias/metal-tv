@@ -33,21 +33,21 @@ fn library_filter_by_type_game_and_search() {
     ];
 
     let mut f = LibraryFilterState::default();
-    assert_eq!(filter_clips(&clips, &f).len(), 3);
+    assert_eq!(filter_clips(&clips, &f, None).len(), 3);
 
     f.clip_type = ClipTypeFilter::Sessions;
-    assert_eq!(filter_clips(&clips, &f).len(), 1);
-    assert_eq!(filter_clips(&clips, &f)[0].id, "3");
+    assert_eq!(filter_clips(&clips, &f, None).len(), 1);
+    assert_eq!(filter_clips(&clips, &f, None)[0].id, "3");
 
     f.clip_type = ClipTypeFilter::Clips;
     f.selected_game = Some("VALORANT".into());
-    assert_eq!(filter_clips(&clips, &f).len(), 1);
-    assert_eq!(filter_clips(&clips, &f)[0].id, "1");
+    assert_eq!(filter_clips(&clips, &f, None).len(), 1);
+    assert_eq!(filter_clips(&clips, &f, None)[0].id, "1");
 
     f.selected_game = None;
     f.search_query = "mirage".into();
-    assert_eq!(filter_clips(&clips, &f).len(), 1);
-    assert_eq!(filter_clips(&clips, &f)[0].id, "2");
+    assert_eq!(filter_clips(&clips, &f, None).len(), 1);
+    assert_eq!(filter_clips(&clips, &f, None)[0].id, "2");
 }
 
 #[test]

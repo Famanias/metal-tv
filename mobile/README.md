@@ -1,0 +1,23 @@
+# Metal TV on your phone
+
+Watch, download and share the clips that Metal TV on your PC uploads to your own Google Drive. Recording, clipping and editing stay on the PC. Android 8 or newer.
+
+The app talks to Google Drive and nothing else, and only sees the files that Metal TV made. There's no server of ours, no account of ours and no tracking.
+
+## How it fits together
+
+- `ClipDetails.kt` reads the details file beside each video, as `crates/metal-cloud/src/details.rs` writes it. What can't be read is never guessed: it may say what has to stay hidden.
+- `ClipStore.kt` is what the screens know and can do. `DriveStore.kt` is the real one. Tests use the made-up clips of `SampleStore.kt`.
+- `Theme.kt` and `Parts.kt` have the desktop app's colours, fonts and controls.
+- Hidden parts are covered while you watch, and a clip with something hidden, muted or cut can't be shared from here, because the file on Drive is the original.
+
+## Build and test
+
+You need JDK 21 and the Android SDK with platform 36.
+
+```sh
+./gradlew :app:testDebugUnitTest :app:lintDebug   # tests; pictures of the screens go to app/build/shots
+./gradlew :app:assembleTrial                      # app/build/outputs/apk/trial/app-trial.apk
+```
+
+Google only lets an app sign in if its name and signing key are registered in the Google project (an "Android" client). The `trial` and `debug` builds are called `io.github.famanias.metaltv.test`, and are signed with the key in the Gradle property `metaltv.testKeystore`, or else with your own debug key. Nothing secret is built into the app.

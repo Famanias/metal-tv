@@ -7,7 +7,7 @@ use metal_core::config::AppConfig;
 use metal_core::games::GameDetector;
 use metal_core::ipc::{decode_ndjson, encode_ndjson, IpcRequest, IpcResponse};
 use metal_core::library::{CapOutcome, FsLibraryStore};
-use metal_core::models::{ClipMetadata, EncoderKind, ResolutionPreset};
+use metal_core::models::{ClipMetadata, DriveActivity, DriveStatus, EncoderKind, ResolutionPreset};
 use metal_core::sanitize::{build_clip_filename, resolve_unique_path, sanitize_filename_segment};
 use metal_core::traits::LibraryStore;
 use std::collections::HashMap;
@@ -333,4 +333,18 @@ fn screenshots_are_never_listed_counted_or_deleted() {
     assert_eq!(store.storage_usage_bytes().unwrap(), 0);
     store.enforce_storage_cap(0).unwrap();
     assert!(png.exists());
+}
+
+#[test]
+fn settings_and_status_without_the_newer_drive_fields_still_open() {
+    let config = toml::to_string(&AppConfig { drive_videos_only: true, ..AppConfig::default() }).unwrap();
+    let older: String = config.lines().filter(|l| !l.starts_with("drive_favorites_only")).map(|l| format!("{l}\n")).collect();
+    assert_ne!(older.lines().count(), config.lines().count());
+    let read: AppConfig = toml::from_str(&older).unwrap();
+    assert!(read.drive_videos_only && !read.drive_favorites_only);
+
+    let older = r#"{"email":"player@example.com","activity":{"state":"uploading","title":"Ace","percent":5},"left":1,"version":3}"#;
+    let status: DriveStatus = serde_json::from_str(older).unwrap();
+    let activity = DriveActivity::Uploading { title: "Ace".into(), percent: 5, clip: String::new() };
+    assert_eq!((status.activity, status.used_bytes, status.limit_bytes), (activity, None, None));
 }
