@@ -374,3 +374,79 @@ Do I1 first; the others need it. Use a Google account you can sign in to on your
 ## J. Automatic clips
 
 To be filled in per game as each one is built.
+
+## K. Phone app
+
+You need an Android phone (Android 8 or newer) and the Google account that's connected in Metal TV on your PC. At least three clips should be on Google Drive: one with a bookmark, tags and a note, and one that you don't mind hiding something in. Do K1 first.
+
+- [ ] **K1. Install and connect**
+  1. Open the APK file on your phone and tap **Install**. If Android asks, allow installing apps from there.
+  - **Expect:** **Metal TV** is on your phone, with the cog icon.
+  2. Open it, tap **Connect Google Drive**, then go back without choosing an account.
+  - **Expect:** the start screen again, without an error.
+  3. Tap **Connect Google Drive** and choose the same account as on your PC. Google may warn that the app isn't verified: continue, and allow access.
+  - **Expect:** your clips, newest first, with their pictures, names and games.
+
+- [ ] **K2. Find a clip**
+  1. Tap the magnifying glass and type a game and a tag of the same clip.
+  - **Expect:** the keyboard opens by itself, and the list gets shorter while you type.
+  2. Go back.
+  - **Expect:** the search closes and every clip is there again.
+  3. Tap **All Games** and choose one. Then tap the star.
+  - **Expect:** what you chose turns amber, and only matching clips show. If there are none, **Clear Filters** brings everything back.
+
+- [ ] **K3. Watch**
+  1. Tap a clip.
+  - **Expect:** it starts within about 3 seconds on Wi-Fi, with sound. Your microphone is in it, if it was recorded.
+  2. Drag the white dot on the timeline, tap an amber diamond, and tap both **10** buttons.
+  - **Expect:** the video jumps there each time and goes on.
+  3. Tap **1x** and choose **0.5x**, then **2x**.
+  - **Expect:** slower, then faster. The sound follows.
+  4. Tap the full-screen icon, turn the phone, then go back.
+  - **Expect:** the video fills the screen without being stretched, and never starts over.
+  5. Press the home button while it plays, wait a moment, and open the app again.
+  - **Expect:** the sound stops as you leave. The video waits where it was.
+  6. Go back to the library.
+  - **Expect:** you're at the same place in the list.
+
+- [ ] **K4. Hidden parts**
+  1. On your PC, hide a part of a clip that's on Drive, and wait a minute. On the phone, pull the library down.
+  - **Expect:** the clip's picture has that part covered.
+  2. Open the clip, watch it from the start, and go in and out of full screen a few times.
+  - **Expect:** a solid box covers that part all the time, also in the very first moment and while the phone turns.
+  3. Tap **Share**.
+  - **Expect:** **Can't share this clip here**, and why. Nothing is shared.
+  4. On your PC, mute a sound track in another clip, wait a minute, and tap **Share** on the phone.
+  - **Expect:** it can't be shared either.
+
+- [ ] **K5. Share**
+  1. Open a clip without edits and tap **Share**.
+  - **Expect:** it downloads if it has to, then Android's list of apps opens.
+  2. Choose an app and send it to yourself.
+  - **Expect:** the video arrives and plays with sound.
+
+- [ ] **K6. Download**
+  1. Tap **Download** on a clip, and turn Wi-Fi off halfway.
+  - **Expect:** it stops, and says that downloads wait for Wi-Fi.
+  2. Turn Wi-Fi on and tap **Download** again.
+  - **Expect:** it goes on from where it was.
+  3. Turn on flight mode, close the app completely, and open it again.
+  - **Expect:** the library is there at once. The downloaded clip plays, others say that there's no internet connection.
+  4. Turn flight mode off. In Settings, tap **On this phone** and remove the downloads.
+  - **Expect:** it asks first, then says **No clips**. They're still on Drive.
+
+- [ ] **K7. Account**
+  1. Open Settings on the phone.
+  - **Expect:** the same address as on your PC, and about the same storage.
+  2. Tap **Disconnect**, then **Cancel**. Do it again and confirm.
+  - **Expect:** first nothing changes. Then the start screen comes back.
+  3. Check that your PC still says it's connected, then connect the phone again.
+  - **Expect:** the PC wasn't signed out. Google asks which account to use.
+  4. Leave the app open for more than an hour, then play a clip.
+  - **Expect:** it plays without signing in again.
+
+- [ ] **K8. Your phone's settings**
+  1. Set the largest text size in Android, and open each screen.
+  - **Expect:** every button can be read and reached.
+  2. Fling through the whole library.
+  - **Expect:** it doesn't stutter, and every picture belongs to its clip.

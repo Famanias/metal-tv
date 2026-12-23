@@ -1,6 +1,6 @@
 # Metal TV: handoff
 
-State on 2026-12-22, after all v2 phases were merged into `main`. The plan and its trade-offs are in [v2-plan.md](v2-plan.md), releasing is in [release.md](release.md), and the web gallery has its own [README](../gallery/README.md).
+State on 2026-12-22, after all v2 phases were merged into `main`. The plan and its trade-offs are in [v2-plan.md](v2-plan.md), releasing is in [release.md](release.md), and the web gallery and the phone app have their own ([gallery](../gallery/README.md), [mobile](../mobile/README.md)).
 
 ## Where things are
 
@@ -67,6 +67,7 @@ Never commit to `main`; it's merged only when the owner says so. The owner runs 
   - How full Drive is goes out in `DriveStatus` with every look at the account: before each video, and every half hour with nothing to upload and no game open.
   - The details file has a `kind` (`clip`, `session` or `export`, the library's label), which older files don't have. The details file names joined parts by clip ID, because Windows paths have user names in them.
   - Deleting a clip here leaves its copy on Drive. The storage limit skips clips that are waiting to upload, unless uploads have stopped.
+- **Phone app** (`mobile/`, Android, its own Gradle project): only reads the files that the recorder uploads. `ClipDetails.kt` there has to follow `metal-cloud/src/details.rs`: a new field is fine, but anything that an older phone app would get wrong needs a higher `DETAILS_VERSION`. PC and phone share one Google project, so neither may revoke the access at Google.
 - **Files of a clip**: `COMPANION_SUFFIXES` in `library.rs`. Rename and delete work from it, so add new kinds there. Deleting moves them to the Recycle Bin, or refuses if Windows can't (`metal-ui/recycle.rs`); only the storage limit deletes for good. The edit file of a clip with hidden parts or muted sound stays behind, so a restored video keeps them.
 - **Updates**: off until `UPDATE_REPO` in `brand.rs` is set. Refused while recording or while a job runs.
 
