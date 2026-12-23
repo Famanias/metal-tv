@@ -1,8 +1,8 @@
 //! Uploads a finished export to the place the user set up, and returns a link to it.
 
-pub mod http;
-pub mod secrets;
 pub mod sigv4;
+
+pub use metal_cloud::{http, secrets};
 
 use http::{Body, Reply, SendError, Url};
 use metal_core::share::{S3Config, ShareConfig, ShareService};

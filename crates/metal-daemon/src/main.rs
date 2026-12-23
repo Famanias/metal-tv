@@ -417,6 +417,8 @@ fn main() {
                 }
                 IpcResponse::Ok
             }
+            // Filled in by the uploader.
+            IpcRequest::DriveChanged | IpcRequest::UploadClip { .. } => IpcResponse::Ok,
             IpcRequest::Shutdown => {
                 st.stop_replay();
                 let job = st.end_recording();

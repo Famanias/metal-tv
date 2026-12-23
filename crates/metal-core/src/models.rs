@@ -274,6 +274,43 @@ pub enum VoiceStatus {
     Unsupported,
 }
 
+/// What the upload to Google Drive is doing.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum DriveActivity {
+    /// Not connected.
+    #[default]
+    Off,
+    /// Connected, with nothing to do.
+    Idle,
+    Uploading {
+        title: String,
+        percent: u8,
+    },
+    /// Goes on by itself. Completes "Waiting …", such as "until your game closes".
+    Waiting {
+        why: String,
+    },
+    /// Stopped until the user does something about it. A whole sentence.
+    Stopped {
+        why: String,
+    },
+    /// The sign-in no longer works.
+    SignedOut,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DriveStatus {
+    /// Address of the connected Google account.
+    pub email: Option<String>,
+    pub activity: DriveActivity,
+    /// Clips still to upload, with the one in progress.
+    pub left: u32,
+    /// Goes up whenever `cloud.json` says something new about a clip.
+    pub version: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CaptureStatus {
     pub state: CaptureState,
@@ -319,6 +356,8 @@ pub struct CaptureStatus {
     pub voice_clip_error: Option<String>,
     #[serde(default)]
     pub voice: VoiceStatus,
+    #[serde(default)]
+    pub drive: DriveStatus,
 }
 
 impl Default for CaptureStatus {
@@ -347,6 +386,7 @@ impl Default for CaptureStatus {
             mic_db: None,
             voice_clip_error: None,
             voice: VoiceStatus::default(),
+            drive: DriveStatus::default(),
         }
     }
 }

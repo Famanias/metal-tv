@@ -1,4 +1,4 @@
-//! The app's only way onto the network: one request at a time, over Windows' own HTTP client, so
+//! The only way onto the network, for the app and the recorder: one request at a time, over Windows' own HTTP client, so
 //! certificates, proxies and TLS versions follow the system. Nothing here puts an address, header
 //! or server reply into an error, because webhook addresses and tokens are secrets.
 
@@ -16,7 +16,7 @@ const MAX_REPLY: usize = 1024 * 1024;
 
 static REQUESTS: AtomicU64 = AtomicU64::new(0);
 
-/// Requests started since the app opened.
+/// Requests started since the program opened.
 pub fn requests_sent() -> u64 {
     REQUESTS.load(Ordering::Relaxed)
 }

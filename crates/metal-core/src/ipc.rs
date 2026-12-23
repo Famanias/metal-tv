@@ -2,6 +2,7 @@ use crate::config::AppConfig;
 use crate::models::{CaptureStatus, CaptureTargets, ClipMetadata};
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader, Write};
+use std::path::PathBuf;
 use std::time::Duration;
 use thiserror::Error;
 
@@ -26,6 +27,12 @@ pub enum IpcRequest {
     StopRecording,
     UpdateConfig {
         config: Box<AppConfig>,
+    },
+    /// The Google sign-in was added, changed or removed.
+    DriveChanged,
+    /// Upload this clip, whatever its age or kind.
+    UploadClip {
+        path: PathBuf,
     },
     Shutdown,
 }

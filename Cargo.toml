@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/metal-core",
+    "crates/metal-cloud",
     "crates/metal-ffmpeg",
     "crates/metal-daemon",
     "crates/metal-toast",
@@ -18,6 +19,7 @@ repository = "https://github.com/Famanias/metal-tv"
 
 [workspace.dependencies]
 metal-core = { path = "crates/metal-core" }
+metal-cloud = { path = "crates/metal-cloud" }
 metal-ffmpeg = { path = "crates/metal-ffmpeg" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

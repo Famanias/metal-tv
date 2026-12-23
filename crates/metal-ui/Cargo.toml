@@ -8,6 +8,7 @@ repository.workspace = true
 
 [dependencies]
 metal-core.workspace = true
+metal-cloud.workspace = true
 metal-ffmpeg.workspace = true
 eframe.workspace = true
 egui.workspace = true

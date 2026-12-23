@@ -1,8 +1,10 @@
-//! Webhook address, S3 secret key and upload token, kept in Windows Credential Manager.
+//! Webhook address, S3 secret key, upload token and Google sign-in, kept in Windows Credential Manager.
 
 use metal_core::brand::APPDATA_DIR_NAME;
+use metal_core::config::default_config_path;
 use metal_core::share::ShareService;
 use std::fmt;
+use std::path::Path;
 use windows::core::{HSTRING, PWSTR};
 use windows::Win32::Foundation::ERROR_NOT_FOUND;
 use windows::Win32::Security::Credentials::{
@@ -17,6 +19,20 @@ pub struct Secret(pub String);
 impl fmt::Debug for Secret {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(if self.0.is_empty() { "Secret(empty)" } else { "Secret(hidden)" })
+    }
+}
+
+/// What a secret is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SecretKind {
+    Share(ShareService),
+    /// The refresh token, which keeps the user signed in.
+    GoogleDrive,
+}
+
+impl From<ShareService> for SecretKind {
+    fn from(service: ShareService) -> Self {
+        Self::Share(service)
     }
 }
 
@@ -35,14 +51,26 @@ impl SecretStore {
         Self { prefix: prefix.to_owned() }
     }
 
-    fn target(&self, service: ShareService) -> HSTRING {
-        HSTRING::from(format!("{}/share/{service:?}", self.prefix))
+    /// The user's secrets, unless a test recorder was started with settings of its own.
+    pub fn for_config(config_path: &Path) -> Self {
+        if config_path == default_config_path() {
+            Self::new()
+        } else {
+            Self::named(&format!("{APPDATA_DIR_NAME}-isolated/{}", config_path.display()))
+        }
     }
 
-    pub fn load(&self, service: ShareService) -> Result<Option<Secret>, String> {
+    fn target(&self, kind: SecretKind) -> HSTRING {
+        HSTRING::from(match kind {
+            SecretKind::Share(service) => format!("{}/share/{service:?}", self.prefix),
+            SecretKind::GoogleDrive => format!("{}/google-drive", self.prefix),
+        })
+    }
+
+    pub fn load(&self, kind: impl Into<SecretKind>) -> Result<Option<Secret>, String> {
         let mut found: *mut CREDENTIALW = std::ptr::null_mut();
         unsafe {
-            match CredReadW(&self.target(service), CRED_TYPE_GENERIC, 0, &mut found) {
+            match CredReadW(&self.target(kind.into()), CRED_TYPE_GENERIC, 0, &mut found) {
                 Err(e) if e.code() == ERROR_NOT_FOUND.to_hresult() => return Ok(None),
                 Err(e) => return Err(format!("Couldn't read from Credential Manager: {e}")),
                 Ok(()) => {}
@@ -59,12 +87,12 @@ impl SecretStore {
         }
     }
 
-    pub fn save(&self, service: ShareService, secret: &Secret) -> Result<(), String> {
+    pub fn save(&self, kind: impl Into<SecretKind>, secret: &Secret) -> Result<(), String> {
         let mut blob = secret.0.clone().into_bytes();
         if blob.len() > CRED_MAX_CREDENTIAL_BLOB_SIZE as usize {
             return Err("That's too long to be a key or token".into());
         }
-        let target = self.target(service);
+        let target = self.target(kind.into());
         let credential = CREDENTIALW {
             Type: CRED_TYPE_GENERIC,
             TargetName: PWSTR(target.as_ptr().cast_mut()),
@@ -77,8 +105,8 @@ impl SecretStore {
             .map_err(|e| format!("Couldn't save to Credential Manager: {e}"))
     }
 
-    pub fn delete(&self, service: ShareService) -> Result<(), String> {
-        match unsafe { CredDeleteW(&self.target(service), CRED_TYPE_GENERIC, 0) } {
+    pub fn delete(&self, kind: impl Into<SecretKind>) -> Result<(), String> {
+        match unsafe { CredDeleteW(&self.target(kind.into()), CRED_TYPE_GENERIC, 0) } {
             Err(e) if e.code() != ERROR_NOT_FOUND.to_hresult() => {
                 Err(format!("Couldn't remove it from Credential Manager: {e}"))
             }

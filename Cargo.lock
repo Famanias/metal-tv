@@ -2010,6 +2010,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "metal-cloud"
+version = "0.2.0"
+dependencies = [
+ "chrono",
+ "metal-core",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "uuid",
+ "windows 0.58.0",
+]
+
+[[package]]
 name = "metal-core"
 version = "0.2.0"
 dependencies = [
@@ -2030,6 +2043,7 @@ dependencies = [
  "anyhow",
  "chrono",
  "image",
+ "metal-cloud",
  "metal-core",
  "metal-ffmpeg",
  "serde",
@@ -2080,6 +2094,7 @@ dependencies = [
  "egui",
  "egui_extras",
  "image",
+ "metal-cloud",
  "metal-core",
  "metal-daemon",
  "metal-ffmpeg",

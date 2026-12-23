@@ -7,6 +7,7 @@ license.workspace = true
 
 [dependencies]
 metal-core.workspace = true
+metal-cloud.workspace = true
 metal-ffmpeg.workspace = true
 serde.workspace = true
 serde_json.workspace = true
