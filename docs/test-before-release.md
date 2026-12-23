@@ -27,6 +27,7 @@ For the owner to go through once, when the features are done and before the firs
 ## Editing and sharing
 
 - [ ] Cut, reorder and join clips, hide part of the picture, and export.
+- [ ] Use a frame as the thumbnail, then hide part of the picture: the library shows that frame, covered.
 - [ ] Export for Discord: the file is under 20 MB and plays there.
 - [ ] Make a GIF and paste it somewhere.
 - [ ] Upload a clip to each service you want to offer, and open the link on another device.

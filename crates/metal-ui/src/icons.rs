@@ -49,6 +49,7 @@ pub enum VectorIcon {
     MoveLeft,
     MoveRight,
     Plus,
+    Picture,
 }
 
 /// The app's icon.
@@ -314,6 +315,11 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: VectorIcon, color: 
             path(&[(2.0, 12.0), (6.0, 16.5), (12.0, 18.5), (18.0, 16.5), (22.0, 12.0)]);
             painter.circle_stroke(at(12.0, 12.0), 3.0 * unit, stroke);
             path(&[(4.0, 3.0), (20.0, 21.0)]);
+        }
+        VectorIcon::Picture => {
+            boxed(3.0, 4.0, 21.0, 20.0, 2.0);
+            painter.circle_stroke(at(8.5, 9.0), 1.75 * unit, stroke);
+            path(&[(3.0, 17.5), (8.5, 13.0), (11.5, 15.5), (16.0, 11.0), (21.0, 15.5)]);
         }
         VectorIcon::Undo => {
             path(&[(8.5, 4.0), (4.0, 8.5), (8.5, 13.0)]);

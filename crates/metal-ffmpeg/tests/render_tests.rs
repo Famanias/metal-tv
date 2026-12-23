@@ -280,3 +280,50 @@ fn animations_are_small_and_capped() {
         }
     }
 }
+
+#[test]
+fn a_thumbnail_shows_the_chosen_moment_and_never_a_hidden_part() {
+    use metal_ffmpeg::thumbnail::{drop_stale_thumbnail, generate_thumbnail, ThumbnailError};
+    let rig = Rig::new();
+    let clip = rig.clip("a.mp4", &format!("color=s=640x360:r=30,{COUNTER}"), 1, &[]);
+    let jpg = rig.dir.path().join("a.mp4.thumb.jpg");
+    let make = || generate_thumbnail(&rig.paths, &rig.job, &clip, &jpg, 0.1);
+    // The number of the frame in the picture, and how bright the middle of its left half is.
+    let look = || {
+        let raw = rig.ffmpeg(&["-i", jpg.to_str().unwrap(), "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]);
+        assert_eq!(raw.len(), 640 * 360 * 3);
+        let at = |x: usize| f32::from(raw[(180 * 640 + x) * 3]);
+        ((at(480) * 219.0 / 255.0 / 4.0).round() as u32, at(160))
+    };
+    make().unwrap();
+    assert_eq!(look().0, 3, "the usual moment");
+
+    let mut edit = EditList { thumbnail_at: Some(0.7), ..EditList::default() };
+    edit.save(&clip).unwrap();
+    make().unwrap();
+    let (frame, left) = look();
+    assert_eq!(frame, 21, "the chosen one");
+    assert!(left > 60.0);
+
+    // Hiding something makes it out of date, however new it is.
+    std::fs::File::options().write(true).open(&jpg).unwrap()
+        .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(60)).unwrap();
+    edit.blur = vec![BlurBox { x: 0.0, y: 0.0, w: 0.5, h: 1.0, style: BlurStyle::Solid }];
+    edit.save(&clip).unwrap();
+    assert!(drop_stale_thumbnail(&clip, &jpg) && !jpg.exists());
+    make().unwrap();
+    let (frame, left) = look();
+    assert_eq!(frame, 21, "still the chosen one");
+    assert!(left < 8.0, "not covered: {left}");
+    assert!(!drop_stale_thumbnail(&clip, &jpg), "it would be made again on every scan");
+
+    // Past the last picture, the end is close enough.
+    edit.thumbnail_at = Some(1.0);
+    edit.save(&clip).unwrap();
+    make().unwrap();
+    assert!(look().0 >= 14);
+
+    std::fs::write(EditList::path_for(&clip), "{").unwrap();
+    assert!(matches!(make(), Err(ThumbnailError::Edit(_))));
+    assert!(!jpg.exists(), "nobody knows what it should hide");
+}
