@@ -99,6 +99,12 @@ impl FsLibraryStore {
         PathBuf::from(s)
     }
 
+    /// The tracks a clip is listed with. Empty when it has no saved details.
+    pub fn listed_tracks(video_path: &Path) -> Vec<AudioTrack> {
+        let saved = std::fs::read_to_string(Self::sidecar_path_for(video_path)).ok();
+        saved.and_then(|s| parse_sidecar(&s)).map(|clip| clip.tracks).unwrap_or_default()
+    }
+
     pub fn sidecar_path_for(video_path: &Path) -> PathBuf {
         Self::companion_path(video_path, SIDECAR_SUFFIX)
     }
@@ -404,8 +410,8 @@ impl LibraryStore for FsLibraryStore {
         remove: &dyn Fn(&Path) -> std::io::Result<()>,
     ) -> Result<(), StoreError> {
         let _one_at_a_time = lock_clips();
-        // The note of what has to stay hidden is left behind: someone may restore only the video,
-        // and without the note it would count as having nothing to hide.
+        // The note of what has to stay hidden or silent is left behind: someone may restore only
+        // the video, and without the note it would count as having nothing private in it.
         let keep = (!original_is_shareable(&clip.file_path)).then_some(EDIT_SUFFIX);
         Self::delete_files(&clip.file_path, keep, remove)
     }

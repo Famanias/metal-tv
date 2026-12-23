@@ -28,6 +28,7 @@ For the owner to go through once, when the features are done and before the firs
 
 - [ ] Cut, reorder and join clips, hide part of the picture, and export.
 - [ ] Export for Discord: the file is under 20 MB and plays there.
+- [ ] Mute the microphone of a clip with your voice in it. Copy in the library is refused. Share it at "Original" and at 20 MB, and listen: no voice.
 - [ ] Make a GIF and paste it somewhere.
 - [ ] Upload a clip to each service you want to offer, and open the link on another device.
 

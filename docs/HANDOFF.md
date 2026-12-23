@@ -47,8 +47,12 @@ Never commit to `main`; it's merged only when the owner says so. The owner runs 
 - **Notes and collections**: notes are `note` in the details file. `MetalApp::keep_note` saves the box however it's left, and exported copies start without one. A collection is a tag: `details.rs` has the spelling rules, and the library filter and `collection_modal.rs` use them.
 - **Pictures** (`metal-ffmpeg/render.rs`): the one place that builds filters, for preview, exports and GIFs. Boxes are hidden first.
 - **Jobs** (`metal-ui/jobs.rs`): exports, GIFs and uploads run one at a time. FFmpeg writes `.part` files, renamed once complete.
-- **Leaving the PC**: `check_may_leave` in `jobs.rs` runs before every copy or upload, and compares what the file hides with what the saved edits hide now. `MetalApp::shareable_file` does the same for "Reveal in Explorer".
-- **Files of a clip**: `COMPANION_SUFFIXES` in `library.rs`. Rename and delete work from it, so add new kinds there. Deleting moves them to the Recycle Bin, or refuses if Windows can't (`metal-ui/recycle.rs`); only the storage limit deletes for good. The edit file of a clip with hidden parts stays behind, so a restored video keeps them hidden.
+- **Leaving the PC**: hidden parts and muted sound (muted or at 0%) never do.
+  - `original_is_shareable` in `edit.rs` is the rule for a clip's own file. Any muted sound counts, because the file's full mix holds all of it. The library's Copy and Show in folder ask `MetalApp::private_in`, which also looks at the open clip, saved or not.
+  - `check_may_leave` in `jobs.rs` runs before every copy or upload of an export. It compares what was hidden and could be heard when the file was made with what the saved edits of the clip and every joined clip say now. If that doesn't fit, or a clip was renamed or deleted, the file stays here and Try Again makes a new one. `MetalApp::shareable_file` does the same for "Reveal in Explorer".
+  - `Sources::load` in `render.rs` applies what each clip's own edit hides and mutes. FFmpeg is always told which sound tracks to use: by itself it takes the full mix.
+  - Not covered: an export is a clip of its own in the library. One made before something was hidden or muted can still be copied from there.
+- **Files of a clip**: `COMPANION_SUFFIXES` in `library.rs`. Rename and delete work from it, so add new kinds there. Deleting moves them to the Recycle Bin, or refuses if Windows can't (`metal-ui/recycle.rs`); only the storage limit deletes for good. The edit file of a clip with hidden parts or muted sound stays behind, so a restored video keeps them.
 - **Updates**: off until `UPDATE_REPO` in `brand.rs` is set. Refused while recording or while a job runs.
 
 ## Checks

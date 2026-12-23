@@ -111,3 +111,26 @@ fn volumes_trim_and_thumbnail_are_kept_and_older_edits_still_open() {
     std::fs::write(EditList::path_for(&video), r#"{"segments":[],"blur":[]}"#).unwrap();
     assert_eq!(EditList::load(&video).unwrap(), EditList::default());
 }
+
+#[test]
+fn a_clip_with_muted_sound_is_never_shareable_and_a_restored_one_neither() {
+    let dir = tempdir().unwrap();
+    let store = FsLibraryStore::new(dir.path().to_path_buf());
+    let save = |name: &str, kind, gain, muted| {
+        let video = dir.path().join(name);
+        std::fs::write(&video, b"x").unwrap();
+        let edit = EditList { volumes: vec![TrackVolume { kind, gain, muted }], ..EditList::default() };
+        edit.save(&video).unwrap();
+        video
+    };
+    assert!(original_is_shareable(&save("quiet.mp4", TrackKind::Mic, 0.01, false)));
+    // 0.4% is shown as 0%.
+    for (gain, muted) in [(1.0, true), (0.0, false), (0.004, false)] {
+        let video = save("clip.mp4", TrackKind::Mic, gain, muted);
+        assert!(!original_is_shareable(&video), "{gain} {muted}");
+        let clip = ClipMetadata { file_path: video.clone(), ..ClipMetadata::default() };
+        store.delete_clip(&clip, &|f| std::fs::remove_file(f)).unwrap();
+        assert!(!video.exists() && EditList::path_for(&video).exists());
+        assert!(!original_is_shareable(&video));
+    }
+}

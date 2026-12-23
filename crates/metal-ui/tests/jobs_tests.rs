@@ -14,7 +14,7 @@ use metal_ui::views::details::ClipEdit;
 use metal_ui::views::settings::SettingsSection;
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tempfile::{tempdir, TempDir};
@@ -33,6 +33,10 @@ fn fake_desktop() -> Desktop {
         },
         copy_file: |file| {
             OUTSIDE.lock().unwrap().push(format!("file {}", file.display()));
+            Ok(())
+        },
+        show_file: |file| {
+            OUTSIDE.lock().unwrap().push(format!("shown {}", file.display()));
             Ok(())
         },
         toast: |_: ToastCorner, title, subtitle, _, failed| {
@@ -392,4 +396,104 @@ fn a_gif_is_copied_and_an_unreadable_edit_stops_everything() {
     let job = s.wait(ended);
     assert!(matches!(job.state, JobState::Failed(_)), "{:?}", job.state);
     assert!(!happened("Moving_export.mp4"));
+}
+
+/// Mutes the game's sound in a clip's saved edit.
+fn mute(video: &Path) {
+    use metal_core::edit::{EditList, TrackVolume};
+    let volumes = vec![TrackVolume { kind: TrackKind::Game, gain: 1.0, muted: true }];
+    EditList { volumes, ..EditList::load(video).unwrap() }.save(video).unwrap();
+}
+
+/// The loudest moment of a video, from 0 to 1.
+fn loudest(video: &Path) -> f32 {
+    let ffmpeg = metal_ffmpeg::discovery::discover_ffmpeg().unwrap().ffmpeg;
+    let args = ["-map", "0:a:0", "-f", "f32le", "-"];
+    let out = std::process::Command::new(ffmpeg).arg("-i").arg(video).args(args).output().unwrap();
+    assert!(out.status.success() && out.stdout.len() > 100_000);
+    let samples = out.stdout.chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().unwrap()).abs());
+    samples.fold(0.0, f32::max)
+}
+
+#[test]
+fn muting_after_an_export_makes_a_new_one_before_it_is_uploaded() {
+    let mut s = setup("Muted later", 2);
+    let (video, joined) = (s.dir.path().join("clip.mp4"), s.dir.path().join("joined.mp4"));
+    std::fs::copy(&video, &joined).unwrap();
+    // Only the joined clip is in it, and still what the open clip mutes goes for it too.
+    s.app.viewer.as_mut().unwrap().edit.segments = vec![metal_core::edit::Segment::new(&joined, 0.0, 2.0)];
+    let bad = ("400 Bad Request", usize::MAX);
+    let (url, server) = server(vec![bad, ("200 OK", usize::MAX)]);
+    s.share_to(url);
+    s.app.share_current_clip();
+    let job = s.wait(ended);
+    assert!(matches!(job.state, JobState::Failed(_)), "{:?}", job.state);
+    let first = s.exports().pop().unwrap();
+    assert!(loudest(&first) > 0.05);
+
+    mute(&video);
+    s.app.jobs.retry(job.id, &s.app.config.share);
+    let job = s.wait(ended);
+    assert!(matches!(job.state, JobState::Done { link: Some(_), .. }), "{:?}", job.state);
+    let second = s.exports().into_iter().find(|p| *p != first).expect("exported again");
+    assert_eq!(server.join().unwrap()[1], std::fs::read(&second).unwrap());
+    assert!(loudest(&second) < 0.001);
+}
+
+#[test]
+fn a_clip_muted_and_copied_at_once_goes_out_silent_the_first_time() {
+    let mut s = setup("Quick", 2);
+    let clip = s.app.clips[0].clone();
+    s.app.export_current_clip(Then::Keep);
+    s.wait(ended);
+    let loud = s.exports().pop().unwrap();
+    assert_eq!(s.app.shareable_file(&clip), Some(clip.file_path.clone()));
+
+    // Not saved yet: neither the original nor the export from before may be shown.
+    s.app.viewer.as_mut().unwrap().tracks[0].muted = true;
+    assert_eq!(s.app.shareable_file(&clip), None);
+    s.app.export_current_clip(Then::CopyFile);
+    mute(&clip.file_path);
+    let job = s.wait(|j| ended(j) && j.id == 2);
+    assert!(matches!(job.state, JobState::Done { .. }), "{:?}", job.state);
+    s.frame(vec![], false);
+    let shown = s.app.shareable_file(&clip).expect("the silent export");
+    assert!(shown != loud && loudest(&shown) < 0.001);
+    assert!(happened(&format!("file {}", shown.display())));
+
+    // Turned up again here, but the saved edit still mutes it.
+    s.app.viewer.as_mut().unwrap().tracks[0].muted = false;
+    assert_eq!(s.app.shareable_file(&clip), Some(shown));
+}
+
+#[test]
+fn an_export_from_before_a_joined_clip_was_muted_is_not_shown_or_copied() {
+    let mut s = setup("Joined", 2);
+    let (clip, joined) = (s.app.clips[0].clone(), s.dir.path().join("joined.mp4"));
+    std::fs::copy(&clip.file_path, &joined).unwrap();
+    let vs = s.app.viewer.as_mut().unwrap();
+    vs.edit.segments = [&clip.file_path, &joined].map(|v| metal_core::edit::Segment::new(v, 0.0, 2.0)).into();
+    // At 0%, so only an export can be shared.
+    vs.tracks.push(AudioTrack { gain: 0.0, ..AudioTrack::new(TrackKind::Mic, 1) });
+    s.app.export_current_clip(Then::Keep);
+    s.wait(ended);
+    s.frame(vec![], false);
+    assert!(s.app.shareable_file(&clip).is_some());
+    mute(&joined);
+    assert_eq!(s.app.shareable_file(&clip), None);
+}
+
+#[test]
+fn an_upload_is_not_tried_again_once_its_clip_was_renamed() {
+    let mut s = setup("Before", 2);
+    let (url, server) = server(vec![("400 Bad Request", usize::MAX)]);
+    s.share_to(url);
+    s.app.share_current_clip();
+    let job = s.wait(ended);
+    server.join().unwrap();
+    // Its edit moves along, so there's no telling any more what the export has to leave out.
+    assert!(s.app.edit_clip("clip", ClipEdit::Title("After".into())));
+    s.app.jobs.retry(job.id, &s.app.config.share);
+    let job = s.wait(ended);
+    assert!(matches!(&job.state, JobState::Failed(why) if why.contains("renamed")), "{:?}", job.state);
 }

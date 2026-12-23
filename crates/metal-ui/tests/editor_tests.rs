@@ -207,3 +207,18 @@ fn a_box_drawn_on_the_picture_stops_the_original_from_being_shared() {
     assert_eq!(rig.app.shareable_file(&main), None);
     assert!(!original_is_shareable(&main.file_path));
 }
+
+#[test]
+fn the_preview_leaves_out_what_a_joined_clip_mutes() {
+    use metal_core::edit::TrackVolume;
+    let mut rig = Rig::new();
+    let main = rig.main();
+    let other = rig.app.clips.iter().find(|c| c.id == "other").unwrap().clone();
+    rig.vs().add_clip(&main, &other);
+    let clips = rig.app.clips.clone();
+    let mut heard = || rig.vs().timeline(&main, &clips).sources[&other.file_path].tracks.len();
+    assert_eq!(heard(), 1);
+    let volumes = vec![TrackVolume { kind: TrackKind::Mic, gain: 0.0, muted: false }];
+    EditList { volumes, ..EditList::default() }.save(&other.file_path).unwrap();
+    assert_eq!(heard(), 0);
+}

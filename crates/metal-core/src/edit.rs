@@ -1,7 +1,7 @@
 //! What the editor saves beside a clip: which parts to keep, and what to hide. The clip itself is
 //! never changed; everything here is applied when a new file is made from it.
 
-use crate::models::TrackKind;
+use crate::models::{TrackKind, MIN_GAIN};
 use serde::{Deserialize, Serialize};
 use std::io::{Error, ErrorKind};
 use std::path::{Path, PathBuf};
@@ -153,7 +153,7 @@ impl EditList {
     /// The kinds of sound that can't be heard, muted or turned all the way down. Like a hidden part
     /// of the picture, they must not leave this PC.
     pub fn silent(&self) -> Vec<TrackKind> {
-        let silent = self.volumes.iter().filter(|v| v.muted || v.gain <= 0.0);
+        let silent = self.volumes.iter().filter(|v| v.muted || v.gain < MIN_GAIN);
         silent.map(|v| v.kind).collect()
     }
 
@@ -188,10 +188,11 @@ pub fn snap_to_frame(secs: f64, fps: u32) -> f64 {
     (secs * fps).round() / fps
 }
 
-/// Whether the clip's own file may leave this PC. False while the clip has blur on, or if that
-/// can't be told: then only an export may be shared, copied or uploaded.
+/// Whether the clip's own file may leave this PC. False while the clip has blur on or sound muted,
+/// or if that can't be told: then only an export may be shared, copied or uploaded. Any muted sound
+/// counts, because the file's full mix holds all of it.
 pub fn original_is_shareable(video: &Path) -> bool {
-    EditList::load(video).is_ok_and(|edit| edit.blur.is_empty())
+    EditList::load(video).is_ok_and(|edit| edit.blur.is_empty() && edit.silent().is_empty())
 }
 
 /// A named set of boxes, kept for reuse on other clips.

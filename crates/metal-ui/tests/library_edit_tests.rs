@@ -1,6 +1,6 @@
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, RawInput, Rect};
 use metal_core::library::FsLibraryStore;
-use metal_core::models::ClipMetadata;
+use metal_core::models::{ClipMetadata, TrackKind};
 use metal_core::traits::LibraryStore;
 use metal_ui::app::{ActiveRoute, MetalApp};
 use metal_ui::qa_seed::seed_qa_clips;
@@ -428,4 +428,66 @@ fn a_clip_with_hidden_parts_is_not_copied() {
     std::fs::write(edit, "broken").unwrap();
     pick(&ctx, &mut app, "Copy");
     assert!(app.notice.as_deref().is_some_and(|n| n.contains("hidden")));
+}
+
+/// What was copied or shown in its folder, by every test here. Each looks for its own files.
+static OUTSIDE: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+#[test]
+fn copying_and_showing_a_clip_say_what_is_muted_or_trimmed() {
+    use metal_core::edit::{EditList, TrackVolume};
+    use metal_ui::jobs::{Desktop, JobQueue};
+    let dir = tempdir().unwrap();
+    let (ctx, mut app) = seeded(dir.path());
+    let desktop = Desktop {
+        copy_text: |_| Ok(()),
+        copy_file: |file| {
+            OUTSIDE.lock().unwrap().push(format!("copied {}", file.display()));
+            Ok(())
+        },
+        show_file: |file| {
+            OUTSIDE.lock().unwrap().push(format!("shown {}", file.display()));
+            Ok(())
+        },
+        toast: |_, _, _, _, _| {},
+    };
+    app.jobs = JobQueue::new(app.secrets.clone(), desktop);
+    let clip = app.clips[0].clone();
+    let count = |what: &str| {
+        let wanted = format!("{what} {}", clip.file_path.display());
+        OUTSIDE.lock().unwrap().iter().filter(|t| **t == wanted).count()
+    };
+    let says = |app: &mut MetalApp, text: &str| {
+        let notice = app.notice.take();
+        assert!(notice.as_deref().is_some_and(|n| n.contains(text)), "{notice:?}");
+    };
+
+    pick(&ctx, &mut app, "Copy");
+    assert_eq!((count("copied"), app.notice.take()), (1, None));
+    pick(&ctx, &mut app, "Show in folder");
+    assert_eq!((count("shown"), app.notice.take()), (1, None));
+
+    EditList { trim: Some((5.0, 9.0)), ..EditList::default() }.save(&clip.file_path).unwrap();
+    pick(&ctx, &mut app, "Copy");
+    assert_eq!(count("copied"), 2);
+    says(&mut app, "whole clip was copied");
+
+    let volumes = vec![TrackVolume { kind: TrackKind::Mic, gain: 1.0, muted: true }];
+    EditList { volumes, ..EditList::default() }.save(&clip.file_path).unwrap();
+    pick(&ctx, &mut app, "Copy");
+    assert_eq!(count("copied"), 2, "it still has the sound in it");
+    says(&mut app, "muted");
+    pick(&ctx, &mut app, "Show in folder");
+    assert_eq!(count("shown"), 2);
+    says(&mut app, "original");
+
+    // Muted in the open clip, and back in the library before that's saved.
+    EditList::default().save(&clip.file_path).unwrap();
+    app.open_clip_viewer(&clip.id);
+    app.viewer.as_mut().unwrap().tracks[0].muted = true;
+    app.route = ActiveRoute::Library;
+    frame(&ctx, &mut app, vec![]);
+    pick(&ctx, &mut app, "Copy");
+    assert_eq!(count("copied"), 2);
+    says(&mut app, "muted");
 }

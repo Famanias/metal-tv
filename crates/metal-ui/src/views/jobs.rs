@@ -103,7 +103,7 @@ pub fn show_jobs_strip(ctx: &egui::Context, jobs: &[JobView], notice: Option<&st
         .show(ctx, |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
             if let Some(notice) = notice {
-                row(ui, notice, STATUS_DANGER, |ui| {
+                row(ui, notice, ACCENT_AMBER, |ui| {
                     let icon = VectorIcon::Close;
                     if ghost_icon_button(ui, icon, 28.0, TEXT_SECONDARY, BG_HOVER, "Dismiss").clicked() {
                         action = Some(JobAction::ClearNotice);
