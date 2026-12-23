@@ -13,6 +13,7 @@ use crate::voice_clip::VoiceClip;
 use crate::wasapi::{AudioSource, WasapiAudioCapture};
 use crate::wgc::{CaptureTarget, SourceSize, WgcCapture};
 use chrono::Utc;
+use metal_cloud::state::CloudState;
 use metal_core::config::{voice_app_name, AppConfig, GameAudio};
 use metal_core::games::GameDetector;
 use metal_core::ipc::IpcResponse;
@@ -33,7 +34,7 @@ use metal_ffmpeg::thumbnail::generate_thumbnail;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -72,6 +73,10 @@ pub struct Engine {
     pub detector: GameDetector,
     pub mic: Arc<MicControl>,
     pub voice_clip: Arc<VoiceClip>,
+    /// For the uploader, which must not hold the engine up by asking it.
+    pub is_recording: Arc<AtomicBool>,
+    /// `cloud.json`, which says what the storage limit has to leave alone.
+    pub cloud_state: Option<PathBuf>,
     replay: Option<Replay>,
     recording: Option<Recording>,
     retry_at: Option<Instant>,
@@ -91,6 +96,7 @@ pub struct SaveJob {
     game: String,
     config: AppConfig,
     ffmpeg: FfmpegPaths,
+    cloud_state: Option<PathBuf>,
 }
 
 enum SaveSource {
@@ -195,7 +201,13 @@ impl SaveJob {
             tracing::warn!("Couldn't write clip details: {e}");
         }
         if let Some(cap_gb) = self.config.storage_cap_gb {
-            let _ = store.enforce_storage_cap(u64::from(cap_gb) * 1024 * 1024 * 1024);
+            let cap = u64::from(cap_gb) * 1024 * 1024 * 1024;
+            match self.cloud_state.map_or_else(|| Ok(CloudState::default()), |path| CloudState::load(&path)) {
+                Ok(cloud) => {
+                    let _ = store.enforce_storage_cap_except(cap, &|clip| cloud.keeps(clip));
+                }
+                Err(e) => tracing::warn!("Storage limit skipped, can't tell what's waiting to upload: {e}"),
+            }
         }
         Ok(clip)
     }
@@ -284,6 +296,8 @@ impl Engine {
             detector: GameDetector::from_embedded(&config.custom_game_exes),
             mic: MicControl::new(&config),
             voice_clip: Arc::default(),
+            is_recording: Arc::default(),
+            cloud_state: None,
             config,
             status,
             ffmpeg,
@@ -431,6 +445,7 @@ impl Engine {
             game,
             config: self.config.clone(),
             ffmpeg,
+            cloud_state: self.cloud_state.clone(),
         };
         self.saving = true;
         Ok(job)
@@ -459,6 +474,7 @@ impl Engine {
 
     /// Keeps the reported state in line with what's actually running.
     pub fn sync_state(&mut self) {
+        self.is_recording.store(self.recording.is_some(), Ordering::SeqCst);
         self.status.state = if self.recording.is_some() {
             CaptureState::Recording
         } else if self.replay.is_some() {
@@ -670,6 +686,7 @@ impl Engine {
             game: rec.game,
             config: self.config.clone(),
             ffmpeg,
+            cloud_state: self.cloud_state.clone(),
         })
     }
 }

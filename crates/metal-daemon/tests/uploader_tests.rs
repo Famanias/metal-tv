@@ -1,0 +1,738 @@
+//! Goes through the upload queue step by step with a pretend Drive. Nothing here uses the network.
+
+use chrono::{Duration as Age, Utc};
+use metal_cloud::drive::{About, Drive, DriveError, FileKind, NewFile, RemoteFile};
+use metal_cloud::state::{CloudClip, CloudState};
+use metal_core::config::AppConfig;
+use metal_core::edit::{BlurBox, BlurStyle, EditList};
+use metal_core::library::FsLibraryStore;
+use metal_core::models::{ClipMetadata, DriveActivity, DriveStatus};
+use metal_core::traits::LibraryStore;
+use metal_daemon::uploader::{md5_of, News, Queue, Setup, SharedDrive, Uploader, RESERVE};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tempfile::TempDir;
+
+const PIECE: usize = 1000;
+
+struct Stored {
+    file: NewFile,
+    contents: Vec<u8>,
+    trashed: bool,
+}
+
+#[derive(Default)]
+struct World {
+    account: String,
+    free: Option<u64>,
+    made: u32,
+    folder: Option<String>,
+    files: BTreeMap<String, Stored>,
+    /// Deleted for good. Their IDs can't be used again.
+    deleted: Vec<String>,
+    /// Unfinished uploads by address.
+    unfinished: BTreeMap<String, (NewFile, Vec<u8>)>,
+    calls: Vec<String>,
+    /// The next call with this name gives this error.
+    fail: Vec<(&'static str, DriveError)>,
+    /// The file arrives, but the reply is lost.
+    lose_last_reply: bool,
+    spoil: bool,
+    busy: Option<String>,
+}
+
+/// Runs before each piece is sent, with the number of bytes Drive has.
+type OnPiece = Box<dyn FnMut(&Mutex<World>, usize) + Send>;
+
+#[derive(Default)]
+struct Pretend {
+    world: Mutex<World>,
+    on_piece: Mutex<Option<OnPiece>>,
+}
+
+impl Pretend {
+    fn call(&self, name: &'static str, what: &str) -> Result<std::sync::MutexGuard<'_, World>, DriveError> {
+        let mut world = self.world.lock().unwrap();
+        world.calls.push(format!("{name} {what}").trim_end().to_string());
+        if let Some(i) = world.fail.iter().position(|(call, _)| *call == name) {
+            return Err(world.fail.remove(i).1);
+        }
+        Ok(world)
+    }
+}
+
+fn md5(contents: &[u8]) -> String {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(file.path(), contents).unwrap();
+    md5_of(file.path(), &mut || true).unwrap().unwrap()
+}
+
+impl Drive for Pretend {
+    fn about(&self) -> Result<About, DriveError> {
+        let world = self.call("about", "")?;
+        let email = format!("{}@example.com", world.account);
+        Ok(About { account: world.account.clone(), email, free: world.free })
+    }
+
+    fn folder(&self) -> Result<String, DriveError> {
+        let mut world = self.call("folder", "")?;
+        Ok(world.folder.get_or_insert("folder".into()).clone())
+    }
+
+    fn new_id(&self) -> Result<String, DriveError> {
+        let mut world = self.call("new_id", "")?;
+        world.made += 1;
+        Ok(format!("id{}", world.made))
+    }
+
+    fn file(&self, id: &str) -> Result<RemoteFile, DriveError> {
+        let world = self.call("file", id)?;
+        let stored = world.files.get(id).ok_or(DriveError::Gone)?;
+        Ok(RemoteFile {
+            size: stored.contents.len() as u64,
+            md5: md5(&stored.contents),
+            trashed: stored.trashed,
+        })
+    }
+
+    fn start_upload(&self, file: &NewFile, _: u64) -> Result<String, DriveError> {
+        let mut world = self.call("start", &file.clip_id)?;
+        if world.files.contains_key(&file.id) || world.deleted.contains(&file.id) {
+            return Err(DriveError::Exists);
+        }
+        if world.folder.as_ref() != Some(&file.parent) {
+            return Err(DriveError::Gone);
+        }
+        world.made += 1;
+        let address = format!("secret-address-{}", world.made);
+        world.unfinished.insert(address.clone(), (file.clone(), Vec::new()));
+        Ok(address)
+    }
+
+    fn upload(&self, address: &str, path: &Path, on_progress: &mut dyn FnMut(u64) -> bool) -> Result<(), DriveError> {
+        let clip = match self.world.lock().unwrap().unfinished.get(address) {
+            Some((file, got)) => format!("{} from {}", file.clip_id, got.len()),
+            None => String::new(),
+        };
+        drop(self.call("upload", &clip)?);
+        let contents = std::fs::read(path).map_err(|e| DriveError::Failed(e.to_string()))?;
+        loop {
+            let mut world = self.world.lock().unwrap();
+            let Some((file, got)) = world.unfinished.get_mut(address) else {
+                return Err(DriveError::Gone);
+            };
+            if got.len() == contents.len() {
+                let (file, mut contents) = (file.clone(), std::mem::take(got));
+                if std::mem::take(&mut world.spoil) {
+                    contents[0] ^= 1;
+                }
+                world.unfinished.remove(address);
+                world.files.insert(file.id.clone(), Stored { file, contents, trashed: false });
+                if std::mem::take(&mut world.lose_last_reply) {
+                    return Err(DriveError::Later("The connection was lost.".into()));
+                }
+                return Ok(());
+            }
+            let at = got.len();
+            drop(world);
+            if let Some(on_piece) = &mut *self.on_piece.lock().unwrap() {
+                on_piece(&self.world, at);
+            }
+            if !on_progress(at as u64) {
+                return Err(DriveError::Cancelled);
+            }
+            let mut world = self.world.lock().unwrap();
+            if let Some(i) = world.fail.iter().position(|(call, _)| *call == "piece") {
+                return Err(world.fail.remove(i).1);
+            }
+            let (_, got) = world.unfinished.get_mut(address).unwrap();
+            got.extend(&contents[at..contents.len().min(at + PIECE)]);
+        }
+    }
+
+    fn put_small(&self, file: &NewFile, contents: &[u8]) -> Result<(), DriveError> {
+        let kind = if file.kind == FileKind::Details { "details" } else { "picture" };
+        let mut world = self.call(kind, &file.clip_id)?;
+        if world.folder.as_ref() != Some(&file.parent) || world.deleted.contains(&file.id) {
+            return Err(DriveError::Gone);
+        }
+        let trashed = world.files.get(&file.id).is_some_and(|f| f.trashed);
+        let stored = Stored { file: file.clone(), contents: contents.to_vec(), trashed };
+        world.files.insert(file.id.clone(), stored);
+        Ok(())
+    }
+}
+
+struct Rig {
+    dir: TempDir,
+    drive: Arc<Pretend>,
+    connected: Arc<Mutex<bool>>,
+    queue: Queue,
+    uploader: Uploader,
+    now: Instant,
+}
+
+fn setup(dir: &Path, drive: &Arc<Pretend>, connected: &Arc<Mutex<bool>>) -> Setup {
+    let (shared, connected, world) = (Arc::clone(drive), Arc::clone(connected), Arc::clone(drive));
+    Setup {
+        state_path: dir.join("cloud.json"),
+        config: AppConfig { clips_dir: dir.join("clips"), ..AppConfig::default() },
+        ffmpeg: metal_ffmpeg::discovery::discover_ffmpeg().ok().map(|p| p.ffmpeg),
+        connect: Box::new(move || Ok(connected.lock().unwrap().then(|| Arc::clone(&shared) as SharedDrive))),
+        busy: Box::new(move |_| world.world.lock().unwrap().busy.clone()),
+        check_every: Duration::ZERO,
+    }
+}
+
+impl Rig {
+    /// Connected to the account "player", before any clip was made.
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("clips")).unwrap();
+        let drive = Arc::<Pretend>::default();
+        drive.world.lock().unwrap().account = "player".into();
+        let connected = Arc::new(Mutex::new(true));
+        let (queue, uploader) = Queue::new(setup(dir.path(), &drive, &connected));
+        let mut rig = Self { dir, drive, connected, queue, uploader, now: Instant::now() };
+        rig.run();
+        rig.world().calls.clear();
+        rig
+    }
+
+    fn restart(&mut self) {
+        (self.queue, self.uploader) = Queue::new(setup(self.dir.path(), &self.drive, &self.connected));
+        self.world().calls.clear();
+    }
+
+    fn world(&self) -> std::sync::MutexGuard<'_, World> {
+        self.drive.world.lock().unwrap()
+    }
+
+    /// Goes on until there's nothing to do for a while.
+    fn run(&mut self) -> Duration {
+        for _ in 0..100 {
+            let wait = self.queue.step(self.now);
+            if !wait.is_zero() || matches!(self.status().activity, DriveActivity::Waiting { .. }) {
+                return wait;
+            }
+        }
+        panic!("it never rests: {:?}", self.world().calls);
+    }
+
+    fn after(&mut self, secs: u64) -> Duration {
+        self.now += Duration::from_secs(secs);
+        self.run()
+    }
+
+    fn status(&self) -> DriveStatus {
+        self.uploader.status().unwrap()
+    }
+
+    fn calls(&self) -> Vec<String> {
+        std::mem::take(&mut self.world().calls)
+    }
+
+    /// The calls that send something.
+    fn sent(&self) -> Vec<String> {
+        let sends = ["start", "upload", "details", "picture"];
+        self.calls().into_iter().filter(|c| sends.iter().any(|s| c.starts_with(s))).collect()
+    }
+
+    fn state(&self) -> CloudState {
+        CloudState::load(&self.dir.path().join("cloud.json")).unwrap()
+    }
+
+    fn clip_state(&self, id: &str) -> CloudClip {
+        self.state().account().unwrap().clips[id].clone()
+    }
+
+    fn store(&self) -> FsLibraryStore {
+        FsLibraryStore::new(self.dir.path().join("clips"))
+    }
+
+    /// A new clip of ours of 3500 bytes, with a picture.
+    fn add(&self, name: &str, change: impl FnOnce(&mut ClipMetadata)) -> PathBuf {
+        let path = self.dir.path().join("clips").join(format!("{name}.mp4"));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, &name.repeat(4000).as_bytes()[..3500]).unwrap();
+        std::fs::write(FsLibraryStore::thumbnail_path_for(&path), format!("picture of {name}")).unwrap();
+        let mut clip = ClipMetadata {
+            id: name.into(),
+            title: name.into(),
+            created_at: Utc::now(),
+            file_path: path.clone(),
+            made_by_us: true,
+            ..ClipMetadata::default()
+        };
+        change(&mut clip);
+        self.store().save_sidecar(&clip).unwrap();
+        path
+    }
+
+    fn change(&self, path: &Path, change: impl FnOnce(&mut ClipMetadata)) {
+        // File dates can be coarse, and nobody edits this fast.
+        std::thread::sleep(Duration::from_millis(20));
+        self.store().update_clip(path, change).unwrap();
+    }
+
+    fn videos(&self) -> Vec<(String, Vec<u8>)> {
+        let world = self.world();
+        let videos = world.files.values().filter(|f| f.file.kind == FileKind::Video);
+        videos.map(|f| (f.file.clip_id.clone(), f.contents.clone())).collect()
+    }
+
+    fn details(&self, clip: &str) -> serde_json::Value {
+        let world = self.world();
+        let mut found = world.files.values().filter(|f| f.file.kind == FileKind::Details && f.file.clip_id == clip);
+        serde_json::from_slice(&found.next().unwrap().contents).unwrap()
+    }
+}
+
+fn waiting(why: &str) -> DriveActivity {
+    DriveActivity::Waiting { why: why.into() }
+}
+
+#[test]
+fn only_new_clips_upload_by_themselves_and_only_once() {
+    let mut rig = Rig::new();
+    let new = rig.add("new", |_| {});
+    rig.add("old", |c| c.created_at -= Age::hours(1));
+    rig.add("recording", |c| c.is_full_recording = true);
+    rig.add("someone-elses", |c| c.made_by_us = false);
+    rig.add("exports/export", |c| c.id = "export".into());
+    rig.after(30);
+
+    let status = rig.status();
+    assert_eq!(status.email.as_deref(), Some("player@example.com"));
+    assert_eq!((status.activity, status.left), (DriveActivity::Idle, 0));
+    assert_eq!(rig.sent(), ["picture new", "details new", "start new", "upload new from 0"]);
+    assert_eq!(rig.videos(), [("new".to_string(), std::fs::read(&new).unwrap())]);
+    let clip = rig.clip_state("new");
+    assert!(clip.done && clip.upload_address.is_none());
+    let details = rig.details("new");
+    assert_eq!(details["video"].as_str(), clip.video_id.as_deref());
+    assert_eq!(details["picture"].as_str(), clip.picture_id.as_deref());
+    assert!(rig.state().has_video("new"));
+
+    let version = rig.status().version;
+    rig.restart();
+    rig.run();
+    assert_eq!(rig.sent(), [""; 0], "a restart sends nothing again");
+    assert!(rig.status().version > version, "the app reads the state again");
+}
+
+#[test]
+fn the_user_can_upload_any_clip() {
+    let mut rig = Rig::new();
+    let old = rig.add("old", |c| c.created_at -= Age::hours(1));
+    let export = rig.add("exports/export", |c| c.id = "export".into());
+    // Another program's video, without details.
+    let foreign = rig.dir.path().join("clips/foreign.mp4");
+    std::fs::write(&foreign, [7; 1500]).unwrap();
+    for path in [old, export, foreign, "C:/not/there.mp4".into()] {
+        rig.uploader.tell(News::Upload(path));
+    }
+    rig.run();
+    assert_eq!(rig.videos().len(), 3);
+    assert_eq!(rig.status().activity, DriveActivity::Idle);
+}
+
+#[test]
+fn videos_wait_for_a_game_but_details_do_not() {
+    let mut rig = Rig::new();
+    let clip = rig.add("clip", |_| {});
+    let game = "until Some Game closes";
+    // The game opens when 2000 of the 3500 bytes are there.
+    *rig.drive.on_piece.lock().unwrap() = Some(Box::new(move |world, at| {
+        if at == 2000 {
+            world.lock().unwrap().busy = Some(game.into());
+        }
+    }));
+    rig.after(30);
+    assert_eq!(rig.status().activity, waiting(game));
+    assert_eq!(rig.status().left, 1);
+    assert_eq!(rig.sent(), ["picture clip", "details clip", "start clip", "upload clip from 0"]);
+
+    rig.change(&clip, |c| c.title = "Ace".into());
+    rig.after(30);
+    assert_eq!(rig.sent(), ["details clip"], "while the game is still open");
+    assert_eq!(rig.details("clip")["title"], "Ace");
+
+    *rig.drive.on_piece.lock().unwrap() = None;
+    rig.restart();
+    rig.world().busy = None;
+    rig.run();
+    assert_eq!(rig.sent(), ["upload clip from 2000"], "goes on where it stopped, also after a restart");
+    assert_eq!(rig.videos(), [("clip".to_string(), std::fs::read(&clip).unwrap())]);
+}
+
+#[test]
+fn a_change_goes_out_while_a_long_upload_is_running() {
+    let mut rig = Rig::new();
+    let clip = rig.add("clip", |_| {});
+    let (store, path) = (rig.store(), clip);
+    let mut changed = false;
+    *rig.drive.on_piece.lock().unwrap() = Some(Box::new(move |_, at| {
+        if at == 1000 && !std::mem::replace(&mut changed, true) {
+            std::thread::sleep(Duration::from_millis(20));
+            store.update_clip(&path, |c| c.favorite = true).unwrap();
+        }
+    }));
+    rig.after(30);
+    let sent = rig.sent();
+    let sent: Vec<&str> = sent.iter().map(String::as_str).collect();
+    assert_eq!(sent[3..], ["upload clip from 0", "details clip", "upload clip from 1000"]);
+    assert_eq!(rig.details("clip")["favorite"], true);
+}
+
+#[test]
+fn a_lost_connection_is_tried_again_later_or_when_the_user_does_something() {
+    let mut rig = Rig::new();
+    rig.add("clip", |_| {});
+    let lost = || ("about", DriveError::Later("No connection.".into()));
+    rig.world().fail = vec![lost(), lost(), lost(), lost()];
+    rig.after(30);
+    assert_eq!(rig.status().activity, waiting("to try again. No connection."));
+    assert_eq!(rig.status().left, 1);
+    let about = |rig: &Rig| rig.calls().iter().filter(|c| *c == "about").count();
+    assert_eq!(about(&rig), 1);
+    rig.after(29);
+    assert_eq!(about(&rig), 0);
+    rig.after(1);
+    assert_eq!(about(&rig), 1);
+    rig.after(59);
+    assert_eq!(about(&rig), 0, "twice as long the second time");
+    rig.after(1);
+    assert_eq!(about(&rig), 1);
+    rig.uploader.tell(News::SignIn);
+    rig.run();
+    assert_eq!(about(&rig), 1, "straight away");
+    rig.uploader.tell(News::SignIn);
+    rig.run();
+    assert_eq!(rig.videos().len(), 1);
+}
+
+#[test]
+fn a_lost_reply_never_makes_a_second_copy() {
+    let mut rig = Rig::new();
+    rig.add("clip", |_| {});
+    rig.world().lose_last_reply = true;
+    rig.after(30);
+    assert!(!rig.clip_state("clip").done);
+    rig.restart();
+    rig.run();
+    // The address is used up, so it starts again and finds the video there.
+    rig.after(30);
+    assert!(rig.clip_state("clip").done);
+    assert_eq!(rig.videos().len(), 1);
+
+    // Google forgets an unfinished upload after a week.
+    rig.add("second", |_| {});
+    rig.world().fail = vec![("piece", DriveError::Later("No connection.".into()))];
+    rig.after(30);
+    rig.world().unfinished.clear();
+    for _ in 0..3 {
+        rig.after(120);
+    }
+    assert!(rig.clip_state("second").done);
+    assert_eq!(rig.videos().len(), 2);
+}
+
+#[test]
+fn a_clip_deleted_on_drive_comes_back_only_when_asked() {
+    let mut rig = Rig::new();
+    let clip = rig.add("clip", |_| {});
+    rig.after(30);
+    for for_good in [false, true] {
+        {
+            let mut world = rig.world();
+            if for_good {
+                let ids: Vec<String> = world.files.keys().cloned().collect();
+                world.files.clear();
+                world.deleted = ids;
+            } else {
+                world.files.values_mut().for_each(|f| f.trashed = true);
+            }
+            world.calls.clear();
+        }
+        rig.restart();
+        rig.run();
+        assert!(!rig.state().has_video("clip"), "noticed after a restart");
+        rig.change(&clip, |c| c.note += "more");
+        rig.after(30);
+        assert_eq!(rig.sent(), [""; 0]);
+        assert_eq!(rig.status().left, 0);
+
+        rig.uploader.tell(News::Upload(clip.clone()));
+        rig.run();
+        rig.after(60);
+        assert!(rig.state().has_video("clip"));
+        let world = rig.world();
+        let there: Vec<FileKind> = world.files.values().filter(|f| !f.trashed).map(|f| f.file.kind).collect();
+        assert_eq!(there.len(), 3, "video, details and picture");
+    }
+}
+
+#[test]
+fn asking_again_for_a_clip_that_is_there_sends_nothing() {
+    let mut rig = Rig::new();
+    let clip = rig.add("clip", |_| {});
+    rig.after(30);
+    rig.calls();
+    rig.uploader.tell(News::Upload(clip));
+    rig.run();
+    assert_eq!(rig.sent(), ["start clip"], "which says it exists");
+    assert!(rig.state().has_video("clip"));
+    assert_eq!(rig.videos().len(), 1);
+}
+
+#[test]
+fn every_account_has_its_own_list() {
+    let mut rig = Rig::new();
+    rig.add("first", |_| {});
+    rig.after(30);
+    rig.world().busy = Some("for a moment".into());
+    rig.add("waiting", |_| {});
+    rig.after(30);
+
+    *rig.connected.lock().unwrap() = false;
+    rig.uploader.tell(News::SignIn);
+    rig.calls();
+    rig.run();
+    assert_eq!(rig.calls(), [""; 0], "not connected means no requests");
+    let status = rig.status();
+    assert_eq!((status.email, status.activity, status.left), (None, DriveActivity::Off, 0));
+    assert_eq!(rig.state().current, None);
+
+    rig.add("between", |_| {});
+    *rig.connected.lock().unwrap() = true;
+    rig.world().account = "other".into();
+    rig.world().busy = None;
+    rig.uploader.tell(News::SignIn);
+    rig.run();
+    assert_eq!(rig.sent(), [""; 0], "clips from before aren't for this account");
+    rig.add("others", |_| {});
+    rig.after(30);
+    assert_eq!(rig.sent().len(), 4);
+
+    // Straight from one account to another.
+    rig.world().account = "player".into();
+    rig.uploader.tell(News::SignIn);
+    rig.run();
+    let sent = rig.sent();
+    assert!(sent.iter().all(|c| c.contains("waiting")) && !sent.is_empty(), "{sent:?}");
+    assert!(rig.state().has_video("first") && rig.state().has_video("waiting"));
+}
+
+#[test]
+fn it_stops_before_drive_is_full_and_when_the_sign_in_fails() {
+    let mut rig = Rig::new();
+    let big = rig.add("big", |_| {});
+    std::fs::write(&big, vec![1; 9000]).unwrap();
+    rig.add("small", |_| {});
+    rig.world().free = Some(RESERVE + 5000);
+    rig.after(30);
+    let videos = |rig: &Rig| rig.videos().into_iter().map(|v| v.0).collect::<Vec<_>>();
+    assert_eq!(videos(&rig), ["small"], "the big one doesn't hold it up");
+    assert!(matches!(rig.status().activity, DriveActivity::Stopped { .. }));
+    let clip = FsLibraryStore::saved_details(&big).unwrap();
+    assert!(!rig.state().keeps(&clip), "the storage limit may delete it now");
+
+    rig.world().free = None;
+    rig.world().fail = vec![("start", DriveError::SignedOut)];
+    rig.after(30 * 60);
+    assert_eq!(rig.status().activity, DriveActivity::SignedOut);
+    assert_eq!(rig.status().email.as_deref(), Some("player@example.com"));
+    assert!(!rig.state().keeps(&clip));
+
+    // Signing in again to the same account.
+    rig.world().busy = Some("for a moment".into());
+    rig.uploader.tell(News::SignIn);
+    rig.run();
+    assert!(rig.state().keeps(&clip));
+    rig.world().busy = None;
+    rig.after(5);
+    assert_eq!(videos(&rig).len(), 2);
+    assert!(!rig.state().keeps(&clip), "it's on Drive");
+}
+
+#[test]
+fn a_clip_that_cannot_be_uploaded_does_not_block_the_others() {
+    let mut rig = Rig::new();
+    rig.add("a", |c| c.created_at -= Age::milliseconds(1));
+    rig.add("b", |_| {});
+    // Its copy comes out wrong, and once more with a new ID.
+    *rig.drive.on_piece.lock().unwrap() = Some(Box::new(move |world, _| {
+        let mut world = world.lock().unwrap();
+        world.spoil = world.unfinished.values().any(|(f, _)| f.clip_id == "a");
+    }));
+    rig.after(30);
+    assert!(rig.state().has_video("b"));
+    let state = rig.clip_state("a");
+    assert!(state.failed && !state.done);
+    let DriveActivity::Stopped { why } = rig.status().activity else { panic!("{:?}", rig.status()) };
+    assert_eq!(why, "“a” couldn't be uploaded. The copy on Google Drive came out different.");
+    assert_eq!(rig.status().left, 0);
+
+    *rig.drive.on_piece.lock().unwrap() = None;
+    rig.restart();
+    rig.run();
+    assert!(rig.state().has_video("a"), "tried again after a restart");
+    assert_eq!(rig.details("a")["video"].as_str(), rig.clip_state("a").video_id.as_deref());
+}
+
+#[test]
+fn a_clip_renamed_moved_or_deleted_on_the_way_is_no_problem() {
+    let mut rig = Rig::new();
+    let clip = rig.add("clip", |_| {});
+    let expected = std::fs::read(&clip).unwrap();
+    let (store, dir) = (rig.store(), rig.dir.path().join("clips"));
+    *rig.drive.on_piece.lock().unwrap() = Some(Box::new(move |_, at| {
+        let listed = store.list_clips().unwrap();
+        if at == 1000 && listed[0].title == "clip" {
+            store.rename_clip(&listed[0], "Renamed").unwrap();
+        } else if at == 2000 && !dir.join("Moved").exists() {
+            std::fs::create_dir(dir.join("Moved")).unwrap();
+            for suffix in ["", ".meta.json", ".thumb.jpg"] {
+                let name = format!("Renamed.mp4{suffix}");
+                std::fs::rename(dir.join(&name), dir.join("Moved").join(&name)).unwrap();
+            }
+        }
+    }));
+    for _ in 0..4 {
+        rig.after(30);
+    }
+    assert_eq!(rig.videos(), [("clip".to_string(), expected)]);
+    assert!(rig.state().has_video("clip"));
+    assert_eq!(rig.details("clip")["title"], "Renamed");
+
+    let gone = rig.add("gone", |_| {});
+    *rig.drive.on_piece.lock().unwrap() = Some(Box::new(move |_, at| {
+        if at == 1000 {
+            for suffix in ["", ".meta.json", ".thumb.jpg"] {
+                std::fs::remove_file(FsLibraryStore::companion_path(&gone, suffix)).unwrap();
+            }
+        }
+    }));
+    rig.after(30);
+    rig.after(30);
+    assert_eq!((rig.status().activity, rig.status().left), (DriveActivity::Idle, 0));
+    assert_eq!(rig.videos().len(), 1);
+}
+
+#[test]
+fn a_copy_made_in_explorer_is_skipped() {
+    let mut rig = Rig::new();
+    let clip = rig.add("b", |_| {});
+    std::thread::sleep(Duration::from_millis(20));
+    let copy = clip.with_file_name("a copy.mp4");
+    std::fs::write(&copy, "another video").unwrap();
+    std::fs::copy(FsLibraryStore::sidecar_path_for(&clip), FsLibraryStore::sidecar_path_for(&copy)).unwrap();
+    rig.after(30);
+    assert_eq!(rig.videos(), [("b".to_string(), std::fs::read(&clip).unwrap())]);
+    assert_eq!(rig.status().left, 0);
+}
+
+#[test]
+fn a_picture_that_may_show_something_hidden_is_not_sent() {
+    let mut rig = Rig::new();
+    let clip = rig.add("clip", |_| {});
+    rig.after(30);
+    rig.calls();
+    let hide = BlurBox { x: 0.1, y: 0.1, w: 0.2, h: 0.2, style: BlurStyle::Solid };
+    std::thread::sleep(Duration::from_millis(20));
+    EditList { blur: vec![hide], ..EditList::default() }.save(&clip).unwrap();
+    rig.after(30);
+    assert_eq!(rig.sent(), ["details clip"]);
+    let details = rig.details("clip");
+    assert!(details["picture"].is_null(), "the one on Drive must not be shown now");
+    assert_eq!(details["edit"]["blur"][0]["style"], "solid");
+
+    // The app makes a covered one, with the edit file's date.
+    let jpg = FsLibraryStore::thumbnail_path_for(&clip);
+    std::fs::write(&jpg, "covered").unwrap();
+    let edited = std::fs::metadata(EditList::path_for(&clip)).unwrap().modified().unwrap();
+    std::fs::File::options().write(true).open(&jpg).unwrap().set_modified(edited).unwrap();
+    rig.after(30);
+    assert_eq!(rig.sent(), ["picture clip", "details clip"]);
+    assert!(rig.details("clip")["picture"].is_string());
+}
+
+#[test]
+fn a_clip_made_of_pieces_is_sent_in_the_normal_layout() {
+    let mut rig = Rig::new();
+    let clip = rig.add("pieces", |_| {});
+    let ffmpeg = metal_ffmpeg::discovery::discover_ffmpeg().expect("ffmpeg.exe required").ffmpeg;
+    let made = std::process::Command::new(ffmpeg)
+        .args(["-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc=duration=2:size=320x180:rate=30"])
+        .args(["-pix_fmt", "yuv420p", "-g", "15", "-movflags", "frag_keyframe+empty_moov"])
+        .arg(&clip)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let has = |bytes: &[u8], kind: &[u8]| bytes.windows(4).any(|w| w == kind);
+    let before = std::fs::read(&clip).unwrap();
+    assert!(has(&before, b"moof"));
+    // Interrupted, so the copy has to last until the next try.
+    rig.world().fail = vec![("piece", DriveError::Later("No connection.".into()))];
+    rig.after(30);
+    let copies = rig.dir.path().join("uploading");
+    assert_eq!(std::fs::read_dir(&copies).unwrap().count(), 1);
+    rig.after(30);
+    let videos = rig.videos();
+    assert_eq!(videos.len(), 1);
+    assert!(has(&videos[0].1, b"moov") && !has(&videos[0].1, b"moof"));
+    assert_eq!(std::fs::read(&clip).unwrap(), before, "the clip itself never changes");
+    assert_eq!(std::fs::read_dir(&copies).unwrap().count(), 0, "cleaned up");
+    assert!(rig.clip_state("pieces").done);
+}
+
+#[test]
+fn nothing_is_sent_without_a_list_that_can_be_saved() {
+    let mut rig = Rig::new();
+    rig.add("clip", |_| {});
+    let path = rig.dir.path().join("cloud.json");
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    rig.after(30);
+    assert_eq!(rig.sent(), [""; 0]);
+    assert!(matches!(rig.status().activity, DriveActivity::Waiting { .. }));
+    std::fs::remove_dir(&path).unwrap();
+    rig.after(30);
+    assert!(rig.state().has_video("clip"));
+}
+
+#[test]
+fn a_damaged_list_is_kept_aside() {
+    let mut rig = Rig::new();
+    std::fs::write(rig.dir.path().join("cloud.json"), "{ half").unwrap();
+    rig.restart();
+    rig.run();
+    assert!(rig.dir.path().join("cloud.json.broken").exists());
+    assert_eq!(rig.state().current.as_deref(), Some("player"));
+}
+
+#[test]
+fn stopping_does_not_wait_for_a_drive_that_hangs() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("clips")).unwrap();
+    let drive = Arc::<Pretend>::default();
+    let uploader = Uploader::start(setup(dir.path(), &drive, &Arc::new(Mutex::new(true))));
+    // Its thread now waits here, as it would for a reply that never comes.
+    let hangs = drive.world.lock().unwrap();
+    uploader.tell(News::SignIn);
+    std::thread::sleep(Duration::from_millis(200));
+    let asked = Instant::now();
+    assert!(uploader.status().is_some(), "the recorder never waits for it");
+    uploader.finish();
+    assert!(asked.elapsed() < Duration::from_secs(3));
+    drop(hangs);
+}
+
+#[test]
+fn the_upload_address_stays_out_of_debug_output() {
+    let clip = CloudClip { upload_address: Some("secret-address".into()), ..CloudClip::default() };
+    assert!(!format!("{clip:?}").contains("secret"));
+}

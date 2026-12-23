@@ -2,9 +2,13 @@
 //! app reads it.
 
 use chrono::{DateTime, Utc};
+use metal_core::library::FsLibraryStore;
+use metal_core::models::ClipMetadata;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::io::{Error, ErrorKind, Write};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -13,6 +17,9 @@ pub struct CloudState {
     pub current: Option<String>,
     /// Kept after disconnecting, so connecting again doesn't upload everything twice.
     pub accounts: BTreeMap<String, AccountState>,
+    /// Uploading waits for the user: Drive is full, or the sign-in stopped working. The storage
+    /// limit doesn't keep clips for it then.
+    pub stopped: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -27,14 +34,58 @@ pub struct AccountState {
     pub clips: BTreeMap<String, CloudClip>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+/// A clip that was, is being or will be uploaded.
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CloudClip {
     pub video_id: Option<String>,
     /// Address of an unfinished upload. Works like a password, so it's never logged.
     pub upload_address: Option<String>,
+    /// Size of the file that upload is for.
+    pub upload_size: u64,
     /// The video on Drive was checked to be complete and identical.
     pub done: bool,
+    /// It was, but the user has deleted it on Drive since.
+    pub removed: bool,
+    /// Trying again didn't help.
+    pub failed: bool,
+    /// The user chose Upload for it.
+    pub asked: bool,
+    pub details_id: Option<String>,
+    pub picture_id: Option<String>,
+    /// Fingerprints of the details and the picture that are on Drive.
+    pub details_sent: Option<String>,
+    pub picture_sent: Option<String>,
+}
+
+/// Leaves out the upload address.
+impl std::fmt::Debug for CloudClip {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CloudClip")
+            .field("video_id", &self.video_id)
+            .field("done", &self.done)
+            .field("removed", &self.removed)
+            .field("failed", &self.failed)
+            .finish_non_exhaustive()
+    }
+}
+
+impl AccountState {
+    /// New clips upload by themselves. Full recordings, exports and other people's videos don't.
+    pub fn uploads_by_itself(&self, clip: &ClipMetadata) -> bool {
+        clip.made_by_us
+            && !clip.is_full_recording
+            && !FsLibraryStore::is_export(&clip.file_path)
+            && clip.created_at >= self.since
+    }
+
+    /// Whether the clip's video still has to go to this account.
+    pub fn is_waiting(&self, clip: &ClipMetadata) -> bool {
+        match self.clips.get(&clip.id) {
+            Some(known) => !known.done && !known.failed,
+            None => self.uploads_by_itself(clip),
+        }
+    }
 }
 
 pub fn state_path(config_path: &Path) -> PathBuf {
@@ -44,15 +95,26 @@ pub fn state_path(config_path: &Path) -> PathBuf {
 impl CloudState {
     pub fn load(path: &Path) -> std::io::Result<Self> {
         match std::fs::read_to_string(path) {
-            Ok(json) => serde_json::from_str(&json).map_err(std::io::Error::other),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Ok(json) => serde_json::from_str(&json).map_err(|e| Error::new(ErrorKind::InvalidData, e)),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(Self::default()),
             Err(e) => Err(e),
         }
     }
 
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
         let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_vec_pretty(self).map_err(std::io::Error::other)?)?;
+        let mut file = std::fs::File::create(&tmp)?;
+        file.write_all(&serde_json::to_vec_pretty(self).map_err(Error::other)?)?;
+        // A power cut must not leave an empty file: it says which clips are on Drive already.
+        file.sync_all()?;
+        drop(file);
+        // The app may be reading the old one at this moment.
+        for _ in 0..10 {
+            if std::fs::rename(&tmp, path).is_ok() {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
         std::fs::rename(&tmp, path)
     }
 
@@ -62,6 +124,11 @@ impl CloudState {
 
     /// Whether the connected account has this clip's whole video.
     pub fn has_video(&self, clip_id: &str) -> bool {
-        self.account().and_then(|a| a.clips.get(clip_id)).is_some_and(|c| c.done)
+        self.account().and_then(|a| a.clips.get(clip_id)).is_some_and(|c| c.done && !c.removed)
+    }
+
+    /// Whether the storage limit has to leave this clip alone, because it isn't on Drive yet.
+    pub fn keeps(&self, clip: &ClipMetadata) -> bool {
+        !self.stopped && self.account().is_some_and(|a| a.is_waiting(clip))
     }
 }

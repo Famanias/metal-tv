@@ -426,3 +426,18 @@ fn screenshot_is_the_captured_picture_at_full_size() {
     assert!(png.pixels().all(|p| p.0 == [90, 90, 90]));
     engine.stop_replay();
 }
+
+#[test]
+fn the_uploader_is_told_about_a_recording() {
+    let dir = tempdir().unwrap();
+    let (mut engine, world) = engine(dir.path(), ffmpeg(), |_| {});
+    let is_recording = Arc::clone(&engine.is_recording);
+    *world.open.lock().unwrap() = Some(window("Game"));
+    engine.start_replay();
+    assert!(!is_recording.load(Ordering::SeqCst), "the replay alone doesn't hold uploads up");
+    engine.start_recording(None).unwrap();
+    assert!(is_recording.load(Ordering::SeqCst));
+    drop(engine.end_recording());
+    assert!(!is_recording.load(Ordering::SeqCst));
+    engine.stop_replay();
+}

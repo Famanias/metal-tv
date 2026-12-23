@@ -5,12 +5,13 @@ use metal_core::config::{default_config_path, AppConfig};
 use metal_core::games::GameDetector;
 use metal_core::hotkeys::HotkeyAction;
 use metal_core::ipc::{IpcRequest, IpcResponse};
-use metal_core::models::{CaptureStatus, EncoderKind};
+use metal_core::models::{CaptureStatus, DriveActivity, DriveStatus, EncoderKind};
 use metal_daemon::engine::{recover_recordings, spawn_toast, Engine, SaveJob};
 use metal_daemon::hud::Hud;
 use metal_daemon::ipc_server::run_ipc_server;
 use metal_daemon::recorder::find_unfinished_recordings;
 use metal_daemon::targets::enumerate_targets;
+use metal_daemon::uploader::{game_or_full_screen, google_drive, News, Setup, Uploader};
 use metal_daemon::win_events::{DaemonEvent, WinEventLoopHandle};
 use metal_ffmpeg::discovery::discover_ffmpeg;
 use metal_ffmpeg::probe::pick_best_encoder;
@@ -183,7 +184,11 @@ fn main() {
     let unfinished = find_unfinished_recordings(&config.clips_dir);
     let recovery = ffmpeg.clone().filter(|_| !unfinished.is_empty());
 
-    let state = Arc::new(Mutex::new(Engine::new(config.clone(), status, ffmpeg)));
+    let state_path = metal_cloud::state::state_path(&cfg_path);
+    let mut engine = Engine::new(config.clone(), status, ffmpeg.clone());
+    engine.cloud_state = Some(state_path.clone());
+    let is_recording = Arc::clone(&engine.is_recording);
+    let state = Arc::new(Mutex::new(engine));
 
     // Start the replay buffer immediately so F8 works as soon as the daemon launches.
     {
@@ -322,6 +327,22 @@ fn main() {
         }
     });
 
+    let uploader = Uploader::start(Setup {
+        state_path,
+        config: config.clone(),
+        ffmpeg: ffmpeg.map(|p| p.ffmpeg),
+        connect: google_drive(&cfg_path),
+        busy: Box::new(move |detector| {
+            if is_recording.load(Ordering::SeqCst) {
+                return Some("until your recording ends".into());
+            }
+            game_or_full_screen(detector)
+        }),
+        check_every: std::time::Duration::from_secs(5),
+    });
+    let uploads = &uploader;
+    let mut drive = DriveStatus::default();
+
     let state_ipc = Arc::clone(&state);
     let event_loop_ipc = Arc::clone(&event_loop);
     let ev_tx_ipc = ev_tx;
@@ -333,9 +354,11 @@ fn main() {
             IpcRequest::Ping => IpcResponse::Pong {
                 version: env!("CARGO_PKG_VERSION").to_string(),
             },
-            IpcRequest::GetStatus => IpcResponse::Status {
-                status: Box::new(st.current_status()),
-            },
+            IpcRequest::GetStatus => {
+                drive = uploads.status().unwrap_or_else(|| drive.clone());
+                let status = CaptureStatus { drive: drive.clone(), ..st.current_status() };
+                IpcResponse::Status { status: Box::new(status) }
+            }
             IpcRequest::ListTargets => IpcResponse::Targets {
                 targets: enumerate_targets(&st.detector),
             },
@@ -398,6 +421,7 @@ fn main() {
                 st.mic.configure(&st.config);
                 listen_for_command(&st, &ev_tx_ipc);
                 hud.sync(&st.config);
+                uploads.tell(News::Settings(Box::new(st.config.clone())));
 
                 if encoder_changed {
                     if let Some(paths) = st.ffmpeg.clone() {
@@ -417,9 +441,20 @@ fn main() {
                 }
                 IpcResponse::Ok
             }
-            // Filled in by the uploader.
-            IpcRequest::DriveChanged | IpcRequest::UploadClip { .. } => IpcResponse::Ok,
+            IpcRequest::DriveChanged => {
+                uploads.tell(News::SignIn);
+                IpcResponse::Ok
+            }
+            IpcRequest::UploadClip { path } => {
+                drive = uploads.status().unwrap_or_else(|| drive.clone());
+                if drive.activity == DriveActivity::Off {
+                    return IpcResponse::Error { message: "Google Drive isn't connected".into() };
+                }
+                uploads.tell(News::Upload(path));
+                IpcResponse::Ok
+            }
             IpcRequest::Shutdown => {
+                uploads.ask_to_stop();
                 st.stop_replay();
                 let job = st.end_recording();
                 drop(st);
@@ -431,6 +466,7 @@ fn main() {
         }
     });
 
+    uploader.finish();
     if let Ok(mut el) = event_loop.lock() {
         el.stop();
     }

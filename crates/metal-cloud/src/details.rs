@@ -1,0 +1,131 @@
+//! The details file that goes beside a clip's video on Drive, so the phone can show the clip as
+//! this PC does. It has no paths in it: a Windows path has the user's name in it.
+
+use chrono::{DateTime, Utc};
+use metal_core::edit::{BlurBox, EditList, TrackVolume};
+use metal_core::library::FsLibraryStore;
+use metal_core::models::{AudioTrack, ClipMetadata, SessionEvent};
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+use std::time::SystemTime;
+
+/// Goes up when an older reader would get something wrong. New fields alone don't need that.
+pub const DETAILS_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ClipDetails {
+    pub version: u32,
+    pub id: String,
+    pub title: String,
+    pub game: String,
+    pub created_at: DateTime<Utc>,
+    pub duration_secs: f64,
+    /// Of the clip on the PC. The one on Drive can differ a little.
+    pub size_bytes: u64,
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    pub tracks: Vec<AudioTrack>,
+    pub tags: Vec<String>,
+    pub note: String,
+    pub favorite: bool,
+    pub bookmarks: Vec<SessionEvent>,
+    /// `None` if the edit file can't be read.
+    pub edit: Option<ClipEdit>,
+    /// It may say what has to stay hidden, so the clip must not be shown or shared.
+    pub edit_unreadable: bool,
+    /// An export with something in it that a clip it was made from hides or mutes by now. It must
+    /// not be shared.
+    pub outdated_export: bool,
+    /// ID of the video on Drive. It may still be on its way.
+    pub video: String,
+    /// ID of the preview picture on Drive. `None` while there's none with everything covered that
+    /// the edit hides: an older picture must not be shown then.
+    pub picture: Option<String>,
+}
+
+/// `EditList` with clip IDs for paths.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ClipEdit {
+    pub parts: Vec<Part>,
+    pub blur: Vec<BlurBox>,
+    pub volumes: Vec<TrackVolume>,
+    pub trim: Option<(f64, f64)>,
+    pub thumbnail_at: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Part {
+    /// `None` if the PC doesn't have that clip any more.
+    pub clip: Option<String>,
+    /// In seconds from the start of that clip.
+    pub start: f64,
+    pub end: f64,
+}
+
+impl ClipDetails {
+    /// `clip.file_path` has to be where the clip is now.
+    pub fn new(clip: &ClipMetadata, video: String, picture: Option<String>) -> Self {
+        let path = &clip.file_path;
+        let edit = EditList::load(path).ok().map(|edit| ClipEdit {
+            parts: edit
+                .segments
+                .iter()
+                .map(|part| Part {
+                    clip: if part.source == *path {
+                        Some(clip.id.clone())
+                    } else {
+                        FsLibraryStore::saved_details(&part.source).map(|c| c.id)
+                    },
+                    start: part.start,
+                    end: part.end,
+                })
+                .collect(),
+            blur: edit.blur,
+            volumes: edit.volumes,
+            trim: edit.trim,
+            thumbnail_at: edit.thumbnail_at,
+        });
+        Self {
+            version: DETAILS_VERSION,
+            id: clip.id.clone(),
+            title: clip.title.clone(),
+            game: clip.game.clone(),
+            created_at: clip.created_at,
+            duration_secs: clip.duration_secs,
+            size_bytes: clip.size_bytes,
+            width: clip.width,
+            height: clip.height,
+            fps: clip.fps,
+            tracks: clip.tracks.clone(),
+            tags: clip.tags.clone(),
+            note: clip.note.clone(),
+            favorite: clip.favorite,
+            bookmarks: clip.events.iter().filter(|e| e.kind == "bookmark").cloned().collect(),
+            edit_unreadable: edit.is_none(),
+            edit,
+            outdated_export: FsLibraryStore::private_since(path).is_some(),
+            video,
+            picture,
+        }
+    }
+}
+
+fn modified(path: &Path) -> Option<SystemTime> {
+    std::fs::metadata(path).and_then(|m| m.modified()).ok()
+}
+
+/// The clip's thumbnail, unless it may show something the edit hides. As in `thumbnail.rs`, one
+/// that follows the edit has the edit file's date.
+pub fn current_picture(video: &Path) -> Option<Vec<u8>> {
+    let (edit_path, jpg) = (EditList::path_for(video), FsLibraryStore::thumbnail_path_for(video));
+    let dates = (modified(&edit_path), modified(&jpg));
+    let edit = EditList::load(video).ok()?;
+    let must_follow = !edit.blur.is_empty() || edit.thumbnail_at.is_some();
+    if must_follow && dates.0 != dates.1 {
+        return None;
+    }
+    let picture = std::fs::read(&jpg).ok()?;
+    // Something may have been hidden in the meantime.
+    (dates == (modified(&edit_path), modified(&jpg))).then_some(picture)
+}

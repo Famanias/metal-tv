@@ -34,19 +34,24 @@ const FRAGMENT_LATENCY: Duration = Duration::from_millis(300);
 const FRAGMENT_WAIT: Duration = Duration::from_secs(2);
 
 /// Losslessly rewrites a fragmented MP4 as a normal one: timestamps from zero, seek index first.
+/// `src` may be `pipe:0`.
+pub(crate) fn remux_command(ffmpeg: &Path, src: &Path, dest: &Path) -> Command {
+    let mut cmd = Command::new(ffmpeg);
+    cmd.args(["-hide_banner", "-loglevel", "error", "-y", "-i"])
+        .arg(src)
+        .args(["-map", "0", "-c", "copy", "-avoid_negative_ts", "make_zero"])
+        .args(["-movflags", "+faststart", "-f", "mp4"])
+        .arg(dest)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    cmd
+}
+
 fn remux(ffmpeg: &Path, src: &Path, dest: &Path) -> std::io::Result<u64> {
     let tmp = dest.with_extension("remux.tmp");
     let ok = JobObject::new().ok().and_then(|job| {
-        let mut cmd = Command::new(ffmpeg);
-        cmd.args(["-hide_banner", "-loglevel", "error", "-y", "-i"])
-            .arg(src)
-            .args(["-map", "0", "-c", "copy", "-avoid_negative_ts", "make_zero"])
-            .args(["-movflags", "+faststart", "-f", "mp4"])
-            .arg(&tmp)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        let mut child = job.spawn_hidden(&mut cmd).ok()?;
+        let mut child = job.spawn_hidden(&mut remux_command(ffmpeg, src, &tmp)).ok()?;
         child.wait().ok()?.success().then_some(())
     });
     if ok.is_none() {

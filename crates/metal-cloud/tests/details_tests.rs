@@ -1,0 +1,53 @@
+use metal_cloud::details::ClipDetails;
+use metal_core::edit::{EditList, Segment};
+use metal_core::library::FsLibraryStore;
+use metal_core::models::{ClipMetadata, SessionEvent};
+use metal_core::traits::LibraryStore;
+
+#[test]
+fn details_name_clips_by_id_and_say_when_an_edit_cannot_be_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = FsLibraryStore::new(dir.path().into());
+    let event = |kind: &str| SessionEvent {
+        at_ms: 5,
+        kind: kind.into(),
+        source: "hotkey".into(),
+        label: String::new(),
+    };
+    let [clip, joined] = ["clip", "joined"].map(|id| {
+        let clip = ClipMetadata {
+            id: id.into(),
+            title: "Ace".into(),
+            file_path: dir.path().join(format!("{id}.mp4")),
+            events: vec![event("bookmark"), event("kill")],
+            ..ClipMetadata::default()
+        };
+        store.save_sidecar(&clip).unwrap();
+        clip
+    });
+    let part = |path| Segment::new(path, 1.0, 2.0);
+    let edit = EditList {
+        segments: vec![
+            part(clip.file_path.clone()),
+            part(joined.file_path),
+            part(dir.path().join("deleted.mp4")),
+        ],
+        ..EditList::default()
+    };
+    edit.save(&clip.file_path).unwrap();
+
+    let details = ClipDetails::new(&clip, "video-id".into(), None);
+    let parts = &details.edit.as_ref().unwrap().parts;
+    let parts: Vec<_> = parts.iter().map(|p| p.clip.as_deref()).collect();
+    assert_eq!(parts, [Some("clip"), Some("joined"), None]);
+    assert_eq!(details.bookmarks, [event("bookmark")]);
+    assert!(!details.edit_unreadable);
+    let json = serde_json::to_string(&details).unwrap();
+    let folder = dir.path().file_name().unwrap().to_str().unwrap();
+    assert!(!json.contains(folder) && !json.contains(".mp4"), "{json}");
+    assert_eq!(serde_json::from_str::<ClipDetails>(&json).unwrap(), details);
+
+    std::fs::write(EditList::path_for(&clip.file_path), "{ half").unwrap();
+    let details = ClipDetails::new(&clip, "video-id".into(), None);
+    assert!(details.edit_unreadable && details.edit.is_none());
+}

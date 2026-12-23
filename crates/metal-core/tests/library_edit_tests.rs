@@ -241,3 +241,15 @@ fn exports_from_older_versions_are_linked_by_their_title() {
     assert_eq!(FsLibraryStore::made_from(&other), []);
     assert_eq!(FsLibraryStore::made_from(&clip), []);
 }
+
+#[test]
+fn storage_limit_skips_clips_that_still_have_to_upload() {
+    let dir = tempdir().unwrap();
+    let old = add(dir.path(), "old", 3, |_| {});
+    let mid = add(dir.path(), "mid", 2, |_| {});
+    let new = add(dir.path(), "new", 1, |_| {});
+    let store = FsLibraryStore::new(dir.path().into());
+    let kept = store.enforce_storage_cap_except(2000, &|clip| clip.id == "old").unwrap();
+    assert_eq!(kept, CapOutcome::Deleted(1));
+    assert!(old.exists() && !mid.exists() && new.exists());
+}

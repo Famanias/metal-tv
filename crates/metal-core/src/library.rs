@@ -147,7 +147,8 @@ impl FsLibraryStore {
         Self::made_from(video_path).iter().find_map(MadeFrom::private_now)
     }
 
-    fn saved_details(video_path: &Path) -> Option<ClipMetadata> {
+    /// A clip's saved details as they are, also with an old path in them. `None` without any.
+    pub fn saved_details(video_path: &Path) -> Option<ClipMetadata> {
         let saved = std::fs::read_to_string(Self::sidecar_path_for(video_path)).ok()?;
         parse_sidecar(&saved)
     }
@@ -330,6 +331,15 @@ impl FsLibraryStore {
     /// in the folder are neither counted nor touched. Favorites and the newest clip count but are
     /// always kept; if they're over the limit by themselves, nothing is deleted at all.
     pub fn enforce_storage_cap(&self, cap_bytes: u64) -> Result<CapOutcome, StoreError> {
+        self.enforce_storage_cap_except(cap_bytes, &|_| false)
+    }
+
+    /// The same, but skips clips that `keep` picks. They still count.
+    pub fn enforce_storage_cap_except(
+        &self,
+        cap_bytes: u64,
+        keep: &dyn Fn(&ClipMetadata) -> bool,
+    ) -> Result<CapOutcome, StoreError> {
         let mut clips = self.list_clips()?;
         clips.retain(|c| c.made_by_us);
         if protected_bytes(&clips) > cap_bytes {
@@ -343,6 +353,9 @@ impl FsLibraryStore {
         for clip in clips {
             if total <= cap_bytes {
                 break;
+            }
+            if keep(&clip) {
+                continue;
             }
             let _one_at_a_time = lock_clips();
             // It may have been made a favorite since it was listed.

@@ -10,6 +10,7 @@ pub mod process_loopback;
 pub mod ring_buffer;
 pub mod screenshot;
 pub mod targets;
+pub mod uploader;
 pub mod voice_app;
 pub mod voice_clip;
 pub mod wasapi;
