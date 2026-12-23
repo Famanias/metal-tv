@@ -8,7 +8,8 @@ use crate::recorder::remux_command;
 use crate::targets::enumerate_windows;
 use chrono::{DateTime, Utc};
 use metal_cloud::details::{current_picture, ClipDetails};
-use metal_cloud::drive::{Drive, DriveError, FileKind, NewFile};
+use metal_cloud::drive::{md5_of, Drive, DriveError, FileKind, GoogleDrive, NewFile};
+use metal_cloud::secrets::{SecretKind, SecretStore};
 use metal_cloud::state::{AccountState, CloudClip, CloudState};
 use metal_core::config::AppConfig;
 use metal_core::games::GameDetector;
@@ -154,47 +155,14 @@ fn at_normal_priority<T>(work: impl FnOnce() -> T) -> T {
     }
 }
 
-// ---- Until the Drive client is merged ----
-// Then `md5_of` is `pub use metal_cloud::drive::md5_of;`, and `google_drive` is what its comment says.
-// It also needs `metal_cloud::{drive::GoogleDrive, secrets::{SecretKind, SecretStore}}`.
-
-pub fn md5_of(path: &Path, keep_going: &mut dyn FnMut() -> bool) -> std::io::Result<Option<String>> {
-    use windows::Win32::Security::Cryptography::*;
-    let mut file = File::open(path)?;
-    let mut hash = BCRYPT_HASH_HANDLE::default();
-    unsafe { BCryptCreateHash(BCRYPT_MD5_ALG_HANDLE, &mut hash, None, None, 0) }.ok()?;
-    let mut chunk = vec![0; 256 * 1024];
-    let mut md5 = [0; 16];
-    let read = loop {
-        if !keep_going() {
-            break Ok(false);
-        }
-        match file.read(&mut chunk) {
-            Ok(0) => break Ok(true),
-            Ok(got) => _ = unsafe { BCryptHashData(hash, &chunk[..got], 0) },
-            Err(e) => break Err(e),
-        }
-    };
-    unsafe {
-        let _ = BCryptFinishHash(hash, &mut md5, 0);
-        let _ = BCryptDestroyHash(hash);
-    }
-    Ok(read?.then(|| md5.iter().map(|b| format!("{b:02x}")).collect()))
-}
-
 /// The user's Drive, if they're connected.
 pub fn google_drive(config_path: &Path) -> Connect {
-    // Until the Drive client is merged. Then this is all of it:
-    // let secrets = SecretStore::for_config(config_path);
-    // Box::new(move || {
-    //     let signed_in = secrets.load(SecretKind::GoogleDrive)?.is_some();
-    //     Ok(signed_in.then(|| Arc::new(GoogleDrive::new(secrets.clone())) as SharedDrive))
-    // })
-    let _ = config_path;
-    Box::new(|| Ok(None))
+    let secrets = SecretStore::for_config(config_path);
+    Box::new(move || {
+        let signed_in = secrets.load(SecretKind::GoogleDrive)?.is_some();
+        Ok(signed_in.then(|| Arc::new(GoogleDrive::new(secrets.clone())) as SharedDrive))
+    })
 }
-
-// ---- To here ----
 
 /// Whether a listed game is open, also minimised, or something is running full screen.
 pub fn game_or_full_screen(detector: &GameDetector) -> Option<String> {
