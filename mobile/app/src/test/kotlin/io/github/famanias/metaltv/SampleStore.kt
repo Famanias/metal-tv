@@ -29,7 +29,7 @@ class SampleStore(first: StoreState = StoreState(Account.Connected("player@examp
 
     override fun connect(activity: ComponentActivity) { calls += "connect" }
     override fun disconnect() { calls += "disconnect" }
-    override fun refresh() { calls += "refresh" }
+    override fun refresh(byHand: Boolean) { calls += "refresh" }
     override fun setWifiOnly(on: Boolean) { calls += "wifiOnly $on"; state.update { it.copy(wifiOnly = on) } }
     override fun download(clip: Clip) { calls += "download ${clip.id}" }
     override fun cancelDownload(clip: Clip) { calls += "cancel ${clip.id}" }
