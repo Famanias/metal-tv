@@ -335,6 +335,14 @@ Do I1 first; the others need it. Use a Google account you can sign in to on your
   1. Connect it and save a clip.
   - **Expect:** the box says uploads stopped because Drive is almost full, and nothing is uploaded.
 
+- [ ] **I11. Only the videos**
+  1. In Settings > **Sharing**, in the **GOOGLE DRIVE** box, turn on **Upload Only the Videos**. Save a clip with F8 and wait until it's uploaded.
+  - **Expect:** in the **Metal TV** folder on Drive, the clip has only an `.mp4` file, with no `.jpg` or `.json` of the same name. Files that were there before stay.
+  2. Add a note to that clip and wait a minute.
+  - **Expect:** nothing is added on Drive.
+  3. Turn the switch off and wait a minute.
+  - **Expect:** the clip's `.jpg` and `.json` arrive. The video isn't uploaded again, so there's still one `.mp4`.
+
 ## J. Automatic clips
 
 To be filled in per game as each one is built.
