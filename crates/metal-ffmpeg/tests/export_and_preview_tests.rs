@@ -1,4 +1,4 @@
-use metal_core::edit::{FrameShape, Segment};
+use metal_core::edit::{BlurBox, BlurStyle, FrameShape, Segment};
 use metal_core::models::{
     AudioTrack, EncoderKind, ExportRequest, ExportTarget, ResolutionPreset, TrackKind,
 };
@@ -153,7 +153,7 @@ fn real_ffmpeg_probe_thumbnail_export_and_preview() {
         out: (160, 90),
         fps: 15,
     };
-    let mut vchild = spawn_video_preview(&paths, &job, &src_mp4, 0.0, &picture).unwrap();
+    let mut vchild = spawn_video_preview(&paths, &job, &src_mp4, 0.0, 1.0, &picture).unwrap();
     let mut vout = vchild.stdout.take().unwrap();
     let mut frame = vec![0u8; 160 * 90 * 4];
     vout.read_exact(&mut frame).unwrap();
@@ -161,7 +161,7 @@ fn real_ffmpeg_probe_thumbnail_export_and_preview() {
     let _ = vchild.wait();
 
     // 5. 4-channel f32le audio preview decode
-    let mut achild = spawn_audio_preview(&paths, &job, &src_mp4, 0.0, &[0, 1]).unwrap();
+    let mut achild = spawn_audio_preview(&paths, &job, &src_mp4, 0.0, 1.0, &[0, 1]).unwrap();
     let mut aout = achild.stdout.take().unwrap();
     let mut pcm_bytes = vec![0u8; 4096 * 4 * 4];
     aout.read_exact(&mut pcm_bytes).unwrap();
@@ -247,4 +247,83 @@ fn windows_encoder_makes_a_playable_export_within_the_size_limit() {
         fps: 60,
     };
     assert!(decode_single_frame_rgba(&paths, &job, &out, 2.5, &picture).is_some());
+}
+
+#[test]
+fn the_preview_at_every_speed_has_the_right_length_and_hides_every_picture() {
+    let paths = discover_ffmpeg().expect("ffmpeg.exe required");
+    let job = JobObject::new().unwrap();
+    let dir = tempdir().unwrap();
+    let source = dir.path().join("source.mp4");
+    synthesize_two_track_mp4(&paths.ffmpeg, &job, &source);
+    let hidden = BlurBox { x: 0.0, y: 0.0, w: 0.5, h: 1.0, style: BlurStyle::Solid };
+    let (w, h) = (160, 90);
+    let picture = Picture {
+        src: (640, 360),
+        boxes: &[hidden],
+        frame: FrameShape::Original,
+        out: (w, h),
+        fps: 30,
+    };
+    for speed in [0.25, 0.5, 1.0, 1.5, 2.0] {
+        let output = |mut child: std::process::Child| {
+            let mut bytes = Vec::new();
+            child.stdout.take().unwrap().read_to_end(&mut bytes).unwrap();
+            bytes
+        };
+        // The clip is 2 seconds long.
+        let secs = 2.0 / speed;
+        let rgba = spawn_video_preview(&paths, &job, &source, 0.0, speed, &picture).unwrap();
+        let rgba = output(rgba);
+        let frames = rgba.len() as f64 / f64::from(w * h * 4);
+        assert!((frames - secs * 30.0).abs() <= 2.0, "{speed}x: {frames} pictures");
+        for (i, px) in rgba.chunks_exact(4).enumerate() {
+            let x = i as u32 % w;
+            assert!(x >= w / 2 - 2 || px[..3].iter().all(|c| *c < 8), "{speed}x: {px:?} at {x}");
+        }
+        let pcm = spawn_audio_preview(&paths, &job, &source, 0.0, speed, &[0, 1]).unwrap();
+        let heard = output(pcm).len() as f64 / (48_000.0 * 2.0 * 8.0);
+        assert!((heard - secs).abs() < 0.15, "{speed}x: {heard} seconds of sound");
+    }
+}
+
+#[test]
+fn the_preview_never_shows_a_picture_from_after_a_cut() {
+    let paths = discover_ffmpeg().expect("ffmpeg.exe required");
+    let job = JobObject::new().unwrap();
+    let dir = tempdir().unwrap();
+    // White from frame 67 on, where the part ends.
+    let source = dir.path().join("source.mp4");
+    let video = "color=black:s=64x36:r=60:d=2,drawbox=color=white:t=fill:enable='gte(n,67)'";
+    let status = Command::new(&paths.ffmpeg)
+        .args(["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", video])
+        .args(["-c:v", "libx264", "-pix_fmt", "yuv420p"])
+        .arg(&source)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let (w, h) = (64, 36);
+    let picture = Picture {
+        src: (w, h),
+        boxes: &[],
+        frame: FrameShape::Original,
+        out: (w, h),
+        fps: 30,
+    };
+    for speed in [0.25, 0.5, 1.0, 1.5, 2.0] {
+        for first in 40..44 {
+            let start = f64::from(first) / 60.0;
+            let mut child =
+                spawn_video_preview(&paths, &job, &source, start, speed, &picture).unwrap();
+            // As many as playback takes for a part this long.
+            let plays = (67.0 / 60.0 - start) / speed;
+            let frames = (plays * 30.0 - 0.01).ceil() as usize;
+            let mut rgba = vec![0u8; frames * (w * h * 4) as usize];
+            child.stdout.take().unwrap().read_exact(&mut rgba).unwrap();
+            let _ = child.kill();
+            let _ = child.wait();
+            let shown = rgba.chunks_exact(4).any(|px| px[0] > 60);
+            assert!(!shown, "{speed}x from frame {first} shows what was cut off");
+        }
+    }
 }

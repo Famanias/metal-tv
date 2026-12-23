@@ -18,6 +18,7 @@ use std::process::{Child, ChildStdout};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TryRecvError};
 use std::sync::Arc;
+use std::thread::JoinHandle;
 use std::time::Duration;
 
 /// Largest preview picture.
@@ -156,24 +157,30 @@ struct Open {
     piece: Piece,
     /// When it starts, in seconds since playback started.
     due: f64,
-    out: Option<ChildStdout>,
-    _job: Option<JobObject>,
+    /// How long it plays. Not the same as the length of the piece at another speed.
+    plays: f64,
+    opening: JoinHandle<Running>,
 }
 
-type Spawn = Box<dyn Fn(&JobObject, &Piece) -> Option<Result<Child, JobError>> + Send>;
+/// FFmpeg's output, and the job that ends it when dropped.
+type Running = (Option<ChildStdout>, Option<JobObject>);
+
+type Spawn = Arc<dyn Fn(&JobObject, &Piece) -> Option<Result<Child, JobError>> + Send + Sync>;
 
 /// Hands out pieces in order, each opened ahead of when it's needed.
 struct Feed {
     pieces: Pieces,
+    speed: f64,
     spawn: Spawn,
     ahead: VecDeque<Open>,
     planned: f64,
 }
 
 impl Feed {
-    fn new(pieces: Pieces, spawn: Spawn) -> Self {
+    fn new(pieces: Pieces, speed: f64, spawn: Spawn) -> Self {
         Self {
             pieces,
+            speed,
             spawn,
             ahead: VecDeque::new(),
             planned: 0.0,
@@ -186,15 +193,22 @@ impl Feed {
             let Some(piece) = self.pieces.next() else {
                 return;
             };
-            let job = JobObject::new().ok();
-            let child = job.as_ref().and_then(|j| (self.spawn)(j, &piece)?.ok());
+            // Windows can take half a second to start a program just after another one ended,
+            // which is more than what's kept ready. So it isn't waited for here.
+            let (spawn, part) = (Arc::clone(&self.spawn), piece.clone());
+            let opening = std::thread::spawn(move || {
+                let job = JobObject::new().ok();
+                let child = job.as_ref().and_then(|j| spawn(j, &part)?.ok());
+                (child.and_then(|mut c| c.stdout.take()), job)
+            });
             let due = self.planned;
-            self.planned += piece.secs;
+            let plays = piece.secs / self.speed;
+            self.planned += plays;
             self.ahead.push_back(Open {
                 piece,
                 due,
-                out: child.and_then(|mut c| c.stdout.take()),
-                _job: job,
+                plays,
+                opening,
             });
         }
     }
@@ -224,6 +238,7 @@ impl Gate {
 pub struct Playback {
     pub range: (f64, f64),
     pub looping: bool,
+    pub speed: f64,
     mixer: Arc<TrackMixer>,
     pictures: Receiver<Picked>,
     next: Option<Picked>,
@@ -239,6 +254,7 @@ impl Playback {
         at: f64,
         range: (f64, f64),
         looping: bool,
+        speed: f64,
     ) -> Self {
         let at = if at < range.0 || at > range.1 - 0.05 { range.0 } else { at };
         let pieces = || Pieces {
@@ -256,29 +272,31 @@ impl Playback {
 
         let (tx, pictures) = sync_channel(PICTURES_AHEAD);
         let (shown, ffmpeg) = (Arc::clone(timeline), paths.clone());
-        let spawn: Spawn = Box::new(move |job, piece| {
+        let spawn: Spawn = Arc::new(move |job, piece| {
             let picture = shown.picture(&piece.source)?;
-            Some(spawn_video_preview(&ffmpeg, job, &piece.source, piece.start, &picture))
+            Some(spawn_video_preview(&ffmpeg, job, &piece.source, piece.start, speed, &picture))
         });
-        let (feed, size, opened) = (Feed::new(pieces(), spawn), timeline.canvas(), Arc::clone(&gate));
+        let feed = Feed::new(pieces(), speed, spawn);
+        let (size, opened) = (timeline.canvas(), Arc::clone(&gate));
         std::thread::spawn(move || feed_pictures(feed, size, &tx, &opened));
 
         let (heard, ffmpeg) = (Arc::clone(timeline), paths.clone());
-        let spawn: Spawn = Box::new(move |job, piece| {
+        let spawn: Spawn = Arc::new(move |job, piece| {
             let source = heard.sources.get(&piece.source).filter(|s| !s.tracks.is_empty())?;
             let streams: Vec<u32> = source.tracks.iter().map(|(_, t)| t.stream).collect();
-            Some(spawn_audio_preview(&ffmpeg, job, &piece.source, piece.start, &streams))
+            Some(spawn_audio_preview(&ffmpeg, job, &piece.source, piece.start, speed, &streams))
         });
-        let (feed, heard) = (Feed::new(pieces(), spawn), Arc::clone(timeline));
+        let (feed, heard) = (Feed::new(pieces(), speed, spawn), Arc::clone(timeline));
         std::thread::spawn(move || feed_sound(feed, &heard, &gate));
 
         Self {
             range,
             looping,
+            speed,
             mixer: Arc::clone(mixer),
             pictures,
             next: None,
-            ends_after: (!looping).then_some(range.1 - at),
+            ends_after: (!looping).then_some((range.1 - at) / speed),
         }
     }
 
@@ -318,8 +336,9 @@ impl Drop for Playback {
 fn feed_pictures(mut feed: Feed, size: Size, tx: &SyncSender<Picked>, gate: &Gate) {
     let mut waiting = Some(gate);
     let mut buf = vec![0u8; (size.0 * size.1 * 4) as usize];
-    while let Some(Open { piece, due, mut out, _job }) = feed.next() {
-        let frames = (piece.secs * f64::from(PREVIEW_FPS) - 0.01).ceil() as u32;
+    while let Some(Open { piece, due, plays, opening }) = feed.next() {
+        let (mut out, _job) = opening.join().unwrap_or_default();
+        let frames = (plays * f64::from(PREVIEW_FPS) - 0.01).ceil() as u32;
         for k in 0..frames {
             if !out.as_mut().is_some_and(|o| o.read_exact(&mut buf).is_ok()) {
                 break;
@@ -328,7 +347,7 @@ fn feed_pictures(mut feed: Feed, size: Size, tx: &SyncSender<Picked>, gate: &Gat
             let picture = Picked {
                 size,
                 rgba: buf.clone(),
-                at: piece.at + into,
+                at: piece.at + into * feed.speed,
                 due: due + into,
             };
             if tx.send(picture).is_err() {
@@ -349,7 +368,8 @@ fn feed_pictures(mut feed: Feed, size: Size, tx: &SyncSender<Picked>, gate: &Gat
 fn feed_sound(mut feed: Feed, timeline: &Timeline, gate: &Gate) {
     const CHUNK: usize = 1024;
     let mut waiting = Some(gate);
-    while let Some(Open { piece, due, mut out, _job }) = feed.next() {
+    while let Some(Open { piece, due, plays, opening }) = feed.next() {
+        let (mut out, _job) = opening.join().unwrap_or_default();
         let slots: Vec<usize> = timeline
             .sources
             .get(&piece.source)
@@ -357,7 +377,7 @@ fn feed_sound(mut feed: Feed, timeline: &Timeline, gate: &Gate) {
             .unwrap_or_default();
         let at = |secs: f64| (secs * f64::from(SAMPLE_RATE)).round() as usize;
         // Counted from the start of the run, so rounding never adds up.
-        let mut left = at(due + piece.secs) - at(due);
+        let mut left = at(due + plays) - at(due);
         let mut bytes = vec![0u8; CHUNK * slots.len().max(1) * 8];
         while left > 0 {
             let count = left.min(CHUNK);
@@ -385,7 +405,7 @@ fn feed_sound(mut feed: Feed, timeline: &Timeline, gate: &Gate) {
                     gate.ready();
                 }
             }
-            feed.look_ahead(due + piece.secs - left as f64 / f64::from(SAMPLE_RATE));
+            feed.look_ahead(due + plays - left as f64 / f64::from(SAMPLE_RATE));
             while buffered > SOUND_AHEAD {
                 std::thread::sleep(Duration::from_millis(10));
                 match gate.mixer.push(gate.run, &[]) {

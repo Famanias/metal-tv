@@ -960,10 +960,10 @@ impl MetalApp {
                         if changed {
                             player.set_timeline(vs.timeline(&clip, &self.clips));
                         }
-                        let wanted = (vs.range(), vs.looping);
+                        let wanted = (vs.range(), vs.looping, vs.speed);
                         if vs.playing && vs.drag.is_none() {
                             if changed || player.playing() != Some(wanted) {
-                                player.play_from(vs.playhead_secs, wanted.0, wanted.1);
+                                player.play_from(vs.playhead_secs, wanted.0, wanted.1, wanted.2);
                             }
                         } else if changed {
                             player.show(vs.playhead_secs);
@@ -974,6 +974,9 @@ impl MetalApp {
                         if player.finished() {
                             player.stop_playback();
                             vs.playing = false;
+                            // At 2x the last picture is further from the end, and Play would only
+                            // finish that bit instead of starting over.
+                            vs.playhead_secs = vs.playhead_secs.max(vs.range().1 - 1.0 / 30.0);
                         }
                         let loading = player.thumbs.poll(ctx) || player.waveforms.is_scanning();
                         if vs.playing || player.video_texture.is_none() {
@@ -999,7 +1002,7 @@ impl MetalApp {
                             // Playing starts at the top of the next frame.
                             ViewerAction::TogglePlay if !vs.playing => player.stop_playback(),
                             ViewerAction::Seek(at) if vs.playing && vs.drag.is_none() => {
-                                player.play_from(at, vs.range(), vs.looping);
+                                player.play_from(at, vs.range(), vs.looping, vs.speed);
                             }
                             ViewerAction::Seek(at) => player.show(at),
                             ViewerAction::AddClip => self.show_add_clip = true,
