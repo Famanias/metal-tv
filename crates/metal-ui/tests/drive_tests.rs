@@ -15,7 +15,7 @@ use metal_ui::share::secrets::{Secret, SecretKind, SecretStore};
 use metal_ui::theme::apply_theme;
 use metal_ui::views::settings::SettingsSection;
 use std::sync::mpsc::{channel, Receiver};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 use tempfile::{tempdir, TempDir};
 
@@ -25,6 +25,8 @@ struct Setup {
     app: MetalApp,
     ctx: egui::Context,
     dir: TempDir,
+    /// Credential Manager can undo changes that are made at the same moment.
+    _turn: MutexGuard<'static, ()>,
 }
 
 impl Drop for Setup {
@@ -34,6 +36,8 @@ impl Drop for Setup {
 }
 
 fn setup() -> Setup {
+    static TURN: Mutex<()> = Mutex::new(());
+    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
     let dir = tempdir().unwrap();
     seed_qa_clips(dir.path()).unwrap();
     let ctx = egui::Context::default();
@@ -41,7 +45,7 @@ fn setup() -> Setup {
     let mut app = MetalApp::new(Some(dir.path().into()));
     app.secrets = SecretStore::named(&format!("MetalTV-test-{}", uuid::Uuid::new_v4()));
     app.drive.available = true;
-    Setup { app, ctx, dir }
+    Setup { app, ctx, dir, _turn }
 }
 
 fn texts(shape: &egui::Shape, found: &mut Vec<(String, Pos2)>) {

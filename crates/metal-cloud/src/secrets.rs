@@ -88,8 +88,9 @@ impl SecretStore {
         }
     }
 
-    /// Runs `change` until it can be seen. Credential Manager can lose one, without an error, if
-    /// another program changes something at the same moment.
+    /// Runs `change` until it lasts. If another program changes something at the same moment,
+    /// Credential Manager can undo ours without an error, measured up to 0.1 seconds later. A
+    /// deleted sign-in would then be back.
     fn make_sure(
         &self,
         kind: SecretKind,
@@ -98,8 +99,12 @@ impl SecretStore {
     ) -> Result<(), String> {
         for _ in 0..10 {
             change()?;
-            std::thread::sleep(Duration::from_millis(30));
-            if self.load(kind)?.as_ref() == wanted {
+            let mut lasts = true;
+            for _ in 0..6 {
+                std::thread::sleep(Duration::from_millis(40));
+                lasts = lasts && self.load(kind)?.as_ref() == wanted;
+            }
+            if lasts {
                 return Ok(());
             }
         }
