@@ -1,4 +1,4 @@
-use crate::edit::{BlurBox, FrameShape, Segment};
+use crate::edit::{BlurBox, FrameShape, MadeFrom, Segment};
 use crate::hotkeys::HotkeyAction;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -78,7 +78,7 @@ pub enum TrackKind {
 }
 
 impl TrackKind {
-    const ALL: [Self; 4] = [Self::Mix, Self::Game, Self::Voice, Self::Mic];
+    pub(crate) const ALL: [Self; 4] = [Self::Mix, Self::Game, Self::Voice, Self::Mic];
 
     /// Shown in the app, and written into the video as the track's name.
     pub fn label(self) -> &'static str {
@@ -185,6 +185,9 @@ pub struct ClipMetadata {
     /// other videos, and those get a sidecar too once they've been listed.
     #[serde(default)]
     pub made_by_us: bool,
+    /// For an export: every clip in it, also those in an export it was made from.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub made_from: Vec<MadeFrom>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

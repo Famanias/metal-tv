@@ -9,7 +9,7 @@ use crate::win_shell::{
     copy_file_to_clipboard_hdrop, copy_text_to_clipboard, reveal_in_explorer, show_toast,
 };
 use metal_core::config::ToastCorner;
-use metal_core::edit::{total_duration, BlurBox, EditList, Segment};
+use metal_core::edit::{total_duration, BlurBox, EditList, MadeFrom, Private, Segment};
 use metal_core::library::FsLibraryStore;
 use metal_core::models::{AudioTrack, ClipMetadata, EncoderKind, ExportRequest, TrackKind};
 use metal_core::sanitize::resolve_unique_path;
@@ -92,17 +92,13 @@ struct Job {
 pub struct Export {
     pub file: PathBuf,
     /// The clip it was made for, then every other video with a part in it.
-    sources: Vec<PathBuf>,
-    /// What the saved edit of each source hid when this was made.
-    hidden: Vec<Vec<BlurBox>>,
-    /// The sound in it: which source, and which of its tracks.
-    heard: Vec<(usize, TrackKind)>,
+    made_from: Vec<MadeFrom>,
 }
 
 impl Export {
     /// Whether it's still there and may leave this PC, now that the clip's volumes are `tracks`.
     pub fn is_shareable(&self, tracks: &[AudioTrack]) -> bool {
-        let heard = |t: &AudioTrack| self.heard.iter().any(|(_, kind)| *kind == t.kind);
+        let heard = |t: &AudioTrack| self.made_from.iter().any(|m| m.heard.contains(&t.kind));
         self.file.exists()
             && check_may_leave(self).is_ok()
             && !tracks.iter().any(|t| t.volume() == 0.0 && heard(t))
@@ -376,13 +372,19 @@ impl JobQueue {
 /// telling what it hides. The same goes for a video that's gone: its edit may have moved with it.
 fn saved_edits(videos: &[PathBuf]) -> Result<Vec<EditList>, String> {
     let read = |video: &PathBuf| {
-        if !video.exists() {
-            return Err("A clip in this video was renamed or deleted. Share it again.".to_string());
-        }
-        EditList::load(video)
-            .map_err(|_| "What's hidden in this clip can't be read. Hide the parts again.".into())
+        still_there(video)?;
+        EditList::load(video).map_err(|_| UNREADABLE.into())
     };
     videos.iter().map(read).collect()
+}
+
+const UNREADABLE: &str = "What's hidden in this clip can't be read. Hide the parts again.";
+
+fn still_there(video: &Path) -> Result<(), String> {
+    match video.exists() {
+        true => Ok(()),
+        false => Err("A clip in this video was renamed or deleted. Share it again.".into()),
+    }
 }
 
 /// Everything that's copied, uploaded or shown for sharing passes through here first, with the
@@ -392,14 +394,28 @@ fn check_may_leave(export: &Export) -> Result<(), String> {
     if !FsLibraryStore::is_export(&export.file) {
         return Err("Only exported videos can be shared.".into());
     }
-    let edits = saved_edits(&export.sources)?;
-    if edits.iter().map(|e| &e.blur).ne(&export.hidden) {
-        return Err("The hidden parts were changed. Try again to export it with them.".into());
-    }
-    // What the clip itself mutes is muted in every part.
-    let muted = |i: usize, kind| [0, i].iter().any(|i| edits[*i].silent().contains(kind));
-    if export.heard.iter().any(|(i, kind)| muted(*i, kind)) {
-        return Err("Sound was muted since. Try again to export it without.".into());
+    for made in &export.made_from {
+        still_there(&made.video)?;
+        match made.private_now() {
+            None => {}
+            Some(Private::Unreadable) => return Err(UNREADABLE.into()),
+            Some(Private::Hidden) => {
+                return Err("The hidden parts were changed. Try again to export it with them.".into());
+            }
+            Some(Private::Muted) => {
+                return Err("Sound was muted since. Try again to export it without.".into());
+            }
+        }
+        // It may be an older export itself. Exporting that again can't take anything out.
+        match FsLibraryStore::private_since(&made.video) {
+            None => {}
+            Some(Private::Muted) if made.heard.is_empty() => {}
+            Some(_) => {
+                return Err("This was made from an older export, and something in that was hidden or \
+                            muted since. Share the clip it came from instead."
+                    .into());
+            }
+        }
     }
     Ok(())
 }
@@ -412,6 +428,17 @@ fn remove_unfinished(exports: &Path) {
             let _ = std::fs::remove_file(entry.path());
         }
     }
+}
+
+/// The clips in an export, with those in the exports it was made from.
+fn every_clip_in(export: &Export) -> Vec<MadeFrom> {
+    let mut all = export.made_from.clone();
+    for made in &export.made_from {
+        let earlier = FsLibraryStore::made_from(&made.video).into_iter();
+        let silent = made.heard.is_empty();
+        all.extend(earlier.map(|m| MadeFrom { heard: if silent { vec![] } else { m.heard }, ..m }));
+    }
+    all
 }
 
 /// Makes the export and lists it in the library. Nothing is left behind if it doesn't finish.
@@ -440,17 +467,17 @@ fn export(work: &ExportJob, mut on_progress: impl FnMut(f32) -> bool) -> Result<
     request.tracks.iter_mut().for_each(|t| t.muted |= silent.contains(&t.kind));
     let added = edits[0].blur.iter().filter(|b| !work.request.blur.contains(b));
     request.blur.extend(added);
-    let mut heard = Vec::new();
-    // Animations have no sound.
-    if work.animation.is_none() {
-        for (i, edit) in edits.iter().enumerate() {
-            let silent = edit.silent();
-            let tracks = request.tracks.iter().filter(|t| t.volume() > 0.0);
-            heard.extend(tracks.filter(|t| !silent.contains(&t.kind)).map(|t| (i, t.kind)));
-        }
+    let made_from = sources.into_iter().zip(edits).map(|(video, edit)| {
+        let silent = edit.silent();
+        // Animations have no sound.
+        let tracks = request.tracks.iter().filter(|t| work.animation.is_none() && t.volume() > 0.0);
+        let heard = tracks.map(|t| t.kind).filter(|kind| !silent.contains(kind)).collect();
+        MadeFrom { video, hidden: [&request.blur[..], &edit.blur].concat(), heard }
+    });
+    let made = Export { file: file.clone(), made_from: made_from.collect() };
+    if work.then != Then::Keep {
+        check_may_leave(&made).map_err(failed)?;
     }
-    let hidden = edits.into_iter().map(|e| e.blur).collect();
-    let made = Export { file: file.clone(), sources, hidden, heard };
 
     if !on_progress(0.0) {
         return Err(SendError::Cancelled);
@@ -491,6 +518,7 @@ fn export(work: &ExportJob, mut on_progress: impl FnMut(f32) -> bool) -> Result<
         note: String::new(),
         events: events_in(&request.segments, clip),
         made_by_us: true,
+        made_from: every_clip_in(&made),
         ..clip.clone()
     };
     // A joined, vertical or smaller export no longer has the clip's own size.

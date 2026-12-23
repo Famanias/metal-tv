@@ -195,6 +195,40 @@ pub fn original_is_shareable(video: &Path) -> bool {
     EditList::load(video).is_ok_and(|edit| edit.blur.is_empty() && edit.silent().is_empty())
 }
 
+/// A clip that's in an export, saved in the export's details with what it gave away then.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MadeFrom {
+    pub video: PathBuf,
+    /// Hidden in the export.
+    pub hidden: Vec<BlurBox>,
+    /// Can be heard in the export.
+    pub heard: Vec<TrackKind>,
+}
+
+/// Why an export may not leave this PC any more.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Private {
+    Hidden,
+    Muted,
+    /// The clip's edit can't be read, so there's no telling.
+    Unreadable,
+}
+
+impl MadeFrom {
+    /// What the clip hides or mutes by now that the export still shows or plays. A deleted clip
+    /// that hid something left its edit file behind, so that still counts.
+    pub fn private_now(&self) -> Option<Private> {
+        let Ok(edit) = EditList::load(&self.video) else {
+            return Some(Private::Unreadable);
+        };
+        if edit.blur.iter().any(|b| !self.hidden.contains(b)) {
+            return Some(Private::Hidden);
+        }
+        let muted = edit.silent().iter().any(|kind| self.heard.contains(kind));
+        muted.then_some(Private::Muted)
+    }
+}
+
 /// A named set of boxes, kept for reuse on other clips.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BlurPreset {

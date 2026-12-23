@@ -58,6 +58,7 @@ pub fn seed_qa_clips(dir: &Path) -> Result<Vec<ClipMetadata>, String> {
             favorite: idx == 2,
             tags: if idx == 2 { vec!["clutch".into(), "ranked".into()] } else { vec![] },
             note: if idx == 2 { "Smite at 900 health. Send to Ana.".into() } else { String::new() },
+            made_from: Vec::new(),
         };
         store.save_sidecar(&clip).map_err(|e| e.to_string())?;
         created.push(clip);

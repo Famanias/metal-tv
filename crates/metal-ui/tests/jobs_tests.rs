@@ -497,3 +497,37 @@ fn an_upload_is_not_tried_again_once_its_clip_was_renamed() {
     let job = s.wait(ended);
     assert!(matches!(&job.state, JobState::Failed(why) if why.contains("renamed")), "{:?}", job.state);
 }
+
+#[test]
+fn an_older_export_cannot_be_shared_once_its_clip_is_muted() {
+    use metal_core::edit::EditList;
+    let mut s = setup("Older", 2);
+    let clip = s.app.clips[0].file_path.clone();
+    s.app.export_current_clip(Then::Keep);
+    s.wait(ended);
+    s.app.refresh_library();
+    let export = s.app.clips.iter().find(|c| c.title == "Older (export)").unwrap().clone();
+    let open = |s: &mut Setup| {
+        s.app.open_clip_viewer(&export.id);
+        let vs = s.app.viewer.as_mut().unwrap();
+        (vs.target, vs.playing) = (ExportTarget::Original, false);
+    };
+    open(&mut s);
+    assert_eq!(s.app.shareable_file(&export), Some(export.file_path.clone()));
+
+    // Exported again it still has the sound, so that doesn't get around it.
+    s.app.export_current_clip(Then::Keep);
+    s.wait(ended);
+    mute(&clip);
+    assert_eq!(s.app.shareable_file(&export), None);
+    s.app.export_current_clip(Then::CopyFile);
+    let job = s.wait(|j| j.id == 3 && ended(j));
+    assert!(matches!(&job.state, JobState::Failed(why) if why.contains("older export")), "{:?}", job.state);
+    let again = s.exports().into_iter().filter(|f| FsLibraryStore::private_since(f).is_some()).count();
+    assert_eq!(again, 2, "the export of the export follows the clip too");
+
+    EditList::default().save(&clip).unwrap();
+    s.app.export_current_clip(Then::CopyFile);
+    let job = s.wait(|j| j.id == 4 && ended(j));
+    assert!(matches!(job.state, JobState::Done { .. }), "{:?}", job.state);
+}

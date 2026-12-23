@@ -435,7 +435,7 @@ static OUTSIDE: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new()
 
 #[test]
 fn copying_and_showing_a_clip_say_what_is_muted_or_trimmed() {
-    use metal_core::edit::{EditList, TrackVolume};
+    use metal_core::edit::{EditList, MadeFrom, TrackVolume};
     use metal_ui::jobs::{Desktop, JobQueue};
     let dir = tempdir().unwrap();
     let (ctx, mut app) = seeded(dir.path());
@@ -480,6 +480,23 @@ fn copying_and_showing_a_clip_say_what_is_muted_or_trimmed() {
     pick(&ctx, &mut app, "Show in folder");
     assert_eq!(count("shown"), 2);
     says(&mut app, "original");
+
+    // An export of another clip, which has been muted since.
+    let other = app.clips[1].file_path.clone();
+    let made = MadeFrom { video: other.clone(), hidden: vec![], heard: vec![TrackKind::Mic] };
+    let linked = |made_from| {
+        FsLibraryStore::new(dir.path().into()).update_clip(&clip.file_path, |c| c.made_from = made_from).unwrap()
+    };
+    linked(vec![made]);
+    EditList::default().save(&clip.file_path).unwrap();
+    let volumes = vec![TrackVolume { kind: TrackKind::Mic, gain: 1.0, muted: true }];
+    EditList { volumes, ..EditList::default() }.save(&other).unwrap();
+    pick(&ctx, &mut app, "Copy");
+    assert_eq!(count("copied"), 2);
+    says(&mut app, "Share the clip it came from");
+    pick(&ctx, &mut app, "Show in folder");
+    says(&mut app, "share the clip it came from");
+    linked(vec![]);
 
     // Muted in the open clip, and back in the library before that's saved.
     EditList::default().save(&clip.file_path).unwrap();

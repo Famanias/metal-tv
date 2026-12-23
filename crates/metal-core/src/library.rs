@@ -1,4 +1,4 @@
-use crate::edit::{original_is_shareable, EditList};
+use crate::edit::{original_is_shareable, EditList, MadeFrom, Private};
 use crate::models::{AudioTrack, ClipMetadata, TrackKind};
 use crate::sanitize::{resolve_unique_path, sanitize_filename_segment};
 use crate::traits::{LibraryStore, StoreError};
@@ -82,13 +82,45 @@ impl FsLibraryStore {
         Self { root }
     }
 
-    /// Points edits that join parts of a renamed clip at its new name.
-    fn relink_edits(&self, old: &Path, new: &Path) {
-        for clip in self.list_clips().unwrap_or_default() {
+    /// Points edits that join parts of a renamed clip, and exports made from it, at its new name.
+    fn relink(&self, old: &Path, new: &Path) {
+        for mut clip in self.list_clips().unwrap_or_default() {
             if let Ok(mut edit) = EditList::load(&clip.file_path) {
                 if edit.replace_source(old, new) {
                     let _ = edit.save(&clip.file_path);
                 }
+            }
+            let mut found = false;
+            for made in clip.made_from.iter_mut().filter(|m| m.video == old) {
+                made.video = new.to_path_buf();
+                found = true;
+            }
+            if found {
+                let _ = self.save_sidecar(&clip);
+            }
+        }
+    }
+
+    /// Notes what older exports were made from, which versions before this didn't. Only the title
+    /// tells: "<clip> (export)". What the clip hid or muted after that is taken to be in it.
+    pub fn link_old_exports(&self, clips: &[ClipMetadata]) {
+        for export in clips.iter().filter(|c| c.made_from.is_empty() && Self::is_export(&c.file_path)) {
+            let Some(title) = export.title.strip_suffix(" (export)") else { continue };
+            let from = |c: &&ClipMetadata| c.title == title && c.game == export.game && c.id != export.id;
+            let made_from: Vec<MadeFrom> = clips
+                .iter()
+                .filter(from)
+                .map(|clip| {
+                    let edited = std::fs::metadata(EditList::path_for(&clip.file_path)).and_then(|m| m.modified());
+                    let before = edited.is_ok_and(|at| DateTime::<Utc>::from(at) <= export.created_at);
+                    let edit = EditList::load(&clip.file_path).ok().filter(|_| before).unwrap_or_default();
+                    let silent = edit.silent();
+                    let heard = TrackKind::ALL.into_iter().filter(|k| !silent.contains(k)).collect();
+                    MadeFrom { video: clip.file_path.clone(), hidden: edit.blur, heard }
+                })
+                .collect();
+            if !made_from.is_empty() {
+                let _ = self.update_clip(&export.file_path, |c| c.made_from = made_from);
             }
         }
     }
@@ -101,8 +133,23 @@ impl FsLibraryStore {
 
     /// The tracks a clip is listed with. Empty when it has no saved details.
     pub fn listed_tracks(video_path: &Path) -> Vec<AudioTrack> {
-        let saved = std::fs::read_to_string(Self::sidecar_path_for(video_path)).ok();
-        saved.and_then(|s| parse_sidecar(&s)).map(|clip| clip.tracks).unwrap_or_default()
+        Self::saved_details(video_path).map(|clip| clip.tracks).unwrap_or_default()
+    }
+
+    /// The clips in an export. Empty for any other video.
+    pub fn made_from(video_path: &Path) -> Vec<MadeFrom> {
+        Self::saved_details(video_path).map(|clip| clip.made_from).unwrap_or_default()
+    }
+
+    /// Why an export may not leave this PC any more: a clip in it hides or mutes more than when it
+    /// was made. `None` if it still may, and for any other video.
+    pub fn private_since(video_path: &Path) -> Option<Private> {
+        Self::made_from(video_path).iter().find_map(MadeFrom::private_now)
+    }
+
+    fn saved_details(video_path: &Path) -> Option<ClipMetadata> {
+        let saved = std::fs::read_to_string(Self::sidecar_path_for(video_path)).ok()?;
+        parse_sidecar(&saved)
     }
 
     pub fn sidecar_path_for(video_path: &Path) -> PathBuf {
@@ -260,12 +307,13 @@ impl FsLibraryStore {
         Ok(clip)
     }
 
-    /// Removes the clip and the files beside it, except those ending in `keep`.
+    /// Removes the clip and the files beside it. The note of what has to stay hidden or silent is
+    /// left behind: exports of the clip still follow it, and someone may restore only the video.
     fn delete_files(
         video_path: &Path,
-        keep: Option<&str>,
         remove: impl Fn(&Path) -> std::io::Result<()>,
     ) -> Result<(), StoreError> {
+        let keep = (!original_is_shareable(video_path)).then_some(EDIT_SUFFIX);
         if video_path.exists() {
             wait_until_released(|| remove(video_path))?;
         }
@@ -302,7 +350,7 @@ impl FsLibraryStore {
                 .load_for_change(&clip.file_path)
                 .is_ok_and(|now| now.made_by_us && !now.favorite);
             // A clip that's open somewhere can't be deleted; carry on with the next one.
-            if deletable && Self::delete_files(&clip.file_path, None, |f| std::fs::remove_file(f)).is_ok() {
+            if deletable && Self::delete_files(&clip.file_path, |f| std::fs::remove_file(f)).is_ok() {
                 total = total.saturating_sub(clip.size_bytes);
                 removed += 1;
             }
@@ -397,7 +445,7 @@ impl LibraryStore for FsLibraryStore {
             }
             let thumb = Self::thumbnail_path_for(&new);
             updated.thumbnail_path = thumb.exists().then_some(thumb);
-            self.relink_edits(old, &new);
+            self.relink(old, &new);
             updated.file_path = new;
         }
         self.save_sidecar(&updated)?;
@@ -410,10 +458,7 @@ impl LibraryStore for FsLibraryStore {
         remove: &dyn Fn(&Path) -> std::io::Result<()>,
     ) -> Result<(), StoreError> {
         let _one_at_a_time = lock_clips();
-        // The note of what has to stay hidden or silent is left behind: someone may restore only
-        // the video, and without the note it would count as having nothing private in it.
-        let keep = (!original_is_shareable(&clip.file_path)).then_some(EDIT_SUFFIX);
-        Self::delete_files(&clip.file_path, keep, remove)
+        Self::delete_files(&clip.file_path, remove)
     }
 
     fn storage_usage_bytes(&self) -> Result<u64, StoreError> {

@@ -81,6 +81,7 @@ fn usual_moment(duration_secs: f64) -> f64 {
 }
 
 const THUMBNAIL_CHANGED: &str = "Thumbnail changed";
+const OLDER_EXPORT: &str = "Something in this export was hidden or muted since it was made";
 
 /// A thumbnail that was made for the open clip.
 struct MadeThumbnail {
@@ -253,6 +254,7 @@ impl MetalApp {
         self.enrich_rx = Some(rx);
 
         std::thread::spawn(move || {
+            FsLibraryStore::new(root.clone()).link_old_exports(&clips);
             let pending: Vec<ClipMetadata> = clips
                 .into_iter()
                 .filter_map(|mut c| {
@@ -575,6 +577,9 @@ impl MetalApp {
             LibraryAction::Copy(id) => {
                 let Some(clip) = self.clips.iter().find(|c| c.id == id) else { return };
                 self.notice = match self.private_in(clip) {
+                    _ if FsLibraryStore::private_since(&clip.file_path).is_some() => {
+                        Some(format!("{OLDER_EXPORT}, so it can't be copied. Share the clip it came from instead."))
+                    }
                     Some(why) => Some(format!("{why}, so the original can't be copied. Use Share instead.")),
                     None => match (self.jobs.desktop.copy_file)(&clip.file_path) {
                         Err(e) => Some(e),
@@ -586,9 +591,14 @@ impl MetalApp {
             }
             LibraryAction::ShowInFolder(id) => {
                 let Some(clip) = self.clips.iter().find(|c| c.id == id) else { return };
-                let private = self.private_in(clip).map(|why| {
-                    format!("{why}, but this is the original with everything in it. Use Share to send it.")
-                });
+                let private = match self.private_in(clip) {
+                    _ if FsLibraryStore::private_since(&clip.file_path).is_some() => {
+                        Some(format!("{OLDER_EXPORT}. To send it, share the clip it came from."))
+                    }
+                    why => why.map(|why| {
+                        format!("{why}, but this is the original with everything in it. Use Share to send it.")
+                    }),
+                };
                 self.notice = (self.jobs.desktop.show_file)(&clip.file_path).err().or(private);
             }
             LibraryAction::Rename(id) => {
@@ -670,7 +680,8 @@ impl MetalApp {
     /// hidden or muted.
     pub fn shareable_file(&self, clip: &ClipMetadata) -> Option<PathBuf> {
         let vs = self.viewer.as_ref()?;
-        if self.private_in(clip).is_none() {
+        let outdated = FsLibraryStore::private_since(&clip.file_path).is_some();
+        if !outdated && self.private_in(clip).is_none() {
             return Some(clip.file_path.clone());
         }
         vs.exported.as_ref().filter(|e| e.is_shareable(&vs.tracks)).map(|e| e.file.clone())

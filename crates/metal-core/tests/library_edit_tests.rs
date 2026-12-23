@@ -1,6 +1,7 @@
 use chrono::{Duration, Utc};
+use metal_core::edit::{BlurBox, BlurStyle, EditList, MadeFrom, Private, TrackVolume};
 use metal_core::library::{protected_bytes, CapOutcome, FsLibraryStore, COMPANION_SUFFIXES};
-use metal_core::models::ClipMetadata;
+use metal_core::models::{ClipMetadata, TrackKind};
 use metal_core::traits::LibraryStore;
 use std::path::{Path, PathBuf};
 use tempfile::tempdir;
@@ -176,4 +177,67 @@ fn renaming_a_clip_keeps_it_in_the_edits_that_join_it() {
     let edit = EditList::load(&main).unwrap();
     assert_eq!(edit.segments[0].source, main);
     assert_eq!(edit.segments[1].source, renamed.file_path);
+}
+
+const BOX: BlurBox = BlurBox { x: 0.1, y: 0.1, w: 0.2, h: 0.2, style: BlurStyle::Solid };
+
+fn muting(kind: TrackKind) -> EditList {
+    let volumes = vec![TrackVolume { kind, gain: 1.0, muted: true }];
+    EditList { volumes, ..EditList::default() }
+}
+
+#[test]
+fn an_export_follows_what_its_clip_hides_or_mutes_later() {
+    let dir = tempdir().unwrap();
+    let store = FsLibraryStore::new(dir.path().into());
+    let clip = add(dir.path(), "clip", 2, |_| {});
+    std::fs::create_dir(dir.path().join("exports")).unwrap();
+    let heard = vec![TrackKind::Game, TrackKind::Mic];
+    let export = add(&dir.path().join("exports"), "clip_export", 1, |c| {
+        c.made_from = vec![MadeFrom { video: clip.clone(), hidden: vec![BOX], heard }];
+    });
+    let since = || FsLibraryStore::private_since(&export);
+    assert_eq!(since(), None);
+    EditList { blur: vec![BOX], ..muting(TrackKind::Voice) }.save(&clip).unwrap();
+    assert_eq!(since(), None, "none of that is in the export");
+    EditList { blur: vec![BlurBox { x: 0.5, ..BOX }], ..EditList::default() }.save(&clip).unwrap();
+    assert_eq!(since(), Some(Private::Hidden));
+    muting(TrackKind::Mic).save(&clip).unwrap();
+    assert_eq!(since(), Some(Private::Muted));
+
+    let listed = store.list_clips().unwrap().into_iter().find(|c| c.id == "clip").unwrap();
+    let renamed = store.rename_clip(&listed, "ace").unwrap();
+    assert_eq!(FsLibraryStore::made_from(&export)[0].video, renamed.file_path);
+    assert_eq!(since(), Some(Private::Muted), "it lost its clip in the rename");
+
+    // Nor when the storage limit takes the clip away. The export is newer, so it stays.
+    store.enforce_storage_cap(1000).unwrap();
+    assert!(!renamed.file_path.exists() && export.exists());
+    assert_eq!(since(), Some(Private::Muted), "it forgot what was muted");
+}
+
+#[test]
+fn exports_from_older_versions_are_linked_by_their_title() {
+    let dir = tempdir().unwrap();
+    let store = FsLibraryStore::new(dir.path().into());
+    let clip = add(dir.path(), "clip", 9, |_| {});
+    let exports = dir.path().join("exports");
+    std::fs::create_dir(&exports).unwrap();
+    let export = |name: &str, age, title: &str| add(&exports, name, age, |c| c.title = title.into());
+    let before = export("a", 5, "clip (export)");
+    let after = export("b", 1, "clip (export)");
+    let other = export("c", 5, "Something else");
+    // Hidden three hours ago: the export from before that shows it, the one after doesn't.
+    EditList { blur: vec![BOX], ..EditList::default() }.save(&clip).unwrap();
+    let at = std::time::SystemTime::now() - std::time::Duration::from_secs(3 * 3600);
+    let edit = std::fs::File::options().write(true).open(EditList::path_for(&clip)).unwrap();
+    edit.set_modified(at).unwrap();
+
+    store.link_old_exports(&store.list_clips().unwrap());
+    assert_eq!(FsLibraryStore::private_since(&before), Some(Private::Hidden));
+    assert_eq!(FsLibraryStore::private_since(&after), None);
+    muting(TrackKind::Mic).save(&clip).unwrap();
+    assert_eq!(FsLibraryStore::private_since(&after), Some(Private::Muted));
+    assert_eq!(FsLibraryStore::made_from(&other), []);
+    assert_eq!(FsLibraryStore::made_from(&clip), []);
 }
