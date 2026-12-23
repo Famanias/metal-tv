@@ -41,7 +41,7 @@ use metal_core::edit::{
 use metal_core::hotkeys::key_problem;
 use metal_core::ipc::IpcRequest;
 use metal_core::library::{protected_bytes, FsLibraryStore};
-use metal_core::models::{CaptureStatus, ClipMetadata, ExportRequest};
+use metal_core::models::{CaptureSource, CaptureStatus, ClipMetadata, ExportRequest};
 use metal_core::share::ShareService;
 use metal_core::traits::LibraryStore;
 use metal_ffmpeg::animation::AnimationFormat;
@@ -839,6 +839,19 @@ impl MetalApp {
         }
     }
 
+    /// Captures something else from now on. Other settings that are being changed on the settings
+    /// page aren't saved along: that's what its button is for.
+    fn capture(&mut self, source: CaptureSource) {
+        self.config.capture_source = source.clone();
+        let saved = AppConfig::load_or_default(&self.config_path).ok();
+        let saved = saved.filter(|_| self.config_path.exists());
+        let config = AppConfig { capture_source: source, ..saved.unwrap_or_else(|| self.config.clone()) };
+        if let Err(e) = config.save_atomic(&self.config_path) {
+            self.notice = Some(format!("The capture target couldn't be saved: {e}"));
+        }
+        self.ipc.send_async(IpcRequest::UpdateConfig { config: Box::new(config) });
+    }
+
     fn poll_daemon(&mut self) {
         let (online, status) = self.ipc.snapshot();
         self.daemon_online = online;
@@ -981,8 +994,12 @@ impl MetalApp {
                     &self.status,
                     self.daemon_online,
                     &self.config.clip_hotkey,
+                    &self.config.capture_source,
+                    &self.settings_ui.targets,
                     page,
                 ) {
+                    TitlebarAction::RefreshTargets => self.ipc.refresh_targets(),
+                    TitlebarAction::Capture(source) => self.capture(source),
                     TitlebarAction::BackToLibrary => {
                         self.player = None;
                         self.route = ActiveRoute::Library;

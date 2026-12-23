@@ -3,14 +3,18 @@ use crate::theme::{
     mono, semibold, ACCENT_AMBER, BG_HOVER, BG_TITLEBAR, BORDER_ACTIVE, STATUS_DANGER, STATUS_LIVE,
     TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
+use crate::views::settings::target_menu;
 use crate::widgets::{fit_text, paint_text_left, status_pill, Button, ButtonKind};
-use egui::{Frame, Margin, RichText, Stroke, Ui};
+use egui::{popup_below_widget, Frame, Margin, PopupCloseBehavior, RichText, ScrollArea, Stroke, TextWrapMode, Ui};
 use metal_core::brand::APP_NAME;
-use metal_core::models::{CaptureState, CaptureStatus};
+use metal_core::models::{CaptureSource, CaptureState, CaptureStatus, CaptureTargets};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TitlebarAction {
     None,
+    /// The capture menu was opened, so the list of windows has to be up to date.
+    RefreshTargets,
+    Capture(CaptureSource),
     BackToLibrary,
     OpenSettings,
     DeleteClip,
@@ -100,6 +104,8 @@ pub fn format_status_pill(
     }
 }
 
+const CAPTURE_MENU_W: f32 = 380.0;
+
 /// What the titlebar shows to the left of its drag area.
 pub enum TitlebarPage<'a> {
     Library,
@@ -107,12 +113,15 @@ pub enum TitlebarPage<'a> {
     Settings,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn show_titlebar(
     ui: &mut Ui,
     ctx: &egui::Context,
     status: &CaptureStatus,
     daemon_online: bool,
     clip_hotkey: &str,
+    source: &CaptureSource,
+    targets: &CaptureTargets,
     page: TitlebarPage<'_>,
 ) -> TitlebarAction {
     let mut action = TitlebarAction::None;
@@ -171,7 +180,29 @@ pub fn show_titlebar(
                         }
                         let (color, text) = format_status_pill(status, daemon_online, clip_hotkey);
                         let max_w = room(ui);
-                        status_pill(ui, color, &text, max_w);
+                        let pill = status_pill(ui, color, &text, max_w, true);
+                        let menu = ui.make_persistent_id("capture_menu");
+                        if pill.clicked() {
+                            ui.memory_mut(|m| m.toggle_popup(menu));
+                            if ui.memory(|m| m.is_popup_open(menu)) {
+                                action = TitlebarAction::RefreshTargets;
+                            }
+                        }
+                        let close = PopupCloseBehavior::CloseOnClick;
+                        popup_below_widget(ui, menu, &pill, close, |ui| {
+                            ui.set_width(CAPTURE_MENU_W);
+                            ui.style_mut().wrap_mode = Some(TextWrapMode::Truncate);
+                            let mut picked = source.clone();
+                            ScrollArea::vertical().max_height(500.0).show(ui, |ui| {
+                                target_menu(ui, &mut picked, targets);
+                            });
+                            if picked != *source {
+                                action = TitlebarAction::Capture(picked);
+                            }
+                        });
+                        if !ui.memory(|m| m.is_popup_open(menu)) {
+                            pill.on_hover_text("Choose what to capture");
+                        }
                     }
                 }
 

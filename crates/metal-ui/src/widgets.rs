@@ -337,18 +337,34 @@ pub fn hotkey_strip(ui: &mut Ui, text: &str, key: &str) {
     paint_text_left(ui, key, cap.left() + 8.0, cap.center().y);
 }
 
-/// Capture status: coloured dot plus text, shortened to fit `max_width`.
-pub fn status_pill(ui: &mut Ui, color: Color32, text: &str, max_width: f32) -> Response {
-    let galley = fit_text(ui, text, mono(11.5), TEXT_SECONDARY, max_width - 34.0);
-    let size = egui::vec2(galley.size().x + 34.0, 26.0);
-    let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
+/// Capture status: coloured dot plus text, shortened to fit `max_width`. With `opens_menu` it's a
+/// button with a chevron.
+pub fn status_pill(
+    ui: &mut Ui,
+    color: Color32,
+    text: &str,
+    max_width: f32,
+    opens_menu: bool,
+) -> Response {
+    let around = if opens_menu { 54.0 } else { 34.0 };
+    let galley = fit_text(ui, text, mono(11.5), TEXT_SECONDARY, max_width - around);
+    let size = egui::vec2(galley.size().x + around, 26.0);
+    let sense = if opens_menu { Sense::click() } else { Sense::hover() };
+    let (rect, resp) = ui.allocate_exact_size(size, sense);
+    let lit = opens_menu && (resp.hovered() || resp.has_focus());
     ui.painter().rect(
         rect,
         6.0,
-        BG_CONTROL,
-        Stroke::new(1.0_f32, BORDER_SUBTLE),
+        if lit { BG_HOVER } else { BG_CONTROL },
+        Stroke::new(1.0_f32, if resp.has_focus() { ACCENT_AMBER } else { BORDER_SUBTLE }),
         StrokeKind::Inside,
     );
+    if opens_menu {
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, text));
+        let at = Pos2::new(rect.right() - 16.0, rect.center().y);
+        let chevron = Rect::from_center_size(at, egui::vec2(14.0, 14.0));
+        paint_icon(ui.painter(), chevron, VectorIcon::ChevronDown, TEXT_SECONDARY);
+    }
     ui.painter()
         .circle_filled(Pos2::new(rect.left() + 13.0, rect.center().y), 3.5, color);
     let elided = galley.elided;

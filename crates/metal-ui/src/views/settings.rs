@@ -335,7 +335,7 @@ fn show_capture_source_card(
             let selected = selected_source_label(&config.capture_source, &state.targets);
             let width = (ui.available_width() - CONTROL_H - 8.0).max(160.0);
             combo("capture_target_combo", width, &selected).show_ui(ui, |ui| {
-                target_menu(ui, config, &state.targets);
+                target_menu(ui, &mut config.capture_source, &state.targets);
             });
             let tip = if state.refreshing_targets { "Refreshing..." } else { "Refresh targets" };
             if icon_button(ui, VectorIcon::Refresh, CONTROL_H, state.refreshing_targets, tip)
@@ -348,25 +348,26 @@ fn show_capture_source_card(
     });
 }
 
-fn target_menu(ui: &mut Ui, config: &mut AppConfig, targets: &CaptureTargets) {
+/// Everything that can be captured. Also behind the status in the titlebar.
+pub fn target_menu(ui: &mut Ui, picked: &mut CaptureSource, targets: &CaptureTargets) {
     section_label(ui, "AUTO-DETECT");
-    let auto = matches!(config.capture_source, CaptureSource::Auto);
+    let auto = matches!(picked, CaptureSource::Auto);
     if ui.selectable_label(auto, AUTO_DETECT_LABEL).clicked() {
-        config.capture_source = CaptureSource::Auto;
+        *picked = CaptureSource::Auto;
     }
 
     ui.separator();
     section_label(ui, "OPEN WINDOWS");
     if targets.windows.is_empty() {
-        hint(ui, "No open windows found. Use Refresh to look again.");
+        hint(ui, "No open windows found.");
     }
     for win in &targets.windows {
         let selected = matches!(
-            &config.capture_source,
+            picked,
             CaptureSource::Window { hwnd, .. } if *hwnd == win.hwnd
         );
         if ui.selectable_label(selected, &win.display_label).clicked() {
-            config.capture_source = CaptureSource::Window {
+            *picked = CaptureSource::Window {
                 hwnd: win.hwnd,
                 title: win.title.clone(),
                 exe: win.exe.clone(),
@@ -377,15 +378,15 @@ fn target_menu(ui: &mut Ui, config: &mut AppConfig, targets: &CaptureTargets) {
     ui.separator();
     section_label(ui, "DISPLAYS");
     if targets.displays.is_empty() {
-        hint(ui, "No displays found. Use Refresh to look again.");
+        hint(ui, "No displays found.");
     }
     for disp in &targets.displays {
         let selected = matches!(
-            &config.capture_source,
+            picked,
             CaptureSource::Display { device_name, .. } if *device_name == disp.device_name
         );
         if ui.selectable_label(selected, &disp.display_label).clicked() {
-            config.capture_source = CaptureSource::Display {
+            *picked = CaptureSource::Display {
                 device_name: disp.device_name.clone(),
                 friendly_name: disp.friendly_name.clone(),
                 width: disp.width,

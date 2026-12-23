@@ -25,7 +25,7 @@ pub fn show_hotkeys_card(
         form_row(ui, "Status", |ui| {
             let (color, text) = format_status_pill(status, daemon_online, &config.clip_hotkey);
             let max_w = ui.available_width();
-            status_pill(ui, color, &text, max_w);
+            status_pill(ui, color, &text, max_w, false);
         });
         for action in HotkeyAction::ALL {
             form_row(ui, action.label(), |ui| {

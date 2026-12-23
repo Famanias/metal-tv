@@ -501,3 +501,44 @@ fn settings_with_a_duplicate_hotkey_are_not_saved() {
     assert_eq!(save(&mut app), "Settings saved and synced.");
     assert!(app.config_path.exists());
 }
+
+#[test]
+fn the_status_opens_a_menu_that_changes_only_the_capture_target() {
+    use metal_core::{config::AppConfig, models::CaptureSource};
+    let dir = tempdir().unwrap();
+    let mut app = MetalApp::new(Some(dir.path().to_path_buf()));
+    app.config.save_atomic(&app.config_path).unwrap();
+    app.settings_ui.targets.windows = vec![WindowTarget {
+        hwnd: 42,
+        title: "Brave".into(),
+        exe: "brave.exe".into(),
+        display_label: "Brave — brave.exe".into(),
+        is_known_game: false,
+    }];
+    // Being changed on the settings page, and not saved yet.
+    let fps = app.config.fps;
+    app.config.fps = fps + 1;
+    let ctx = egui::Context::default();
+    apply_theme(&ctx);
+    run_frame(&ctx, &mut app, vec![]);
+
+    click_at(&ctx, &mut app, Pos2::new(200.0, 24.0));
+    assert!(ctx.memory(|m| m.any_popup_open()));
+    assert_eq!(app.config.capture_source, CaptureSource::Auto, "only opened so far");
+    // Where the window's row is, whatever is above it.
+    let row = (40..300).step_by(8).find(|y| {
+        click_at(&ctx, &mut app, Pos2::new(260.0, *y as f32));
+        if !ctx.memory(|m| m.any_popup_open()) && app.config.capture_source == CaptureSource::Auto {
+            click_at(&ctx, &mut app, Pos2::new(200.0, 24.0));
+        }
+        app.config.capture_source != CaptureSource::Auto
+    });
+    assert!(row.is_some(), "the window can't be picked");
+    let picked = CaptureSource::Window { hwnd: 42, title: "Brave".into(), exe: "brave.exe".into() };
+    assert_eq!(app.config.capture_source, picked);
+    assert!(!ctx.memory(|m| m.any_popup_open()), "it closes once something is picked");
+
+    let saved = AppConfig::load_or_default(&app.config_path).unwrap();
+    assert_eq!((saved.capture_source, saved.fps), (picked, fps));
+    assert_eq!(app.config.fps, fps + 1, "what's being changed stays as it is");
+}

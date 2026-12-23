@@ -6,6 +6,7 @@ For the owner to go through once, when the features are done and before the firs
 
 - [ ] Right-click a clip: Open, Trim, Share, Copy, Show in folder, Rename, Add to collection, Add to favorites, Delete.
 - [ ] Delete a clip, then restore its files from the Recycle Bin: it's back in the library with its tags, note and edits.
+- [ ] Click the status next to the logo and pick another window: the status follows within a few seconds, and a saved clip shows that window.
 - [ ] Type a note on an open clip and close the app straight away with the X. Open the clip again: the note is there.
 - [ ] Copy a clip from the right-click menu and paste it into Discord.
 - [ ] Click the X: Cancel keeps it open. Confirm closes the app and the recorder (check Task Manager).
