@@ -17,7 +17,8 @@ interface ClipStore {
     /** Forgets the account and deletes everything kept on this phone. Drive stays as it is. */
     fun disconnect()
 
-    fun refresh()
+    /** Asks Drive again, unless it just did. [byHand] is when the user asks for it, which always does. */
+    fun refresh(byHand: Boolean = false)
 
     fun setWifiOnly(on: Boolean)
 
@@ -57,6 +58,8 @@ data class StoreState(
     /** By [Clip.id]. */
     val downloads: Map<String, Download> = emptyMap(),
     val wifiOnly: Boolean = true,
+    /** Goes up whenever a preview came or went. */
+    val pictures: Int = 0,
 )
 
 sealed interface Account {

@@ -1,0 +1,559 @@
+package io.github.famanias.metaltv
+
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.net.Uri
+import androidx.media3.datasource.DataSpec
+import androidx.test.core.app.ApplicationProvider
+import com.sun.net.httpserver.HttpExchange
+import com.sun.net.httpserver.HttpServer
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowNetworkCapabilities
+import org.robolectric.shadows.ShadowSystemClock
+import java.io.File
+import java.io.IOException
+import java.net.InetSocketAddress
+import java.time.Duration
+import java.time.Instant
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+
+/** A Drive on this computer, with two files on a page. */
+private class PretendDrive {
+    class Item(val kind: String, val clip: String, val bytes: ByteArray, val at: Instant, val by: String = "pc")
+    class Asked(val what: String, val token: String?, val range: String?)
+
+    val files = ConcurrentHashMap<String, Item>()
+    val asked = CopyOnWriteArrayList<Asked>()
+    @Volatile var token = "token-1"
+    @Volatile var account = "account-1"
+    /** Answers in its own way, if it returns true. */
+    @Volatile var instead: (HttpExchange) -> Boolean = { false }
+    private var clock = Instant.parse("2026-12-23T07:00:00Z")
+
+    private val server = HttpServer.create(InetSocketAddress("localhost", 0), 0).apply {
+        executor = Executors.newCachedThreadPool()
+        createContext("/") { x -> try { answer(x) } finally { x.close() } }
+        start()
+    }
+    val base = "http://localhost:${server.address.port}"
+    fun stop() = server.stop(0)
+    fun count(part: String) = asked.count { part in it.what }
+
+    fun put(id: String, kind: String, clip: String, bytes: ByteArray, by: String = "pc") {
+        clock = clock.plusSeconds(60)
+        files[id] = Item(kind, clip, bytes, clock, by)
+    }
+
+    /** A whole clip, as the PC uploads it. */
+    fun clip(id: String, title: String = "Title $id", picture: String? = "picture-$id", video: ByteArray = "video $id".toByteArray()) {
+        put("video-$id", "clip", id, video)
+        if (picture != null) put(picture, "picture", id, "picture $id".toByteArray())
+        details(id, title, picture)
+    }
+
+    fun details(id: String, title: String, picture: String?, hidden: String = "", file: String = "details-$id") {
+        val at = files["video-$id"]!!.at
+        put(file, "details", id, """{"version":1,"id":"$id","title":"$title","game":"VALORANT","created_at":"$at",
+            "duration_secs":30.0,"width":1920,"height":1080,"tracks":[],"tags":[],"note":"","favorite":false,"bookmarks":[],
+            "edit":{"parts":[],"blur":[$hidden],"volumes":[],"trim":null},"edit_unreadable":false,"outdated_export":false,
+            "picture":${picture?.let { "\"$it\"" }}}""".toByteArray())
+    }
+
+    private fun answer(x: HttpExchange) {
+        val query = x.requestURI.query.orEmpty()
+        asked += Asked("${x.requestURI.path}?$query", x.requestHeaders.getFirst("Authorization"), x.requestHeaders.getFirst("Range"))
+        if (instead(x)) return
+        if (x.requestHeaders.getFirst("Authorization") != "Bearer $token") return x.send(401, "{}")
+        val id = x.requestURI.path.substringAfter("/files/", "")
+        val file = files[id]
+        when {
+            x.requestURI.path.endsWith("/about") -> x.send(200, """{"user":{"permissionId":"$account","emailAddress":"player@example.com"},
+                "storageQuota":{"limit":"15000","usage":"900"}}""")
+            id.isEmpty() -> {
+                val clip = Regex("key='clip' and value='([^']+)'").find(query)?.groupValues?.get(1)
+                val all = files.keys.filter { clip == null || files[it]!!.clip == clip }.sorted()
+                val from = Regex("pageToken=(\\d+)").find(query)?.groupValues?.get(1)?.toInt() ?: 0
+                val next = if (from + 2 < all.size) "\"nextPageToken\":\"${from + 2}\"," else ""
+                x.send(200, "{$next\"files\":[${all.drop(from).take(2).joinToString { describe(it) }}]}")
+            }
+            file == null -> x.send(404, "{}")
+            "alt=media" in query -> {
+                val from = x.requestHeaders.getFirst("Range")?.removePrefix("bytes=")?.substringBefore("-")?.toInt() ?: 0
+                x.sendResponseHeaders(if (from > 0) 206 else 200, file.bytes.size - from.toLong())
+                x.responseBody.write(file.bytes, from, file.bytes.size - from)
+            }
+            else -> x.send(200, describe(id))
+        }
+    }
+
+    private fun describe(id: String) = files[id]!!.let {
+        """{"id":"$id","name":"$id.x","size":"${it.bytes.size}","md5Checksum":"${md5(it.bytes)}","createdTime":"${it.at}",
+            "modifiedTime":"${it.at}","trashed":false,"appProperties":{"metal":"${it.kind}","by":"${it.by}","clip":"${it.clip}"}}"""
+    }
+}
+
+private fun HttpExchange.send(status: Int, text: String) {
+    sendResponseHeaders(status, text.length.toLong())
+    responseBody.write(text.toByteArray())
+}
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class DriveStoreTest {
+    private val context: Context = ApplicationProvider.getApplicationContext()
+    private val drive = PretendDrive()
+    private val folder = File(context.noBackupFilesDir, "drive")
+
+    /** What Google's part does: the same token until it's told that it was refused. */
+    @Volatile private var given = "token-1"
+    @Volatile private var signedOut = false
+    private val refusals = CopyOnWriteArrayList<String>()
+    private fun open() = DriveStore(context, drive.base) { email, refused ->
+        assertEquals("player@example.com", email)
+        if (signedOut) throw SignedOut()
+        if (refused != null) {
+            refusals += refused
+            given = drive.token
+        }
+        given
+    }
+
+    private fun wifi(unmetered: Boolean?) {
+        val manager = context.getSystemService(ConnectivityManager::class.java)
+        if (unmetered == null) return shadowOf(manager).setDefaultNetworkActive(false).also {
+            shadowOf(manager).setNetworkCapabilities(manager.activeNetwork, null)
+        }
+        val can = ShadowNetworkCapabilities.newInstance()
+        if (unmetered) shadowOf(can).addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+        shadowOf(manager).setNetworkCapabilities(manager.activeNetwork, can)
+    }
+
+    @Before fun start() = wifi(true)
+    @After fun stop() = drive.stop()
+
+    private fun wait(what: String, until: () -> Boolean) {
+        val end = System.nanoTime() + 10_000_000_000
+        while (!until()) {
+            if (System.nanoTime() > end) throw AssertionError("Waited too long: $what")
+            Thread.sleep(5)
+        }
+    }
+
+    private fun DriveStore.settled() = apply { wait("refresh ${state.value}") { !state.value.refreshing } }
+    private fun signedIn() = open().apply { runBlocking { signIn(drive.token) } }.settled()
+    private fun DriveStore.clip(id: String) = state.value.clips.single { it.id == id }
+    private fun DriveStore.again() {
+        val before = drive.count("/about")
+        refresh(byHand = true)
+        wait("a new refresh") { drive.count("/about") > before }
+        settled()
+    }
+    private fun DriveStore.end(id: String): Download {
+        wait("download of $id") { state.value.downloads[id].let { it != null && it !is Download.Running } }
+        return state.value.downloads[id]!!
+    }
+    private fun why(download: Download) = (download as Download.Failed).why
+
+    @Test fun lists_joins_and_keeps() {
+        drive.clip("a", "First")
+        drive.clip("b", "Second")
+        drive.put("video-c", "clip", "c", ByteArray(5))
+        drive.put("lonely", "details", "d", ByteArray(5))
+        drive.put("note", "clip", "e", ByteArray(5), by = "phone")
+        drive.put("older", "picture", "a", ByteArray(5))
+        val store = signedIn()
+
+        val now = store.state.value
+        assertEquals(Account.Connected("player@example.com"), now.account)
+        assertEquals(DriveSpace(900, 15000), now.space)
+        assertNull(now.problem)
+        assertEquals(listOf("c", "b", "a"), now.clips.map { it.id })
+        assertEquals("First", store.clip("a").details!!.title)
+        assertEquals(NoDetails.Missing, store.clip("c").noDetails)
+        assertEquals("picture a", store.picture(store.clip("a"))!!.readText())
+        assertNull(store.picture(store.clip("c")))
+        assertTrue(drive.count("/files?") > 3) // pages
+        assertEquals(0, drive.count("/older"))
+
+        // Nothing has changed, so nothing small is fetched again.
+        val small = drive.count("alt=media")
+        store.again()
+        assertEquals(small, drive.count("alt=media"))
+
+        // The next start, in flight mode.
+        drive.stop()
+        val later = open()
+        wait("the kept list") { later.state.value.account is Account.Connected }
+        assertEquals(now.clips, later.state.value.clips)
+        assertEquals("picture b", later.picture(later.clip("b"))!!.readText())
+        later.refresh()
+        wait("a problem") { later.state.value.problem != null }
+        assertEquals("There's no internet connection.", later.state.value.problem)
+        assertEquals(3, later.state.value.clips.size)
+    }
+
+    @Test fun the_newest_of_two_counts() {
+        drive.clip("a", "Old")
+        drive.details("a", "New", null, file = "details-2")
+        drive.put("video-2", "clip", "a", ByteArray(9))
+        val clip = signedIn().clip("a")
+        assertEquals("New", clip.details!!.title)
+        assertEquals("video-2", clip.videoId)
+    }
+
+    @Test fun a_picture_that_is_no_longer_named_goes() {
+        drive.clip("a")
+        val store = signedIn()
+        val before = store.clip("a")
+        val file = store.picture(before)!!
+        val count = store.state.value.pictures
+        drive.details("a", "Title", null, """{"x":0.1,"y":0.1,"w":0.1,"h":0.1}""")
+        store.again()
+        assertNull(store.picture(before))
+        assertNull(store.picture(store.clip("a")))
+        assertFalse(file.exists())
+        assertEquals(1, store.clip("a").details!!.edit!!.blur.size)
+        assertTrue(store.state.value.pictures > count)
+
+        // The PC puts the covered one in the same file.
+        drive.put("picture-a", "picture", "a", "covered".toByteArray())
+        drive.details("a", "Title", "picture-a")
+        store.again()
+        assertEquals("covered", store.picture(store.clip("a"))!!.readText())
+        drive.put("picture-a", "picture", "a", "covered more".toByteArray())
+        store.again()
+        assertEquals("covered more", store.picture(store.clip("a"))!!.readText())
+        assertEquals(1, File(folder, "pictures").list()!!.size)
+    }
+
+    @Test fun details_that_cannot_be_fetched_are_not_missing() {
+        drive.clip("a", "Kept")
+        val store = signedIn()
+        drive.details("a", "Changed", "picture-a")
+        drive.clip("b")
+        drive.instead = { x -> (x.requestURI.path.contains("/details-")).also { if (it) x.send(500, "{}") } }
+        store.again()
+        assertEquals("Google Drive is busy. Try again in a moment.", store.state.value.problem)
+        val kept = store.state.value.clips.single()
+        assertEquals("Kept", kept.details!!.title)
+        // It may hide something by now.
+        assertTrue(kept.details.editUnreadable)
+        assertNull(store.picture(kept))
+
+        drive.instead = { false }
+        store.again()
+        assertNull(store.state.value.problem)
+        assertEquals("Changed", store.clip("a").details!!.title)
+        assertFalse(store.clip("a").details!!.editUnreadable)
+        assertNotNull(store.clip("b").details)
+    }
+
+    @Test fun waits_between_refreshes_unless_the_last_one_failed() {
+        val store = signedIn()
+        store.refresh()
+        Thread.sleep(100)
+        assertEquals(2, drive.count("/about")) // one for signing in
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(31))
+        drive.instead = { x -> x.send(503, ""); true }
+        store.refresh()
+        wait("a failure") { store.state.value.problem != null }
+        drive.instead = { false }
+        store.settled().refresh()
+        wait("another try") { store.state.value.problem == null }
+    }
+
+    @Test fun a_refused_token_is_replaced_once() {
+        drive.clip("a")
+        val store = signedIn()
+        val asked = drive.asked.size
+        // Google hands out the old one until it's told.
+        var given = "token-1"
+        val api = DriveApi(drive.base) { refused -> if (refused != null) given = "token-2"; given }
+        drive.token = "token-2"
+        assertEquals("video a", api.read("video-a").decodeToString())
+        assertEquals(listOf("Bearer token-1", "Bearer token-2"), drive.asked.drop(asked).map { it.token })
+
+        var out = 0
+        drive.token = "none"
+        assertThrows(SignedOut::class.java) { DriveApi(drive.base, { out++ }) { "bad" }.read("video-a") }
+        assertEquals(1, out)
+
+        signedOut = true
+        store.again2()
+        assertEquals(Account.Expired("player@example.com"), store.state.value.account)
+        assertEquals(1, store.state.value.clips.size)
+        // The same account again repairs it.
+        signedOut = false
+        runBlocking { store.signIn(drive.token) }
+        assertEquals(Account.Connected("player@example.com"), store.settled().state.value.account)
+        assertEquals(1, store.state.value.clips.size)
+    }
+
+    private fun DriveStore.again2() {
+        refresh(byHand = true)
+        wait("expired") { state.value.account is Account.Expired }
+        settled()
+    }
+
+    @Test fun goes_on_with_a_new_token_after_an_hour() {
+        drive.clip("a")
+        val store = signedIn()
+        val clip = store.clip("a")
+        drive.token = "token-2"
+        assertEquals("video a", play(store, store.videoUri(clip)).decodeToString())
+        drive.token = "token-3"
+        store.download(clip)
+        assertEquals(Download.Done(7), store.end("a"))
+        drive.token = "token-4"
+        store.again()
+        assertEquals(Account.Connected("player@example.com"), store.state.value.account)
+        assertEquals("token-1", refusals.first())
+    }
+
+    @Test fun a_slow_refresh_does_not_undo_what_latest_found() {
+        drive.clip("a")
+        val store = signedIn()
+        val held = CountDownLatch(1)
+        drive.instead = { x -> if (x.requestURI.path.endsWith("/about")) held.await(); false }
+        val pages = drive.count("pageToken")
+        store.refresh(byHand = true)
+        wait("the list") { drive.count("pageToken") > pages }
+        Thread.sleep(100)
+        drive.details("a", "Title", null, """{"x":0.1,"y":0.1,"w":0.1,"h":0.1}""")
+        runBlocking { store.latest(store.clip("a")) }
+        held.countDown()
+        store.settled()
+        assertEquals(1, store.clip("a").details!!.edit!!.blur.size)
+        assertNull(store.picture(store.clip("a")))
+    }
+
+    @Test fun another_account_shows_nothing_of_the_old_one() {
+        drive.clip("a")
+        val store = signedIn()
+        store.download(store.clip("a"))
+        assertEquals(Download.Done(7), store.end("a"))
+        val old = store.clip("a")
+        drive.account = "account-2"
+        drive.files.clear()
+        runBlocking { store.signIn(drive.token) }
+        store.settled()
+        assertEquals(emptyList<Clip>(), store.state.value.clips)
+        assertEquals(emptyMap<String, Download>(), store.state.value.downloads)
+        assertNull(store.picture(old))
+        assertNull(store.video(old))
+        assertEquals(listOf("library.json"), folder.list()!!.toList())
+
+        store.disconnect()
+        assertEquals(Account.None(), store.state.value.account)
+        wait("deleting") { !folder.exists() }
+        val next = open()
+        wait("the start") { next.state.value.account !is Account.Loading }
+        assertEquals(Account.None(), next.state.value.account)
+    }
+
+    @Test fun a_broken_list_starts_over() {
+        folder.mkdirs()
+        File(folder, "library.json").writeText("""{"account":"x","clips":[""")
+        val store = open()
+        wait("the start") { store.state.value.account !is Account.Loading }
+        assertEquals(Account.None(), store.state.value.account)
+        assertFalse(folder.exists())
+    }
+
+    @Test fun downloads_resumes_and_checks() {
+        val video = ByteArray(300_000) { (it * 7).toByte() }
+        drive.clip("a", video = video)
+        val store = signedIn()
+        val clip = store.clip("a")
+        // The line breaks after a third.
+        drive.instead = { x ->
+            x.requestURI.path.endsWith("/video-a").also {
+                if (it) { x.sendResponseHeaders(200, 300_000); x.responseBody.write(video, 0, 100_000); x.responseBody.flush() }
+            }
+        }
+        store.download(clip)
+        assertEquals("The connection to Google Drive broke off. Try again.", why(store.end("a")))
+        assertNull(store.video(clip))
+        val part = File(folder, "videos/video-a.part")
+        assertTrue(part.length() in 1..100_000)
+
+        drive.instead = { false }
+        val from = part.length()
+        store.download(clip)
+        assertEquals(Download.Done(300_000), store.end("a"))
+        assertEquals("bytes=$from-", drive.asked.last().range)
+        assertArrayEquals(video, store.video(clip)!!.readBytes())
+        assertEquals("file", store.videoUri(clip).scheme)
+        assertFalse(part.exists())
+        // Played without asking Drive.
+        val asked = drive.asked.size
+        assertArrayEquals(video, play(store, store.videoUri(clip)))
+        assertEquals(asked, drive.asked.size)
+
+        // It's there after a restart, and stays when the clip is gone from Drive until it's removed.
+        val next = open()
+        wait("the kept list") { next.state.value.account is Account.Connected }
+        assertEquals(mapOf("a" to Download.Done(300_000)), next.state.value.downloads)
+        drive.files.clear()
+        next.again()
+        assertArrayEquals(video, next.video(next.clip("a"))!!.readBytes())
+        next.removeDownload(clip)
+        wait("removing") { next.state.value.clips.isEmpty() }
+        assertEquals(0, File(folder, "videos").list()!!.size)
+    }
+
+    @Test fun a_damaged_download_is_not_kept() {
+        drive.clip("a")
+        val store = signedIn()
+        drive.instead = { x -> x.requestURI.path.endsWith("/video-a").also { if (it) x.send(200, "VIDEO A") } }
+        store.download(store.clip("a"))
+        assertEquals("The download came out damaged. Try again.", why(store.end("a")))
+        assertEquals(0, File(folder, "videos").list()!!.size)
+    }
+
+    @Test fun downloads_only_on_wifi() {
+        val video = ByteArray(400_000)
+        drive.clip("a", video = video)
+        val store = signedIn()
+        val clip = store.clip("a")
+        val wait = "Downloads wait for Wi-Fi. Connect to it, or turn off \"Download only on Wi-Fi\" in Settings."
+        wifi(false)
+        store.download(clip)
+        assertEquals(wait, why(store.end("a")))
+        assertEquals(0, drive.count("/video-a"))
+
+        // Wi-Fi is lost halfway.
+        wifi(true)
+        drive.instead = { x ->
+            x.requestURI.path.endsWith("/video-a").also {
+                if (it) {
+                    x.sendResponseHeaders(200, 400_000)
+                    x.responseBody.write(video, 0, 200_000)
+                    x.responseBody.flush()
+                    wait("the first half") { File(folder, "videos/video-a.part").length() == 200_000L }
+                    wifi(false)
+                    ShadowSystemClock.advanceBy(Duration.ofSeconds(1))
+                    try { x.responseBody.write(video, 0, 200_000) } catch (_: IOException) { }
+                }
+            }
+        }
+        store.download(clip)
+        assertEquals(wait, why(store.end("a")))
+        assertTrue(File(folder, "videos/video-a.part").length() < 400_000)
+        assertNull(store.video(clip))
+
+        drive.instead = { false }
+        store.setWifiOnly(false)
+        store.download(clip)
+        assertEquals(Download.Done(400_000), store.end("a"))
+    }
+
+    @Test fun a_canceled_download_leaves_nothing() {
+        drive.clip("a")
+        drive.clip("b")
+        val store = signedIn()
+        val held = CountDownLatch(1)
+        drive.instead = { x ->
+            if (x.requestURI.path.endsWith("/video-a")) held.await()
+            false
+        }
+        store.download(store.clip("a"))
+        store.download(store.clip("b"))
+        assertEquals(Download.Running(0f), store.state.value.downloads["b"])
+        wait("the start") { drive.count("/video-a") == 1 }
+        store.cancelDownload(store.clip("a"))
+        assertNull(store.state.value.downloads["a"])
+        held.countDown()
+        assertEquals(Download.Done(7), store.end("b"))
+        wait("deleting") { File(folder, "videos").list()!!.toList() == listOf("video-b.mp4") }
+        assertNull(store.state.value.downloads["a"])
+    }
+
+    @Test fun latest_asks_drive_every_time() = runBlocking {
+        drive.clip("a", "Before")
+        drive.put("video-c", "clip", "c", ByteArray(5))
+        val store = signedIn()
+        val clip = store.clip("a")
+        val bare = store.clip("c")
+        drive.details("a", "After", null, """{"x":0.1,"y":0.1,"w":0.1,"h":0.1}""")
+        val now = store.latest(clip)
+        assertEquals(1, now.details!!.edit!!.blur.size)
+        assertEquals(now, store.clip("a"))
+        assertNull(store.picture(clip))
+
+        // There weren't any details before.
+        assertEquals(NoDetails.Missing, store.latest(bare).noDetails)
+        drive.details("c", "Found", null, """{"x":0.1,"y":0.1,"w":0.1,"h":0.1}""")
+        assertEquals("Found", store.latest(bare).details!!.title)
+
+        drive.files.remove("video-a")
+        assertThrows(IOException::class.java) { runBlocking { store.latest(clip) } }
+        drive.instead = { x -> x.requestURI.path.contains("/details-").also { if (it) x.send(500, "") } }
+        assertThrows(IOException::class.java) { runBlocking { store.latest(bare) } }
+        drive.stop()
+        val offline = assertThrows(IOException::class.java) { runBlocking { store.latest(bare) } }
+        assertEquals("There's no internet connection.", offline.message)
+    }
+
+    private fun play(store: DriveStore, uri: Uri, from: Long = 0): ByteArray {
+        val source = store.playerSource.createDataSource()
+        source.open(DataSpec(uri, from, androidx.media3.common.C.LENGTH_UNSET.toLong()))
+        try {
+            val all = java.io.ByteArrayOutputStream()
+            val buffer = ByteArray(1000)
+            while (true) {
+                val got = source.read(buffer, 0, buffer.size)
+                if (got == -1) return all.toByteArray()
+                all.write(buffer, 0, got)
+            }
+        } finally {
+            source.close()
+        }
+    }
+
+    @Test fun streams_and_never_gives_the_token_to_another_host() {
+        drive.clip("a")
+        val store = signedIn()
+        val uri = store.videoUri(store.clip("a"))
+        assertEquals("video a", play(store, uri).decodeToString())
+        assertEquals("deo a", play(store, uri, 2).decodeToString())
+
+        val other = PretendDrive()
+        try {
+            other.instead = { x -> x.send(200, "elsewhere"); true }
+            drive.instead = { x ->
+                x.requestURI.path.endsWith("/video-a").also {
+                    if (it) { x.responseHeaders.add("Location", "${other.base}/x"); x.sendResponseHeaders(302, -1) }
+                }
+            }
+            assertEquals("elsewhere", play(store, uri).decodeToString())
+            assertEquals("elsewhere", play(store, Uri.parse("${other.base}/y")).decodeToString())
+            assertEquals(2, other.asked.size)
+            assertTrue(other.asked.all { it.token == null })
+        } finally {
+            other.stop()
+        }
+
+        // Google's own address, signed out: no request without a token.
+        store.disconnect()
+        assertThrows(IOException::class.java) { play(store, uri) }
+    }
+}
