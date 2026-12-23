@@ -276,6 +276,8 @@ pub struct Queue {
     connect: Connect,
     ffmpeg: Option<PathBuf>,
     state_path: PathBuf,
+    /// No details files or pictures. Those already on Drive stay as they are.
+    videos_only: bool,
     watch: Watch,
 
     /// `None` until it's been read.
@@ -390,6 +392,7 @@ impl Queue {
             connect: setup.connect,
             ffmpeg: setup.ffmpeg,
             state_path: setup.state_path,
+            videos_only: setup.config.drive_videos_only,
             watch,
             state: None,
             unsaved: false,
@@ -455,6 +458,7 @@ impl Queue {
                 }
                 News::Upload(path) => self.asked.push(path),
                 News::Settings(config) => {
+                    self.videos_only = config.drive_videos_only;
                     self.watch.clips_dir = config.clips_dir;
                     self.watch.detector = GameDetector::from_embedded(&config.custom_game_exes);
                     self.scan_at = self.now;
@@ -834,7 +838,8 @@ impl Queue {
     fn details_changed(&self, found: &Found) -> bool {
         let known = self.entry_of(&found.clip.id);
         // An export's details also depend on the clips in it, which can change by themselves.
-        known.is_some_and(|c| !c.removed || c.asked)
+        !self.videos_only
+            && known.is_some_and(|c| !c.removed || c.asked)
             && (self.sent.get(&found.clip.id) != Some(&found.stamp) || !found.clip.made_from.is_empty())
     }
 
