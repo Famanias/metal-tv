@@ -142,9 +142,9 @@ fun LibraryScreen(store: ClipStore, state: StoreState, onConnect: () -> Unit, on
             FilterRow(filters, games, collections) { filter(it) }
             Notice(state, onConnect)
         }
-        PullToRefreshBox(state.refreshing && anyClips, store::refresh, Modifier.fillMaxSize()) {
+        PullToRefreshBox(state.refreshing && anyClips, { store.refresh(byHand = true) }, Modifier.fillMaxSize()) {
             when {
-                !anyClips -> NoClips(state, onConnect, store::refresh)
+                !anyClips -> NoClips(state, onConnect, { store.refresh(byHand = true) })
                 shown.isEmpty() -> Message("No clips match", "Try a different search or filter.") {
                     MetalButton("Clear Filters") {
                         searching = false

@@ -169,7 +169,7 @@ class LibraryScreenTest {
         val store = library()
         compose.onNode(hasScrollToIndexAction()).performTouchInput { swipeDown() }
         compose.waitForIdle()
-        assertEquals(listOf("refresh"), store.calls)
+        assertEquals(listOf("refresh by hand"), store.calls)
     }
 
     @Test fun keeps_the_clips_without_internet() {
@@ -196,7 +196,7 @@ class LibraryScreenTest {
         store.state.value = StoreState(here, problem = "There's no internet connection.")
         compose.shot("empty-offline")
         compose.onNodeWithText("Try Again").performClick()
-        assertEquals(listOf("refresh"), store.calls)
+        assertEquals(listOf("refresh by hand"), store.calls)
         store.state.value = StoreState(Account.Expired("player@example.com"))
         compose.shot("empty-expired")
     }
