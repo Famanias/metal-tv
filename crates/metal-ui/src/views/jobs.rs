@@ -7,6 +7,7 @@ use crate::theme::{
     mono, semibold, ACCENT_AMBER, BG_CANVAS, BG_HOVER, BG_TITLEBAR, STATUS_DANGER, TEXT_PRIMARY,
     TEXT_SECONDARY,
 };
+use crate::views::drive_card::count_clips;
 use crate::widgets::{
     fit_text, modal, paint_text_left, primary_button, secondary_button, Button, ButtonKind,
 };
@@ -128,8 +129,14 @@ pub enum QuitModalAction {
     QuitAnyway,
 }
 
-/// Asks before closing the app, saying what it would stop.
-pub fn show_quit_modal(ctx: &egui::Context, job_running: bool, recording: bool) -> QuitModalAction {
+/// Asks before closing the app, saying what it would stop. `to_upload` is how many clips still
+/// have to go to Google Drive.
+pub fn show_quit_modal(
+    ctx: &egui::Context,
+    job_running: bool,
+    recording: bool,
+    to_upload: u32,
+) -> QuitModalAction {
     let ask = format!("Shut down {APP_NAME}?");
     let (title, text, stay, quit) = if job_running {
         let text = "An export or upload hasn't finished. Quitting now cancels it.";
@@ -145,6 +152,13 @@ pub fn show_quit_modal(ctx: &egui::Context, job_running: bool, recording: bool) 
         let mut action = QuitModalAction::None;
         ui.label(RichText::new(title).font(semibold(18.0)).color(TEXT_PRIMARY));
         ui.label(RichText::new(text).color(TEXT_SECONDARY));
+        if to_upload > 0 {
+            let left = format!(
+                "Still to upload to Google Drive: {}. That goes on next time.",
+                count_clips(to_upload)
+            );
+            ui.label(RichText::new(left).color(TEXT_SECONDARY));
+        }
         ui.add_space(14.0);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if primary_button(ui, stay).clicked() {

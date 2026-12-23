@@ -1,4 +1,5 @@
 use crate::audio_player::TrackMixer;
+use crate::drive::DriveLink;
 use crate::ipc_client::{shut_down_recorder, BackgroundDaemonClient, DaemonIpcClient};
 use crate::jobs::{Desktop, ExportJob, JobQueue, JobState, Then};
 use crate::player::ClipPlayer;
@@ -132,6 +133,7 @@ pub struct MetalApp {
     pub jobs: JobQueue,
     exports_seen: u64,
     pub secrets: SecretStore,
+    pub drive: DriveLink,
     /// Service `share_problem` and `secret_saved` were looked up for.
     share_service: ShareService,
     /// What still has to be set up before uploading.
@@ -159,6 +161,7 @@ impl MetalApp {
             Some(dir) => SecretStore::named(&format!("MetalTV-isolated/{}", dir.display())),
             None => SecretStore::new(),
         };
+        let drive = DriveLink::new(&config_path, &secrets);
         let (mut config, unreadable) = AppConfig::load_or_recover(&config_path);
         if let Some(dir) = clips_dir_override {
             config.clips_dir = dir;
@@ -208,6 +211,7 @@ impl MetalApp {
             thumbnail_said: None,
             jobs: JobQueue::new(secrets.clone(), Desktop::default()),
             exports_seen: 0,
+            drive,
             secrets,
             share_service: ShareService::Off,
             share_problem: None,
@@ -608,6 +612,15 @@ impl MetalApp {
             LibraryAction::AddToCollection(id) => {
                 self.adding_to_collection = Some(AddingToCollection::new(id));
             }
+            LibraryAction::UploadToDrive(id) => {
+                let Some(clip) = self.clips.iter().find(|c| c.id == id) else { return };
+                let path = clip.file_path.clone();
+                // Other people's videos get a new ID on every scan until it's saved.
+                if !FsLibraryStore::sidecar_path_for(&path).exists() {
+                    let _ = self.store.update_clip(&path, |saved| saved.id = id);
+                }
+                self.drive.upload(&self.ipc, path);
+            }
             LibraryAction::Delete(id) => self.pending_delete = Some(id),
             LibraryAction::OpenStorageModal => self.show_storage_modal = true,
             LibraryAction::None => {}
@@ -764,7 +777,8 @@ impl MetalApp {
         }
         if self.ask_quit {
             let recording = self.status.state == metal_core::models::CaptureState::Recording;
-            match show_quit_modal(ctx, busy, recording) {
+            let to_upload = if self.daemon_online { self.status.drive.left } else { 0 };
+            match show_quit_modal(ctx, busy, recording, to_upload) {
                 QuitModalAction::KeepRunning => self.ask_quit = false,
                 QuitModalAction::QuitAnyway => {
                     self.ask_quit = false;
@@ -860,6 +874,9 @@ impl MetalApp {
             self.library_version = self.status.library_version;
             self.reload_library();
         }
+
+        let news = self.drive.poll(online, &self.status.drive, &self.secrets, &self.ipc);
+        self.notice = news.or(self.notice.take());
 
         let (targets, targets_version) = self.ipc.targets_snapshot();
         if targets_version != self.settings_ui.targets_version {
@@ -1095,8 +1112,14 @@ impl MetalApp {
                         }
                     } else {
                         let visible = filter_clips(&self.clips, &self.filter);
-                        let action =
-                            show_library_grid(ui, &visible, &mut self.filter, &mut self.thumbs);
+                        let drive = self.drive.connected.then_some(&self.drive.cloud);
+                        let action = show_library_grid(
+                            ui,
+                            &visible,
+                            &mut self.filter,
+                            &mut self.thumbs,
+                            drive,
+                        );
                         self.apply_library_action(action);
                     }
                 }
@@ -1225,6 +1248,7 @@ impl MetalApp {
                         self.daemon_online,
                         &self.updates,
                         blocker,
+                        &self.drive,
                     ) {
                         SettingsAction::SaveAndSync if key_problem(&self.config).is_some() => {
                             self.settings_ui.feedback_message =
@@ -1269,6 +1293,11 @@ impl MetalApp {
                             self.refresh_share();
                             self.settings_ui.feedback_message =
                                 Some(removed.err().unwrap_or_else(|| "Removed.".into()));
+                        }
+                        SettingsAction::ConnectDrive => self.drive.connect(&self.secrets, ctx),
+                        SettingsAction::CancelDrive => self.drive.cancel(),
+                        SettingsAction::DisconnectDrive => {
+                            self.drive.disconnect(&self.secrets, &self.ipc);
                         }
                         SettingsAction::OpenStorageModal => {
                             self.show_storage_modal = true;
@@ -1389,7 +1418,7 @@ impl MetalApp {
 
         if let Some(id) = self.pending_delete.clone() {
             match self.clips.iter().find(|c| c.id == id).cloned() {
-                Some(clip) => match show_delete_modal(ctx, &clip) {
+                Some(clip) => match show_delete_modal(ctx, &clip, self.drive.has_copy(&clip.id)) {
                     DeleteModalAction::Confirm => {
                         self.pending_delete = None;
                         if self.jobs.needs(&clip.file_path) {
@@ -1456,7 +1485,7 @@ impl eframe::App for MetalApp {
             return;
         }
         // Without input egui stops repainting, and new clips or status changes wouldn't show.
-        let wait = match (self.reload_rx.is_some(), self.jobs.busy()) {
+        let wait = match (self.reload_rx.is_some() || self.drive.is_adding(), self.jobs.busy()) {
             (true, _) => 50,
             (_, true) => 150,
             _ => 1000,

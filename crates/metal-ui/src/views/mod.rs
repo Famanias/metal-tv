@@ -3,6 +3,7 @@ pub mod blur;
 pub mod collection_modal;
 pub mod delete_modal;
 pub mod details;
+pub mod drive_card;
 pub mod editor;
 pub mod empty_state;
 pub mod ingame_settings;

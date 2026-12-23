@@ -10,7 +10,7 @@ pub enum DeleteModalAction {
     Confirm,
 }
 
-pub fn show_delete_modal(ctx: &egui::Context, clip: &ClipMetadata) -> DeleteModalAction {
+pub fn show_delete_modal(ctx: &egui::Context, clip: &ClipMetadata, on_drive: bool) -> DeleteModalAction {
     let (mut action, dismissed) = modal(ctx, "delete_modal", 380.0, |ui| {
         let mut action = DeleteModalAction::None;
         ui.label(
@@ -32,6 +32,9 @@ pub fn show_delete_modal(ctx: &egui::Context, clip: &ClipMetadata) -> DeleteModa
             RichText::new("It goes to the Recycle Bin, so you can still get it back.")
                 .color(TEXT_SECONDARY),
         );
+        if on_drive {
+            ui.label(RichText::new("The copy on Google Drive stays there.").color(TEXT_SECONDARY));
+        }
         ui.add_space(14.0);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui

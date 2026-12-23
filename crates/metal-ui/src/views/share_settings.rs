@@ -40,7 +40,7 @@ pub fn show_share_card(
             (ShareService::S3, "S3 Storage"),
             (ShareService::Http, "Web Server"),
         ];
-        let picked = form_row(ui, "Upload Clips To", |ui| segmented(ui, &services, Some(share.service)));
+        let picked = form_row(ui, "Upload Shared Clips To", |ui| segmented(ui, &services, Some(share.service)));
         if let Some(service) = picked {
             share.service = service;
         }
@@ -48,7 +48,7 @@ pub fn show_share_card(
         let draft = &mut state.secret_draft;
         let remove = match share.service {
             ShareService::Off => {
-                hint(ui, "Nothing is ever uploaded. Pick one to add an upload button to Prep & Share.");
+                hint(ui, "Clips aren't shared anywhere. Pick one to add an upload button to Prep & Share.");
                 false
             }
             ShareService::Discord => {
@@ -85,7 +85,7 @@ pub fn show_share_card(
             *action = SettingsAction::RemoveShareSecret;
         }
         if share.service != ShareService::Off {
-            hint(ui, "Metal TV connects only when you upload. The key is kept in Windows Credential Manager.");
+            hint(ui, "Metal TV connects to it only when you upload. The key is kept in Windows Credential Manager.");
         }
     });
 }

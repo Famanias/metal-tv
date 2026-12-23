@@ -29,11 +29,11 @@ Never commit to `main`; it's merged only when the owner says so. The owner runs 
 
 ## Rules that must hold
 
-- Pure Rust. No Electron, WebView2, accounts, telemetry or watermarks.
+- Pure Rust. No Electron, WebView2, telemetry or watermarks. No accounts of our own: the only sign-in is to the user's own Google Drive, and it's optional.
 - No injection, graphics or keyboard hooks, and no reading of game memory.
 - Never record the whole screen because a chosen window or game is missing.
-- The app only makes a network request for an upload the user starts, or an update check they can turn off.
-- Secrets go in Windows Credential Manager, never in `config.toml` or a log.
+- Network requests are only made for an upload the user starts, for signing in to Google Drive and uploading to it, and for an update check they can turn off. While Google Drive isn't connected, neither program contacts Google. The app itself does so only while the user signs in.
+- Secrets go in Windows Credential Manager, never in `config.toml` or a log. The address of an unfinished Drive upload works like a password too, but has to survive a restart, so it's in `cloud.json`. It and the user's email address are never logged.
 - The storage limit only deletes clips with `made_by_us`, and never favourites or the newest clip.
 
 ## How it fits together
@@ -55,6 +55,14 @@ Never commit to `main`; it's merged only when the owner says so. The owner runs 
   - `Sources::load` in `render.rs` applies what each clip's own edit hides and mutes. FFmpeg is always told which sound tracks to use: by itself it takes the full mix.
   - An export's details list every clip in it (`made_from`), with what was hidden and could be heard. `FsLibraryStore::private_since` compares that with what those clips hide and mute now, for the library's Copy, sharing an export, and exporting it again. The list follows a rename, and a deleted clip's edit file stays behind, also when the storage limit deletes it.
   - Exports from before that are linked by title in the library scan (`link_old_exports`). Not covered: those that were renamed, or whose original was, and other clips joined into them.
+- **Google Drive** (off until connected): the app signs in, the recorder uploads, and both use the crate `metal-cloud`.
+  - `signin.rs` opens Google's page in the browser and asks only for `drive.file`: the files Metal TV made. The app keeps the refresh token in Credential Manager and sends `DriveChanged`. Disconnecting deletes it, but doesn't revoke it at Google, because that would sign the phone out too.
+  - Signing in needs `GOOGLE_PC_CLIENT_ID` and `GOOGLE_PC_CLIENT_SECRET` in the environment when building. Without them the card says that this copy can't connect.
+  - The recorder's `uploader.rs` has one thread in Windows' background mode, which never holds the engine's lock while it uses the network, a file or the database. It uploads clips made after connecting; right-click sends `UploadClip` for any other. It waits for a full recording, a listed game or a full-screen program, and stops with 2 GB left on Drive.
+  - Each clip is three files: the details and the preview picture first, then the unchanged video in pieces of 8 MB. File IDs are saved before uploading, so trying again never makes a second copy, and a clip is `done` once size and MD5 match. Changed details are sent again, also during a game.
+  - `cloud.json`, beside `config.toml`, has what's on Drive per account. Only the recorder writes it. The app (`metal-ui/drive.rs`) reads it at the start and whenever `DriveStatus::version` changes.
+  - The details file names joined parts by clip ID, because Windows paths have user names in them.
+  - Deleting a clip here leaves its copy on Drive. The storage limit skips clips that are waiting to upload, unless uploads have stopped.
 - **Files of a clip**: `COMPANION_SUFFIXES` in `library.rs`. Rename and delete work from it, so add new kinds there. Deleting moves them to the Recycle Bin, or refuses if Windows can't (`metal-ui/recycle.rs`); only the storage limit deletes for good. The edit file of a clip with hidden parts or muted sound stays behind, so a restored video keeps them.
 - **Updates**: off until `UPDATE_REPO` in `brand.rs` is set. Refused while recording or while a job runs.
 
@@ -75,7 +83,7 @@ metal-daemon.exe --pipe \\.\pipe\metal-tv-test --config C:\temp\test\config.toml
 metal-ui.exe --clips-dir C:\temp\clips --qa-screen viewer
 ```
 
-Screens: `empty`, `library`, `library-list`, `viewer`, `viewer-edit`, `viewer-blur`, `add-clip`, `prep-share`, `jobs`, `storage`, `delete`, `rename`, `quit`, `settings`, `settings-audio`, `settings-hotkeys`, `settings-storage`, `settings-share`, `settings-updates`.
+Screens: `empty`, `library`, `library-list`, `viewer`, `viewer-edit`, `viewer-blur`, `add-clip`, `prep-share`, `jobs`, `storage`, `delete`, `rename`, `quit`, `settings`, `settings-audio`, `settings-hotkeys`, `settings-storage`, `settings-share`, `settings-updates`. The Google Drive card: `drive-none` (this build can't connect), `drive-off`, `drive-browser`, `drive-connecting`, `drive-idle`, `drive-uploading`, `drive-waiting`, `drive-stopped`, `drive-signed-out`, `drive-offline`. While connected: `library-drive`, `delete-drive`, `quit-drive`.
 
 Also run for real on this PC with everything merged: the recorder with a pretend game and voice app, all five hotkeys by real key presses, voice and game separated, and an 80-second export through the app with cuts, a joined clip and blur.
 

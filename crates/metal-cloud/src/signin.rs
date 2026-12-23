@@ -13,3 +13,14 @@ pub(crate) fn client() -> Option<(&'static str, &'static str)> {
     let secret = option_env!("GOOGLE_PC_CLIENT_SECRET").filter(|v| !v.is_empty())?;
     Some((id, secret))
 }
+
+// ---- STUB: `feat/drive-client` has the real one. Take that whole file when merging. ----
+
+/// Signs in with Google in the user's browser, and keeps the sign-in in `secrets`.
+pub fn sign_in(
+    _secrets: &crate::secrets::SecretStore,
+    _open_browser: &dyn Fn(&str) -> Result<(), String>,
+    _keep_waiting: &dyn Fn() -> bool,
+) -> Result<(), String> {
+    Err("Signing in to Google isn't built yet.".into())
+}

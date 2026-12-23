@@ -4,7 +4,7 @@ use metal_core::brand::{APP_NAME, ICON_PNG};
 use metal_ui::app::{ActiveRoute, MetalApp};
 use metal_ui::ipc_client::start_recorder;
 use metal_ui::jobs::Then;
-use metal_ui::qa_seed::seed_qa_clips;
+use metal_ui::qa_seed::{seed_qa_clips, show_qa_drive};
 use metal_ui::startup::{
     is_already_open, keep_running_while_hidden, show_open_copy, start_hidden, WindowMemory,
     MIN_SIZE, TRAY_FLAG, USUAL_SIZE,
@@ -77,6 +77,15 @@ fn main() -> eframe::Result<()> {
             }
 
             if let Some(screen) = qa_screen.as_deref() {
+                // `drive-waiting` shows a state of the Google Drive card. `library-drive`,
+                // `delete-drive` and `quit-drive` are those screens while it's connected.
+                if let Some(state) = screen.strip_prefix("drive-") {
+                    show_qa_drive(&mut app, state, &cc.egui_ctx);
+                    app.route = ActiveRoute::Settings;
+                    app.settings_ui.active_section = SettingsSection::Share;
+                }
+                let on_drive = screen.strip_suffix("-drive");
+                let screen = on_drive.unwrap_or(screen);
                 app.mixer.quiet.store(true, std::sync::atomic::Ordering::Relaxed);
                 match screen {
                     "empty" => {
@@ -173,6 +182,9 @@ fn main() -> eframe::Result<()> {
                         }
                     }
                     _ => {}
+                }
+                if on_drive.is_some() {
+                    show_qa_drive(&mut app, "uploading", &cc.egui_ctx);
                 }
             }
 
