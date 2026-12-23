@@ -328,12 +328,14 @@ fn saving_settings_puts_the_secret_only_in_credential_manager() {
     s.app.route = ActiveRoute::Settings;
     s.app.settings_ui.active_section = SettingsSection::Share;
     s.app.config.share.service = ShareService::Discord;
+    // The button's place depends on it.
+    s.app.drive.available = false;
     s.frame(vec![], false);
     let webhook = format!("https://discord.com/api/webhooks/111/{TOKEN}");
     s.app.settings_ui.secret_draft = Secret(format!(" {webhook}\n"));
     assert!(!format!("{:?}{:?}", s.app.settings_ui, s.app.config).contains(TOKEN));
 
-    s.click(Pos2::new(283.0, 282.0));
+    s.click(Pos2::new(283.0, 368.0));
     let stored = s.app.secrets.load(ShareService::Discord);
     s.app.secrets.delete(ShareService::Discord).unwrap();
     assert_eq!(stored, Ok(Some(Secret(webhook))));

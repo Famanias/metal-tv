@@ -1,59 +1,340 @@
 # Test before release
 
-For the owner to go through once, when the features are done and before the first public release. Add a line here whenever something can only be checked by hand.
+A manual QA checklist for the owner, to go through before the first public release. Add a test here whenever something can only be checked by hand.
 
-## Every day use
+**How to use it:** do the numbered steps, then compare with **Expect**. Tick the box if it matches. If it doesn't, note the test's number and what happened instead.
 
-- [ ] Right-click a clip: Open, Trim, Share, Copy, Show in folder, Rename, Add to collection, Add to favorites, Delete.
-- [ ] Delete a clip, then restore its files from the Recycle Bin: it's back in the library with its tags, note and edits.
-- [ ] Click the status next to the logo and pick another window: the status follows within a few seconds, and a saved clip shows that window.
-- [ ] Type a note on an open clip and close the app straight away with the X. Open the clip again: the note is there.
-- [ ] Copy a clip from the right-click menu and paste it into Discord.
-- [ ] Click the X: Cancel keeps it open. Confirm closes the app and the recorder (check Task Manager).
-- [ ] Close it during a recording: the recording is in the library next time.
-- [ ] Minimise, close and open again: the window keeps its size.
-- [ ] Turn on "Start with Windows", sign out and in again: the recorder is running.
+**Finding your way around**
 
-## In a real game
+- **Library:** the first screen, with all your clips. From an open clip or Settings, click **Library** at the top left to go back.
+- **Clip screen:** click a clip in the library. The video is in the middle, the play controls and timeline are under it, and **AUDIO TRACKS** and **COMPRESS & EXPORT** are at the bottom.
+- **Settings:** the gear at the top right. Its pages are listed on the left. Click **Save Settings** after every change.
+- **Status:** the text next to the logo, such as "Replay Active". It shows in the library and in Settings.
+- **Icons without a name:** hold the mouse over one to see what it's called.
 
-- [ ] F8 saves a clip, F9 starts and stops a recording, F7 takes a screenshot, F10 adds a bookmark.
-- [ ] Without recording, press F10 at something you can recognise, then F8: the clip shows the marker at that moment.
-- [ ] Play with a Discord or TeamSpeak call: game, voice and mic are on separate tracks.
-- [ ] Record for 30 minutes or more: picture and sound still match at the end.
-- [ ] Push-to-talk and the on-screen display, also in a game running as administrator.
-- [ ] Turn on 'Say "Metal, clip that"' and say it ten times, calmly and excitedly, with game sound on speakers and on a headset: count the clips. Then play and talk for an hour without saying it: no clips by themselves.
-- [ ] The same with push-to-talk: it works while the key is held, and not without.
-- [ ] Compare the game's frame rate with Metal TV on and off, and with the on-screen display on.
+The keys below are the defaults: F8 clip, F9 recording, F10 bookmark, F7 screenshot. Yours are in Settings > **Hotkeys**.
 
-## Editing and sharing
+Use clips you can miss for tests that delete or rename.
 
-- [ ] Cut, reorder and join clips, hide part of the picture, and export.
-- [ ] Watch a real clip at 0.25x, 0.5x, 1.5x and 2x: it's smooth, the sound fits the picture, and voices keep their pitch. Save a trim at 0.5x: the new file plays at normal speed.
-- [ ] Use a frame as the thumbnail, then hide part of the picture: the library shows that frame, covered.
-- [ ] Mute the mic, turn the game down and drag the trim, then close the app straight away with the X. Open the clip again: all three are still there.
-- [ ] Export for Discord: the file is under 20 MB and plays there.
-- [ ] Mute the microphone of a clip with your voice in it. Copy in the library is refused. Share it at "Original" and at 20 MB, and listen: no voice.
-- [ ] Export a clip, then hide or mute something in the original. Copying the export from the library is refused.
-- [ ] Make a GIF and paste it somewhere.
-- [ ] Upload a clip to each service you want to offer, and open the link on another device.
+## A. Library
 
-## Installing
+- [ ] **A1. Right-click menu**
+  1. In the library, right-click a clip.
+  - **Expect:** a menu with **Open**, **Trim**, **Share**, **Copy**, **Show in folder**, **Rename**, **Add to collection**, **Add to favorites** and **Delete**.
+  2. Click **Open**, then go back with **Library**. Do the same with **Trim** and **Share**.
+  - **Expect:** Open shows the clip. Trim shows it with the **Split** and **Delete part** buttons. Share shows it with the **Prep & Share** window open.
+  3. Right-click it again and click **Show in folder**.
+  - **Expect:** Explorer opens with the clip's file selected.
 
-- [ ] Install with Setup.exe on a PC without developer tools. No administrator prompt.
-- [ ] Update from one version to the next.
-- [ ] An update is refused while recording and while exporting.
-- [ ] Uninstall: clips and settings stay, and it no longer starts with Windows.
+- [ ] **A2. Rename**
+  1. Right-click a clip and click **Rename**. Type a new name and click **Rename**.
+  - **Expect:** the library shows the new name, and the clip still opens and plays.
 
-## Other PCs
+- [ ] **A3. Favorites**
+  1. Right-click a clip and click **Add to favorites**.
+  2. Click the star at the top of the library (**Show only favorites**).
+  - **Expect:** only favorites are listed. Clicking the star again shows everything.
 
-- [ ] A PC with AMD graphics.
-- [ ] A PC with Intel graphics.
-- [ ] The FFmpeg version that ships with the installer, not the one already on the PC.
+- [ ] **A4. Collections**
+  1. Right-click a clip and click **Add to collection**. Type a name under "New collection" and click **Add**.
+  2. At the top of the library, open **All Collections** and pick that name.
+  - **Expect:** only the clips in that collection are listed.
 
-## Web gallery
+- [ ] **A5. Copy into Discord**
+  1. Right-click a clip that has nothing hidden or muted and is small enough for Discord, and click **Copy**.
+  2. Click in a Discord chat and press Ctrl+V.
+  - **Expect:** Discord attaches the video, and it plays after sending.
 
-- [ ] Run it in Docker behind HTTPS, upload a clip, and watch it from another device without signing in.
+- [ ] **A6. Delete and get it back**
+  1. Open a clip, add a tag and a note, and go back to the library.
+  2. Right-click it, click **Delete**, then **Delete Clip**.
+  - **Expect:** it's gone from the library.
+  3. Open the Windows Recycle Bin, select all files with that clip's name, and restore them.
+  4. Close Metal TV and open it again.
+  - **Expect:** the clip is back, with its tag, note and edits.
 
-## Automatic clips
+## B. Window and status
+
+- [ ] **B1. Choose what to capture**
+  1. In the library, click the status next to the logo.
+  - **Expect:** a menu with **Auto-Detect Active Game Window**, your open windows and your displays.
+  2. Pick another open window.
+  - **Expect:** within a few seconds the status names that window.
+  3. Wait ten seconds, press F8, and open the new clip.
+  - **Expect:** it shows that window.
+  4. Open the menu again and pick **Auto-Detect Active Game Window**, so your games are captured again.
+
+- [ ] **B2. Close with the X**
+  1. Click the X at the top right.
+  - **Expect:** "Shut down Metal TV?" with **Cancel** and **Confirm**.
+  2. Click **Cancel**.
+  - **Expect:** nothing changes.
+  3. Click the X again, then **Confirm**. Open Task Manager.
+  - **Expect:** the window and tray icon are gone, and `metal-ui.exe` and `metal-daemon.exe` aren't running.
+
+- [ ] **B3. Close during a recording**
+  1. Press F9, wait 30 seconds, click the X, then **Confirm**.
+  - **Expect:** the question says your recording is stopped and saved first.
+  2. Open Metal TV again.
+  - **Expect:** the recording is in the library and plays to the end.
+
+- [ ] **B4. Window size**
+  1. Make the window smaller, minimise it, and click it in the taskbar.
+  2. Close Metal TV and open it again.
+  - **Expect:** it's the size you chose, both times. It never opens as a tiny window.
+
+- [ ] **B5. Start with Windows**
+  1. Go to Settings > **Capture & Video**, turn on **Start With Windows**, and click **Save Settings**.
+  2. Sign out of Windows and in again.
+  - **Expect:** the Metal TV icon is in the tray, and clicking it opens the app.
+
+## C. In a real game
+
+Set the capture target to **Auto-Detect Active Game Window** first (see B1).
+
+- [ ] **C1. The four keys**
+  1. Start a game and play for a minute. Press F8.
+  - **Expect:** a "Clip Saved" message in the game.
+  2. Press F7.
+  - **Expect:** "Screenshot Saved", with the picture in the **Screenshots** folder inside your save folder.
+  3. Press F9, play for 30 seconds, press F10, play on for 10 seconds, and press F9 again.
+  - **Expect:** "Bookmark Added" after F10, and "Recording Saved" at the end.
+  4. Open Metal TV.
+  - **Expect:** the clip and the recording are in the library under the game's name. The recording has one orange diamond on its timeline.
+
+- [ ] **C2. A bookmark without recording**
+  1. In the game, without recording, press F10 at a moment you'll recognise.
+  - **Expect:** "Bookmark Added", "Marked for your next clip".
+  2. Press F8 within 30 seconds, and open the new clip.
+  - **Expect:** an orange diamond on the timeline, at that moment.
+  3. Click the diamond, then **Make a clip around this**.
+  - **Expect:** the trim now runs from 20 seconds before it to 10 seconds after it, or to the end of the clip.
+
+- [ ] **C3. Separate sound**
+  1. In Settings > **Audio Tracks**, turn on **Voice Chat** and **Microphone**, and click **Save Settings**.
+  2. Play during a Discord or TeamSpeak call. Talk, let a friend talk, and press F8.
+  3. Open the clip. Under **AUDIO TRACKS**, mute all but one track, and play. Do that for each track.
+  - **Expect:** **Game Audio** has only the game, **Voice Chat** only your friend, and **Microphone** only you.
+
+- [ ] **C4. A long recording**
+  1. Press F9, play for at least 30 minutes, and press F9 again.
+  2. Open the recording and play the last minute.
+  - **Expect:** picture and sound still match, for example at a gunshot.
+
+- [ ] **C5. Push-to-talk**
+  1. In Settings > **Audio Tracks**, turn on **Push-to-Talk**, enter your key at **Hold This Key**, and click **Save Settings**.
+  2. In the game, talk without the key, then while holding it. Press F8 and listen to the clip.
+  - **Expect:** only what you said while holding the key.
+  3. Do the same in a game that runs as administrator.
+  - **Expect:** the same. If your voice is missing, note which game it was.
+
+- [ ] **C6. Status on screen**
+  1. In Settings > **Audio Tracks**, turn on **Show Status While Playing**, pick a corner, and click **Save Settings**.
+  2. Start a game in borderless or windowed mode.
+  - **Expect:** a small box in that corner says REPLAY, with a microphone next to it.
+  3. Press F9, then F10.
+  - **Expect:** it says REC with the time, and counts the bookmark.
+  4. Press F9 again and watch the recording.
+  - **Expect:** the box isn't in the video.
+  5. Do step 2 in a game that runs as administrator.
+  - **Expect:** the box shows there too.
+
+- [ ] **C7. "Metal, clip that"**
+  1. In Settings > **Audio Tracks**, turn on **Say "Metal, clip that" to Save a Clip**, and click **Save Settings**.
+  2. In a game, say it ten times with 15 seconds in between, some calmly and some excitedly. Do it once with sound on speakers and once with a headset.
+  - **Expect:** "Clip Saved" each time. Write down how many of the ten worked.
+  3. Play and talk for an hour without saying it.
+  - **Expect:** no clips by themselves.
+  4. Turn on **Push-to-Talk** and say it with the key held, then without.
+  - **Expect:** it works only while the key is held.
+
+- [ ] **C8. Frame rate**
+  1. Note the game's frame rate at the same spot three times: with Metal TV closed, with it open, and with **Show Status While Playing** on.
+  - **Expect:** hardly any difference. Write down the three numbers.
+
+## D. Editing
+
+- [ ] **D1. Simple trim**
+  1. Open a clip and drag the orange handles at both ends of the timeline inwards. Click **Save Trim**.
+  - **Expect:** "Saved to your exports folder". The library shows a new clip marked **EXPORT**, with only the part you kept. The original is still whole.
+
+- [ ] **D2. Cut, reorder and join**
+  1. Open a clip and click the scissors under the video (**Split, reorder and join clips**).
+  2. Click on the timeline and click **Split**. Do that at two places.
+  - **Expect:** "3 parts" next to the timeline buttons.
+  3. Click the middle part, then **Delete part**. Click the last part, then the arrow **Move this part earlier**.
+  4. Click **Add clip** and pick another clip.
+  5. Play it, then click **Save Edit**.
+  - **Expect:** the new file has the same parts in the same order, without a gap in the sound. Ctrl+Z takes back the last change.
+
+- [ ] **D3. Hide part of the picture**
+  1. Open a clip and click the crossed-out eye (**Hide parts of the picture**). Drag a box over a name in the picture and choose **Solid box**. Click **Done**.
+  2. Click **Save Trim** and open the new file from the library.
+  - **Expect:** the name is covered during the whole video, also in the thumbnail.
+
+- [ ] **D4. Playback speed**
+  1. Open a clip with voices, and pick 0.25x, 0.5x, 1.5x and 2x in the speed list next to the play buttons.
+  - **Expect:** it plays smoothly, the sound fits the picture, and voices don't get higher or lower.
+  2. Set 0.5x and click **Save Trim**. Open the new file.
+  - **Expect:** it plays at normal speed.
+
+- [ ] **D5. Thumbnail**
+  1. Open a clip, stop at a frame you like, and click the picture icon (**Use as thumbnail**).
+  - **Expect:** "Thumbnail changed", and the library shows that frame.
+  2. Open it again and hide part of that frame (see D3). Go back to the library.
+  - **Expect:** the same frame, with that part covered.
+
+- [ ] **D6. Everything is remembered**
+  1. Open a clip. Under **AUDIO TRACKS**, mute the microphone and turn the game down. Drag a trim handle, and type something at "Add a note".
+  2. Straight away click the X, then **Confirm**.
+  3. Open Metal TV and the same clip.
+  - **Expect:** mute, volume, trim and note are as you left them.
+
+- [ ] **D7. GIF**
+  1. Open a clip, trim it to about 5 seconds, click **GIF**, then **Copy as GIF (works everywhere)**.
+  - **Expect:** "GIF copied. Paste it with Ctrl+V."
+  2. Paste it into Discord.
+  - **Expect:** it moves by itself.
+
+## E. Sharing
+
+- [ ] **E1. Small enough for Discord**
+  1. Open a clip and click **Prep & Share**. Pick **Discord** and click **Compress & Copy Video**.
+  - **Expect:** "Video copied. Paste it with Ctrl+V."
+  2. Paste it into Discord.
+  - **Expect:** Discord takes it (under 20 MB), and it plays there.
+
+- [ ] **E2. Muted sound stays private**
+  1. Open a clip with your voice in it and mute **Microphone**. Go back to the library, right-click it, and click **Copy**.
+  - **Expect:** it's refused: "Sound in this clip is muted, so the original can't be copied. Use Share instead."
+  2. Right-click it, click **Share**, set **Target Limit** to **Original**, and click **Compress & Copy Video**. Paste it into a folder and listen to all of it.
+  3. Do the same with **20 MB**.
+  - **Expect:** your voice is in neither file.
+
+- [ ] **E3. Older exports follow**
+  1. Open a clip with nothing hidden or muted, and click **Save Trim**.
+  2. In the original, mute a track or hide part of the picture.
+  3. In the library, right-click the **EXPORT** and click **Copy**.
+  - **Expect:** it's refused, because something in it was hidden or muted since it was made.
+
+- [ ] **E4. Upload and link.** For each service you want to offer:
+  1. In Settings > **Sharing**, pick the service, fill in its fields, and click **Save Settings**.
+  - **Expect:** "Settings saved and synced."
+  2. Open a clip, click **Prep & Share**, then the button that starts with **Upload to**.
+  - **Expect:** progress, then "Link copied."
+  3. Open the link on your phone. A Discord link only works for members of that server.
+  - **Expect:** the clip plays.
+
+## F. Installing
+
+How to make the installer is in [release.md](release.md).
+
+- [ ] **F1. Install**
+  1. On a PC without developer tools, run `Setup.exe`.
+  - **Expect:** no administrator prompt, and Metal TV opens. Windows may warn about an unknown publisher as long as it isn't signed.
+  2. Save a clip, trim it and export it.
+  - **Expect:** it all works, with the FFmpeg that came with the installer.
+
+- [ ] **F2. Update**
+  1. With an older version installed, go to Settings > **Updates** and click **Check Now**.
+  - **Expect:** it downloads, and a bar at the bottom offers **Restart and Update**.
+  2. Start a recording and look at that button. Then stop it, start an export, and look again.
+  - **Expect:** it can't be clicked. It says "Stop the recording first", then "Wait for the export to finish".
+  3. When both are done, click **Restart and Update**.
+  - **Expect:** Metal TV comes back with the new version number, and your clips and settings are still there.
+
+- [ ] **F3. Uninstall**
+  1. Uninstall Metal TV in the Windows settings, and restart the PC.
+  - **Expect:** Metal TV doesn't start. Your clips are still in their folder.
+  2. Install it again.
+  - **Expect:** your settings are back.
+
+## G. Other PCs
+
+- [ ] **G1. AMD graphics:** do C1, D1 and E1 on a PC with an AMD graphics card.
+  - **Expect:** the same results, and Metal TV doesn't slow the game down much.
+- [ ] **G2. Intel graphics:** the same on a PC with only Intel graphics.
+
+## H. Web gallery
+
+- [ ] **H1. Your own server**
+  1. Set it up with Docker behind HTTPS, as [its guide](../gallery/README.md) says.
+  2. In Settings > **Sharing**, pick **Web Server**. Enter the address, ending in `/upload`, and the token. Click **Save Settings**.
+  3. Upload a clip as in E4, and open the link on a phone that isn't signed in.
+  - **Expect:** the clip plays.
+  4. On that phone, open the server's address without the rest of the link.
+  - **Expect:** it asks for a password, and doesn't list any clips.
+
+## I. Google Drive
+
+Do I1 first; the others need it. Use a Google account you can sign in to on your phone too.
+
+- [ ] **I1. Connect**
+  1. Go to Settings > **Sharing** and read the **GOOGLE DRIVE** box.
+  - **Expect:** it says new clips are uploaded in full quality, that only you can see them, and that the original still has the parts you've hidden.
+  2. Click **Connect Google Drive**.
+  - **Expect:** Google's page opens in your browser, and Metal TV shows **Cancel**.
+  3. Click **Cancel**.
+  - **Expect:** **Connect Google Drive** is back.
+  4. Click it again, choose your account, and allow access.
+  - **Expect:** the browser says to go back to Metal TV. The box shows your address and "Everything is uploaded."
+
+- [ ] **I2. A new clip uploads by itself**
+  1. With no game open, save a clip with F8, and go to Settings > **Sharing**.
+  - **Expect:** "Uploading" with the clip's name and a percentage, then "Everything is uploaded."
+  2. Open drive.google.com and look in the **Metal TV** folder.
+  - **Expect:** the clip is there and plays.
+  3. In the library, right-click the clip.
+  - **Expect:** "On Google Drive" in grey, which can't be clicked.
+
+- [ ] **I3. Older clips, exports and recordings**
+  1. Record for 30 seconds with F9, and export a clip with **Save Trim**.
+  - **Expect:** neither uploads by itself.
+  2. Right-click the recording and click **Upload to Google Drive**. Do the same with the export and with a clip from before I1.
+  - **Expect:** "Added to your Google Drive uploads." each time, and all three arrive on Drive.
+
+- [ ] **I4. It waits while you play**
+  1. Start uploading a big recording as in I3. While it uploads, start a game.
+  - **Expect:** Settings > **Sharing** says it's waiting until your game closes, with the number of clips left.
+  2. Minimise the game.
+  - **Expect:** it still waits.
+  3. Close the game.
+  - **Expect:** the upload goes on where it was, not from 0%.
+
+- [ ] **I5. Losing the internet, and restarting**
+  1. During a big upload, turn off the internet for a minute and turn it on again.
+  - **Expect:** it goes on by itself where it was.
+  2. During the upload, click the X.
+  - **Expect:** the question says how many clips are still to upload, and that it goes on next time.
+  3. Click **Confirm**, restart the PC, and open Metal TV.
+  - **Expect:** it goes on where it was. In the end the clip is on Drive once, not twice.
+
+- [ ] **I6. Changed details**
+  1. Rename a clip that's on Drive, and give it a tag.
+  - **Expect:** within a few minutes, the clip's details file on Drive has a new "last modified" time. The video isn't uploaded again.
+
+- [ ] **I7. Delete**
+  1. Right-click a clip that's on Drive and click **Delete**.
+  - **Expect:** the question says the copy on Google Drive stays there.
+  2. Click **Delete Clip**.
+  - **Expect:** it's gone from the library, and still on Drive.
+
+- [ ] **I8. The sign-in stops working**
+  1. At myaccount.google.com, under your connections to other apps, remove Metal TV. Then save a clip.
+  - **Expect:** a message at the bottom says uploads stopped and that you should connect again. The **GOOGLE DRIVE** box shows **Connect Again**.
+  2. Click **Connect Again** and sign in.
+  - **Expect:** the clip uploads. Clips that were on Drive already aren't uploaded again.
+
+- [ ] **I9. Disconnect**
+  1. Click **Disconnect**.
+  - **Expect:** it says what's on Google Drive stays there, and **Connect Google Drive** is back.
+  2. Save a clip and wait a few minutes.
+  - **Expect:** it isn't on Drive. Right-clicking a clip doesn't offer to upload it.
+
+- [ ] **I10. Drive is almost full.** Only if you have an account with less than 2 GB left.
+  1. Connect it and save a clip.
+  - **Expect:** the box says uploads stopped because Drive is almost full, and nothing is uploaded.
+
+## J. Automatic clips
 
 To be filled in per game as each one is built.

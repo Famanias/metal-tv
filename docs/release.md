@@ -13,6 +13,8 @@ Nothing here has run for real yet: no release has been made, and the workflows h
 
 ## Make a release
 
+Before the first release with Google Drive: add `GOOGLE_PC_CLIENT_ID` and `GOOGLE_PC_CLIENT_SECRET` to the repository's Actions secrets, and publish the Google project. In test mode, every sign-in stops working after 7 days.
+
 1. Set the new `version` in `Cargo.toml`, run `cargo check` to update `Cargo.lock`, and commit.
 2. Push a matching tag by hand: `git tag v0.2.0`, then `git push origin v0.2.0`. Nothing else starts a release.
 3. The Release workflow runs the tests, builds, packs, and uploads a **draft** release.

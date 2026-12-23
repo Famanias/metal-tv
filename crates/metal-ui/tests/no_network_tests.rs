@@ -3,9 +3,9 @@
 use metal_core::share::{ShareConfig, ShareService};
 use metal_ui::app::{ActiveRoute, MetalApp};
 use metal_ui::jobs::{Desktop, JobQueue, JobState, Then};
-use metal_ui::qa_seed::seed_qa_clips;
+use metal_ui::qa_seed::{seed_qa_clips, show_qa_drive};
 use metal_ui::share::http::requests_sent;
-use metal_ui::share::secrets::{Secret, SecretStore};
+use metal_ui::share::secrets::{Secret, SecretKind, SecretStore};
 use metal_ui::views::details::ClipEdit;
 use metal_ui::views::settings::SettingsSection;
 use std::time::Duration;
@@ -95,5 +95,20 @@ fn nothing_is_requested_unless_an_upload_is_started() {
     let ready = app.share_problem.is_none();
     app.secrets.delete(ShareService::Http).unwrap();
     assert!(ready, "{:?}", app.share_problem);
+    assert_eq!(requests_sent(), 0);
+
+    // Nor does Google Drive, connected or not: only the recorder uploads.
+    assert!(!app.drive.connected, "off by default");
+    app.secrets.save(SecretKind::GoogleDrive, &Secret("made-up".into())).unwrap();
+    show_qa_drive(&mut app, "uploading", &ctx);
+    use_every_screen(&mut app, &ctx);
+    app.route = ActiveRoute::Settings;
+    app.settings_ui.active_section = SettingsSection::Share;
+    for state in ["off", "signed-out", "offline"] {
+        show_qa_drive(&mut app, state, &ctx);
+        let _ = ctx.run(egui::RawInput::default(), |c| app.render_ui(c));
+    }
+    assert!(!app.drive.is_waiting(), "it signs in only when asked");
+    app.secrets.delete(SecretKind::GoogleDrive).unwrap();
     assert_eq!(requests_sent(), 0);
 }

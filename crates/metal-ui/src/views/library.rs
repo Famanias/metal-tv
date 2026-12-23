@@ -12,6 +12,7 @@ use egui::{
     vec2, Color32, CornerRadius, FontId, Margin, Pos2, Rect, RichText, Sense, Stroke, StrokeKind,
     TextureHandle, Ui, WidgetInfo, WidgetType,
 };
+use metal_cloud::state::CloudState;
 use metal_core::library::FsLibraryStore;
 use metal_core::models::ClipMetadata;
 use std::collections::{BTreeSet, HashMap};
@@ -65,6 +66,7 @@ pub enum LibraryAction {
     ShowInFolder(String),
     Rename(String),
     AddToCollection(String),
+    UploadToDrive(String),
     Delete(String),
     OpenStorageModal,
 }
@@ -397,14 +399,16 @@ fn favorite_star(ui: &Ui, clip: &ClipMetadata, card: &egui::Response, center: Po
     resp.on_hover_text(tip).clicked()
 }
 
-fn menu_item(ui: &mut Ui, icon: VectorIcon, text: &str) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(vec2(MENU_W, 30.0), Sense::click());
-    resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, text));
-    let lit = resp.hovered() || resp.has_focus();
+fn menu_item(ui: &mut Ui, icon: VectorIcon, text: &str, enabled: bool) -> bool {
+    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let (rect, resp) = ui.allocate_exact_size(vec2(MENU_W, 30.0), sense);
+    resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, text));
+    let lit = enabled && (resp.hovered() || resp.has_focus());
     if lit {
         ui.painter().rect_filled(rect, 6.0, BG_HOVER);
     }
     let (icon_color, text_color) = match (icon, lit) {
+        _ if !enabled => (TEXT_MUTED, TEXT_MUTED),
         (VectorIcon::Trash, _) => (STATUS_DANGER, STATUS_DANGER),
         (_, true) => (TEXT_PRIMARY, TEXT_PRIMARY),
         (_, false) => (TEXT_SECONDARY, TEXT_PRIMARY),
@@ -420,8 +424,9 @@ fn menu_item(ui: &mut Ui, icon: VectorIcon, text: &str) -> bool {
     resp.clicked()
 }
 
-/// What can be done with a clip without opening it first.
-fn clip_menu(ui: &mut Ui, clip: &ClipMetadata) -> LibraryAction {
+/// What can be done with a clip without opening it first. `drive` is what's on Google Drive, if
+/// it's connected.
+fn clip_menu(ui: &mut Ui, clip: &ClipMetadata, drive: Option<&CloudState>) -> LibraryAction {
     ui.spacing_mut().item_spacing.y = 2.0;
     let (star, favorite) = favorite_look(clip.favorite);
     type Make = fn(String) -> LibraryAction;
@@ -446,8 +451,15 @@ fn clip_menu(ui: &mut Ui, clip: &ClipMetadata) -> LibraryAction {
             ui.add(egui::Separator::default().spacing(8.0));
         }
         for (icon, text, make) in group {
-            if menu_item(ui, *icon, text) {
+            if menu_item(ui, *icon, text, true) {
                 action = make(clip.id.clone());
+            }
+        }
+        if let Some(drive) = drive.filter(|_| i == 1) {
+            let there = drive.has_video(&clip.id);
+            let text = if there { "On Google Drive" } else { "Upload to Google Drive" };
+            if menu_item(ui, VectorIcon::HardDrive, text, !there) {
+                action = LibraryAction::UploadToDrive(clip.id.clone());
             }
         }
     }
@@ -470,9 +482,10 @@ fn clicked_action(
     card: &egui::Response,
     star: bool,
     filter: &mut LibraryFilterState,
+    drive: Option<&CloudState>,
 ) -> LibraryAction {
     let mut picked = LibraryAction::None;
-    card.context_menu(|ui| picked = clip_menu(ui, clip));
+    card.context_menu(|ui| picked = clip_menu(ui, clip, drive));
     filter.menu_open |= card.context_menu_opened();
     if !matches!(picked, LibraryAction::None) || filter.closing_menu {
         picked
@@ -496,6 +509,7 @@ fn clip_card(
     width: f32,
     filter: &mut LibraryFilterState,
     thumbs: &mut HashMap<PathBuf, TextureHandle>,
+    drive: Option<&CloudState>,
 ) -> LibraryAction {
     let thumb_h = (width * 9.0 / 16.0).round();
     let (rect, resp) = card_response(ui, clip, vec2(width, thumb_h + CARD_FOOTER_H));
@@ -541,7 +555,7 @@ fn clip_card(
         .rect_stroke(rect, 8.0, card_border(&resp, selected), StrokeKind::Inside);
     let star = thumb.right_top() + vec2(-22.0, 22.0);
     let star = favorite_star(ui, clip, &resp, star, true);
-    clicked_action(clip, &resp, star, filter)
+    clicked_action(clip, &resp, star, filter, drive)
 }
 
 fn clip_row(
@@ -549,6 +563,7 @@ fn clip_row(
     clip: &ClipMetadata,
     filter: &mut LibraryFilterState,
     thumbs: &mut HashMap<PathBuf, TextureHandle>,
+    drive: Option<&CloudState>,
 ) -> LibraryAction {
     let (rect, resp) = card_response(ui, clip, vec2(ui.available_width(), LIST_ROW_H));
     let selected = filter.selected_clip_id.as_ref() == Some(&clip.id);
@@ -595,7 +610,7 @@ fn clip_row(
 
     ui.painter()
         .rect_stroke(rect, 6.0, card_border(&resp, selected), StrokeKind::Inside);
-    clicked_action(clip, &resp, star, filter)
+    clicked_action(clip, &resp, star, filter, drive)
 }
 
 fn show_no_matches(ui: &mut Ui, filter: &mut LibraryFilterState) {
@@ -621,6 +636,7 @@ pub fn show_library_grid(
     clips: &[&ClipMetadata],
     filter: &mut LibraryFilterState,
     thumbs: &mut HashMap<PathBuf, TextureHandle>,
+    drive: Option<&CloudState>,
 ) -> LibraryAction {
     if clips.is_empty() {
         show_no_matches(ui, filter);
@@ -656,9 +672,9 @@ pub fn show_library_grid(
                 ui.horizontal(|ui| {
                     for clip in &clips[start..end] {
                         let picked = if filter.grid_mode {
-                            clip_card(ui, clip, grid_card_width(avail_w, cols), filter, thumbs)
+                            clip_card(ui, clip, grid_card_width(avail_w, cols), filter, thumbs, drive)
                         } else {
-                            clip_row(ui, clip, filter, thumbs)
+                            clip_row(ui, clip, filter, thumbs, drive)
                         };
                         if !matches!(picked, LibraryAction::None) {
                             action = picked;

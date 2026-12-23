@@ -73,6 +73,9 @@ jobs:
           --repoUrl "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY" --channel win --outputDir target/package/releases
 
       - name: Build and pack
+        env: # The Google client. Without it, the app says it can't connect to Google Drive.
+          GOOGLE_PC_CLIENT_ID: ${{ secrets.GOOGLE_PC_CLIENT_ID }}
+          GOOGLE_PC_CLIENT_SECRET: ${{ secrets.GOOGLE_PC_CLIENT_SECRET }}
         run: >
           packaging/package.ps1 -Tag $env:GITHUB_REF_NAME -Vpk "$env:RUNNER_TEMP/vpk/vpk"
           -FfmpegDir "$env:RUNNER_TEMP/ffmpeg/$env:FFMPEG_NAME/bin"

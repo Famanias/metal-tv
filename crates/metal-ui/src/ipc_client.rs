@@ -3,6 +3,7 @@ use crate::win_shell::spawn_sibling_daemon;
 use metal_core::brand::IPC_PIPE_NAME;
 use metal_core::ipc::{send_request, IpcRequest, IpcResponse};
 use metal_core::models::{CaptureState, CaptureStatus, CaptureTargets};
+use std::cell::Cell;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -102,10 +103,13 @@ struct SharedDaemonState {
     targets_version: u64,
 }
 
+/// What the recorder answered, or why it couldn't be reached.
+type Answer = Result<IpcResponse, String>;
+
 /// Non-blocking background daemon poller so the `eframe` UI thread NEVER blocks on named-pipe I/O.
 pub struct BackgroundDaemonClient {
     state: Arc<Mutex<SharedDaemonState>>,
-    tx: Option<Sender<IpcRequest>>,
+    tx: Option<Sender<(IpcRequest, Option<Sender<Answer>>)>>,
 }
 
 impl Default for BackgroundDaemonClient {
@@ -129,6 +133,16 @@ impl BackgroundDaemonClient {
         }
     }
 
+    /// Like `disabled`, but shows this status. For tests and QA screens.
+    pub fn pretending(status: CaptureStatus) -> Self {
+        let client = Self::disabled();
+        if let Ok(mut state) = client.state.lock() {
+            state.online = true;
+            state.status = status;
+        }
+        client
+    }
+
     pub fn is_enabled(&self) -> bool {
         self.tx.is_some()
     }
@@ -141,12 +155,26 @@ impl BackgroundDaemonClient {
             targets_version: 0,
         }));
         let state_bg = Arc::clone(&state);
-        let (tx, rx): (Sender<IpcRequest>, Receiver<IpcRequest>) = mpsc::channel();
+        let (tx, rx) = mpsc::channel::<(IpcRequest, Option<Sender<Answer>>)>();
 
         std::thread::spawn(move || {
             let client = DaemonIpcClient::new(pipe_name);
             let mut need_initial_targets = true;
             let mut version_checked = false;
+            // Whether the recorder still has to hear that the Google sign-in changed.
+            let untold = Cell::new(false);
+            let pass_on = |req: IpcRequest, reply: Option<Sender<Answer>>| {
+                let answer = client.send(&req);
+                if req == IpcRequest::DriveChanged {
+                    untold.set(answer.is_err());
+                }
+                if let Some(reply) = reply {
+                    let _ = reply.send(answer.clone());
+                }
+                if let Ok(resp) = answer {
+                    Self::apply_response(&state_bg, resp);
+                }
+            };
 
             loop {
                 if !version_checked {
@@ -154,10 +182,8 @@ impl BackgroundDaemonClient {
                 }
 
                 // Drain any queued commands (including UpdateConfig and ListTargets)
-                while let Ok(req) = rx.try_recv() {
-                    if let Ok(resp) = client.send(&req) {
-                        Self::apply_response(&state_bg, resp);
-                    }
+                while let Ok((req, reply)) = rx.try_recv() {
+                    pass_on(req, reply);
                 }
 
                 // Poll status in background
@@ -166,6 +192,9 @@ impl BackgroundDaemonClient {
                         if let Ok(mut guard) = state_bg.lock() {
                             guard.online = true;
                             guard.status = *status;
+                        }
+                        if untold.get() {
+                            pass_on(IpcRequest::DriveChanged, None);
                         }
                         if need_initial_targets {
                             if let Ok(resp) = client.send(&IpcRequest::ListTargets) {
@@ -184,11 +213,7 @@ impl BackgroundDaemonClient {
 
                 // Wait up to 2s, waking immediately if a command arrives
                 match rx.recv_timeout(Duration::from_secs(2)) {
-                    Ok(req) => {
-                        if let Ok(resp) = client.send(&req) {
-                            Self::apply_response(&state_bg, resp);
-                        }
-                    }
+                    Ok((req, reply)) => pass_on(req, reply),
                     Err(mpsc::RecvTimeoutError::Timeout) => {}
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 }
@@ -236,13 +261,22 @@ impl BackgroundDaemonClient {
 
     pub fn refresh_targets(&self) {
         if let Some(tx) = &self.tx {
-            let _ = tx.send(IpcRequest::ListTargets);
+            let _ = tx.send((IpcRequest::ListTargets, None));
         }
     }
 
     pub fn send_async(&self, req: IpcRequest) {
         if let Some(tx) = &self.tx {
-            let _ = tx.send(req);
+            let _ = tx.send((req, None));
         }
+    }
+
+    /// Like `send_async`, for when the answer matters.
+    pub fn ask(&self, req: IpcRequest) -> Receiver<Answer> {
+        let (reply, answer) = mpsc::channel();
+        if let Some(tx) = &self.tx {
+            let _ = tx.send((req, Some(reply)));
+        }
+        answer
     }
 }

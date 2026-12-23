@@ -1,6 +1,11 @@
+use crate::app::MetalApp;
+use crate::ipc_client::BackgroundDaemonClient;
 use chrono::{Duration, Utc};
+use metal_cloud::state::{AccountState, CloudClip, CloudState};
 use metal_core::library::FsLibraryStore;
-use metal_core::models::{AudioTrack, ClipMetadata, SessionEvent};
+use metal_core::models::{
+    AudioTrack, CaptureStatus, ClipMetadata, DriveActivity, DriveStatus, SessionEvent,
+};
 use metal_core::traits::LibraryStore;
 use std::path::Path;
 
@@ -65,6 +70,56 @@ pub fn seed_qa_clips(dir: &Path) -> Result<Vec<ClipMetadata>, String> {
     }
 
     Ok(created)
+}
+
+/// Shows Google Drive in one of its states, with an account that doesn't exist. The first clip is
+/// on Drive. Contacts nobody.
+pub fn show_qa_drive(app: &mut MetalApp, state: &str, ctx: &egui::Context) {
+    let activity = match state {
+        "idle" => DriveActivity::Idle,
+        "uploading" => {
+            DriveActivity::Uploading { title: "Ascent 1v4 Clutch".into(), percent: 42 }
+        }
+        "waiting" => DriveActivity::Waiting { why: "until your game closes".into() },
+        "stopped" => DriveActivity::Stopped {
+            why: "Google Drive is almost full. Free up some space, and uploads go on by themselves.".into(),
+        },
+        "signed-out" => DriveActivity::SignedOut,
+        _ => DriveActivity::Off,
+    };
+    let email = "player@example.com".to_owned();
+    app.drive.available = state != "none";
+    app.drive.connected = !matches!(state, "none" | "off" | "browser");
+    if app.drive.connected {
+        let done = CloudClip { done: true, ..Default::default() };
+        let clips = app.clips.first().map(|c| (c.id.clone(), done)).into_iter().collect();
+        let account =
+            AccountState { email: email.clone(), since: Utc::now(), folder: None, clips };
+        app.drive.cloud = CloudState {
+            current: Some("qa".into()),
+            accounts: [("qa".to_owned(), account)].into(),
+            ..Default::default()
+        };
+        if state != "offline" {
+            let left = if matches!(state, "idle" | "connecting") { 0 } else { 3 };
+            let drive = DriveStatus { email: Some(email), activity, left, version: 0 };
+            app.ipc = BackgroundDaemonClient::pretending(CaptureStatus {
+                drive,
+                clip_hotkey_ok: true,
+                record_hotkey_ok: true,
+                ..Default::default()
+            });
+        }
+    }
+    if state == "browser" {
+        app.drive.sign_in = |_, _, keep_waiting| {
+            while keep_waiting() {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            Err("Cancelled".into())
+        };
+        app.drive.connect(&app.secrets, ctx);
+    }
 }
 
 fn write_placeholder_thumb(path: &Path, accent: [u8; 3]) -> Result<(), String> {

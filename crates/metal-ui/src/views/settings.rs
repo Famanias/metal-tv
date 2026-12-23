@@ -1,9 +1,11 @@
+use crate::drive::DriveLink;
 use crate::icons::{icon_button, paint_icon, VectorIcon};
 use crate::share::secrets::Secret;
 use crate::theme::{
     mono, semibold, ACCENT_AMBER, BG_CONTROL, BG_HOVER, TEXT_MUTED,
     TEXT_PRIMARY, TEXT_SECONDARY,
 };
+use crate::views::drive_card::show_drive_card;
 use crate::views::ingame_settings::{show_hotkeys_card, show_hud_card, show_mic_card};
 use crate::views::share_settings::show_share_card;
 use crate::updates::{UpdateStatus, Updates};
@@ -122,6 +124,9 @@ pub enum SettingsAction {
     BrowseFolder,
     RefreshTargets,
     RemoveShareSecret,
+    ConnectDrive,
+    CancelDrive,
+    DisconnectDrive,
     CheckForUpdates,
     InstallUpdate,
 }
@@ -194,6 +199,7 @@ pub fn show_settings_rail(ui: &mut Ui, state: &mut SettingsUiState) {
     });
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn show_settings(
     ui: &mut Ui,
     config: &mut AppConfig,
@@ -202,6 +208,7 @@ pub fn show_settings(
     daemon_online: bool,
     updates: &Updates,
     update_blocker: Option<&str>,
+    drive: &DriveLink,
 ) -> SettingsAction {
     let mut action = SettingsAction::None;
 
@@ -233,6 +240,8 @@ pub fn show_settings(
                 SettingsSection::Hotkeys => show_hotkeys_card(ui, config, status, daemon_online),
                 SettingsSection::Storage => show_storage_card(ui, config, &mut action),
                 SettingsSection::Share => {
+                    show_drive_card(ui, drive, &status.drive, daemon_online, &mut action);
+                    ui.add_space(8.0);
                     show_share_card(ui, &mut config.share, state, &mut action);
                 }
                 SettingsSection::Updates => {
