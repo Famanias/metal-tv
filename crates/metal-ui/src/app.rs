@@ -351,9 +351,12 @@ impl MetalApp {
             return false;
         };
         let path = self.clips[idx].file_path.clone();
-        if matches!(edit, ClipEdit::Title(_)) && self.jobs.needs(&path) {
-            self.notice = Some("Rename this clip once its export has finished.".into());
-            return false;
+        if matches!(edit, ClipEdit::Title(_)) {
+            if self.jobs.needs(&path) {
+                self.notice = Some("Rename this clip once its export has finished.".into());
+                return false;
+            }
+            self.keep_edit();
         }
         let result = if let ClipEdit::Title(title) = &edit {
             // Release the file before renaming it. The viewer opens it again on the next frame.
@@ -400,6 +403,7 @@ impl MetalApp {
 
     pub fn open_clip_viewer(&mut self, clip_id: &str) {
         self.keep_note();
+        self.keep_edit();
         if let Some(idx) = self.clips.iter().position(|c| c.id == clip_id) {
             // If duration hasn't been probed yet, probe immediately so Viewer never loops at 0.2s/0.5s
             if self.clips[idx].duration_secs <= 0.0 {
@@ -424,12 +428,12 @@ impl MetalApp {
             let mut viewer = ViewerState::for_clip(&clip);
             match EditList::load(&clip.file_path) {
                 Ok(edit) => {
+                    viewer.restore(edit.clone());
                     // Joined clips can have tracks this one doesn't.
                     let joined = edit.segments.iter().map(|s| &s.source);
                     let joined: Vec<&PathBuf> = joined.collect();
                     let others = self.clips.iter().filter(|c| joined.contains(&&c.file_path));
                     others.for_each(|other| viewer.hear(other));
-                    viewer.edit = edit.clone();
                     viewer.saved_edit = Some(edit);
                 }
                 Err(_) => {
@@ -511,7 +515,16 @@ impl MetalApp {
         }
     }
 
-    /// Keeps the open clip's cuts and blur beside it as they change.
+    /// Saves the open clip's edit if that hasn't happened yet, like halfway through a drag.
+    fn keep_edit(&mut self) {
+        let open = self.viewer.as_ref().map(|vs| &vs.clip_id);
+        let clip = self.clips.iter().find(|c| Some(&c.id) == open).cloned();
+        if let Some(clip) = clip {
+            self.save_edit(&clip);
+        }
+    }
+
+    /// Keeps the open clip's edit beside it as it changes.
     fn save_edit(&mut self, clip: &ClipMetadata) {
         let Some(vs) = self.viewer.as_mut() else { return };
         let edit = vs.edit_to_save(clip);
@@ -730,12 +743,6 @@ impl MetalApp {
                     .find(|c| c.file_path == updated.file_path)
                 {
                     copy_file_details(existing, &updated);
-                    // If this clip is currently open in Viewer with an old 0s duration, update trim_end
-                    if let Some(vs) = self.viewer.as_mut() {
-                        if vs.clip_id == existing.id && vs.trim_end_secs < 1.0 && existing.duration_secs > 1.0 {
-                            vs.trim_end_secs = existing.duration_secs;
-                        }
-                    }
                 }
             }
         }
@@ -948,7 +955,14 @@ impl MetalApp {
                         if !ready.is_some_and(|p| p.is_same_clip(&clip.file_path)) {
                             self.open_player(&clip);
                         }
-                        self.save_edit(&clip);
+                        if let Some(vs) = self.viewer.as_mut() {
+                            vs.follow_length(&clip);
+                        }
+                        // A drag is saved once, when the button is released.
+                        let dragging = ctx.input(|i| i.pointer.any_down());
+                        if !dragging {
+                            self.save_edit(&clip);
+                        }
                         let (Some(vs), Some(player)) = (self.viewer.as_mut(), self.player.as_mut())
                         else {
                             return;
@@ -1016,7 +1030,9 @@ impl MetalApp {
                             ViewerAction::OpenPrepShare => self.open_share(),
                             ViewerAction::TogglePlay | ViewerAction::None => {}
                         }
-                        self.save_edit(&clip);
+                        if !dragging {
+                            self.save_edit(&clip);
+                        }
                         if let Some(edit) = edit {
                             self.edit_clip(&clip.id, edit);
                         }
@@ -1207,6 +1223,10 @@ impl MetalApp {
             }
         }
 
+        if !matches!(self.route, ActiveRoute::Viewer(_)) {
+            self.keep_edit();
+        }
+
         if let Some(id) = self.pending_delete.clone() {
             match self.clips.iter().find(|c| c.id == id).cloned() {
                 Some(clip) => match show_delete_modal(ctx, &clip) {
@@ -1287,6 +1307,7 @@ impl eframe::App for MetalApp {
     /// Closing the window, in any way, closes the recorder too.
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.keep_note();
+        self.keep_edit();
         if self.ipc.is_enabled() && recorder_running() {
             shut_down_recorder(DaemonIpcClient::default(), Duration::from_secs(2));
         }

@@ -3,7 +3,9 @@
 use crate::audio_player::MAX_TRACKS;
 use crate::playback::{Source, Timeline};
 use crate::views::viewer::ViewerState;
-use metal_core::edit::{locate, snap_to_frame, total_duration, EditList, FrameShape, Segment};
+use metal_core::edit::{
+    locate, snap_to_frame, total_duration, EditList, FrameShape, Segment, TrackVolume,
+};
 use metal_core::models::{AudioTrack, ClipMetadata, SessionEvent};
 use std::path::Path;
 
@@ -28,6 +30,13 @@ pub fn events_in(segments: &[Segment], clip: &ClipMetadata) -> Vec<SessionEvent>
         from += segment.duration();
     }
     kept
+}
+
+fn with_saved_volume(track: AudioTrack, edit: &EditList) -> AudioTrack {
+    match edit.volumes.iter().find(|v| v.kind == track.kind) {
+        Some(saved) => AudioTrack { gain: saved.gain, muted: saved.muted, ..track },
+        None => track,
+    }
 }
 
 impl ViewerState {
@@ -171,8 +180,49 @@ impl ViewerState {
         for track in &added.tracks {
             let known = self.tracks.iter().any(|t| t.kind == track.kind);
             if !known && self.tracks.len() < MAX_TRACKS {
-                self.tracks.push(AudioTrack::new(track.kind, track.stream));
+                let new = AudioTrack::new(track.kind, track.stream);
+                self.tracks.push(with_saved_volume(new, &self.edit));
             }
+        }
+    }
+
+    /// Puts back a saved edit, with the volumes and the trim it was saved with.
+    pub fn restore(&mut self, edit: EditList) {
+        self.edit = edit;
+        for track in &mut self.tracks {
+            *track = with_saved_volume(*track, &self.edit);
+        }
+        self.restore_trim();
+    }
+
+    fn restore_trim(&mut self) {
+        let length = self.clip_secs;
+        let Some((start, end)) = self.edit.trim.filter(|_| length > 0.0 && !self.is_editing())
+        else {
+            return;
+        };
+        let (start, end) = (start.max(0.0), end.min(length));
+        if start < end {
+            (self.trim_start_secs, self.trim_end_secs) = (start, end);
+            self.playhead_secs = start;
+        }
+    }
+
+    /// Catches up when the length of a clip is found out, or corrected, while it's open.
+    pub fn follow_length(&mut self, clip: &ClipMetadata) {
+        let (before, now) = (self.clip_secs, clip.duration_secs);
+        if now <= 0.0 || now == before {
+            return;
+        }
+        self.clip_secs = now;
+        if before <= 0.0 {
+            (self.trim_start_secs, self.trim_end_secs) = (0.0, now.max(0.2));
+            self.restore_trim();
+            // Its tracks weren't known either.
+            self.hear(clip);
+        } else if self.trim_end_secs >= before.min(now) {
+            self.trim_end_secs = now.max(0.2);
+            self.trim_start_secs = self.trim_start_secs.min(self.trim_end_secs - 0.2).max(0.0);
         }
     }
 
@@ -193,8 +243,19 @@ impl ViewerState {
     /// The edit as it should be saved. Opening the editor without cutting anything isn't an edit.
     pub fn edit_to_save(&self, clip: &ClipMetadata) -> EditList {
         let mut edit = self.edit.clone();
+        // A kind that isn't shown now, from a joined clip taken out again, keeps what was saved.
+        edit.volumes.retain(|v| self.tracks.iter().all(|t| t.kind != v.kind));
+        let changed = self.tracks.iter().filter(|t| t.muted || t.gain != 1.0);
+        edit.volumes.extend(changed.map(|t| TrackVolume { kind: t.kind, gain: t.gain, muted: t.muted }));
+        edit.volumes.sort_by_key(|v| v.kind as u8);
+        if self.is_editing() {
+            edit.trim = None;
+        } else if self.clip_secs > 0.0 {
+            let trimmed = self.trim_start_secs > 0.0 || self.trim_end_secs < self.clip_secs;
+            edit.trim = trimmed.then_some((self.trim_start_secs, self.trim_end_secs));
+        }
         if let [only] = &edit.segments[..] {
-            let whole = only.start <= 0.0 && only.end >= clip.duration_secs;
+            let whole = only.start <= 0.0 && only.end >= self.clip_secs;
             if only.source == clip.file_path && whole {
                 edit.segments.clear();
             }
