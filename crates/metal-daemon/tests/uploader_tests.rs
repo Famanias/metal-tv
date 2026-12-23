@@ -737,3 +737,41 @@ fn the_upload_address_stays_out_of_debug_output() {
     let clip = CloudClip { upload_address: Some("secret-address".into()), ..CloudClip::default() };
     assert!(!format!("{clip:?}").contains("secret"));
 }
+
+#[test]
+fn details_and_pictures_can_be_left_out_and_follow_later() {
+    let mut rig = Rig::new();
+    let videos_only = |rig: &Rig, on| {
+        let clips_dir = rig.dir.path().join("clips");
+        let config = AppConfig { clips_dir, drive_videos_only: on, ..AppConfig::default() };
+        rig.uploader.tell(News::Settings(Box::new(config)));
+    };
+    let before = rig.add("before", |_| {});
+    rig.after(30);
+    videos_only(&rig, true);
+    rig.calls();
+
+    let clip = rig.add("clip", |_| {});
+    let old = rig.add("old", |c| c.created_at -= Age::hours(1));
+    rig.uploader.tell(News::Upload(old));
+    rig.run();
+    for path in [&clip, &before] {
+        rig.change(path, |c| c.note = "Good one".into());
+    }
+    rig.after(30);
+    let calls = rig.calls();
+    assert_eq!(calls.iter().filter(|c| *c == "new_id").count(), 2, "one for each video: {calls:?}");
+    assert!(!calls.iter().any(|c| c.starts_with("details") || c.starts_with("picture")), "{calls:?}");
+    assert_eq!(rig.videos().len(), 3);
+    assert_eq!(rig.status().activity, DriveActivity::Idle);
+    assert_eq!(rig.details("before")["note"], "", "what's there stays as it is");
+
+    videos_only(&rig, false);
+    rig.run();
+    let mut sent = rig.sent();
+    sent.sort();
+    let all = ["details before", "details clip", "details old", "picture clip", "picture old"];
+    assert_eq!(sent, all, "and no video again");
+    assert_eq!(rig.details("clip")["note"], "Good one");
+    assert_eq!(rig.details("clip")["video"].as_str(), rig.clip_state("clip").video_id.as_deref());
+}
