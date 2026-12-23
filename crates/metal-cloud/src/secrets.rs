@@ -5,6 +5,7 @@ use metal_core::config::default_config_path;
 use metal_core::share::ShareService;
 use std::fmt;
 use std::path::Path;
+use std::time::Duration;
 use windows::core::{HSTRING, PWSTR};
 use windows::Win32::Foundation::ERROR_NOT_FOUND;
 use windows::Win32::Security::Credentials::{
@@ -87,12 +88,31 @@ impl SecretStore {
         }
     }
 
+    /// Runs `change` until it can be seen. Credential Manager can lose one, without an error, if
+    /// another program changes something at the same moment.
+    fn make_sure(
+        &self,
+        kind: SecretKind,
+        wanted: Option<&Secret>,
+        change: impl Fn() -> Result<(), String>,
+    ) -> Result<(), String> {
+        for _ in 0..10 {
+            change()?;
+            std::thread::sleep(Duration::from_millis(30));
+            if self.load(kind)?.as_ref() == wanted {
+                return Ok(());
+            }
+        }
+        Err("Credential Manager didn't keep the change. Try again.".into())
+    }
+
     pub fn save(&self, kind: impl Into<SecretKind>, secret: &Secret) -> Result<(), String> {
+        let kind = kind.into();
         let mut blob = secret.0.clone().into_bytes();
         if blob.len() > CRED_MAX_CREDENTIAL_BLOB_SIZE as usize {
             return Err("That's too long to be a key or token".into());
         }
-        let target = self.target(kind.into());
+        let target = self.target(kind);
         let credential = CREDENTIALW {
             Type: CRED_TYPE_GENERIC,
             TargetName: PWSTR(target.as_ptr().cast_mut()),
@@ -101,17 +121,22 @@ impl SecretStore {
             Persist: CRED_PERSIST_LOCAL_MACHINE,
             ..Default::default()
         };
-        unsafe { CredWriteW(&credential, 0) }
-            .map_err(|e| format!("Couldn't save to Credential Manager: {e}"))
+        self.make_sure(kind, Some(secret), || {
+            unsafe { CredWriteW(&credential, 0) }
+                .map_err(|e| format!("Couldn't save to Credential Manager: {e}"))
+        })
     }
 
     pub fn delete(&self, kind: impl Into<SecretKind>) -> Result<(), String> {
-        match unsafe { CredDeleteW(&self.target(kind.into()), CRED_TYPE_GENERIC, 0) } {
-            Err(e) if e.code() != ERROR_NOT_FOUND.to_hresult() => {
-                Err(format!("Couldn't remove it from Credential Manager: {e}"))
+        let kind = kind.into();
+        self.make_sure(kind, None, || {
+            match unsafe { CredDeleteW(&self.target(kind), CRED_TYPE_GENERIC, 0) } {
+                Err(e) if e.code() != ERROR_NOT_FOUND.to_hresult() => {
+                    Err(format!("Couldn't remove it from Credential Manager: {e}"))
+                }
+                _ => Ok(()),
             }
-            _ => Ok(()),
-        }
+        })
     }
 }
 
