@@ -4,7 +4,7 @@
 use crate::drive::DriveLink;
 use crate::theme::{ACCENT_AMBER, STATUS_DANGER, TEXT_PRIMARY, TEXT_SECONDARY};
 use crate::views::settings::{card, SettingsAction};
-use crate::widgets::{form_row, hint, primary_button, secondary_button};
+use crate::widgets::{form_row, hint, primary_button, secondary_button, toggle_row};
 use egui::{Color32, RichText, Ui};
 use metal_core::models::{DriveActivity, DriveStatus};
 
@@ -40,6 +40,7 @@ pub fn show_drive_card(
     drive: &DriveLink,
     status: &DriveStatus,
     online: bool,
+    mut videos_only: bool,
     action: &mut SettingsAction,
 ) {
     card(ui, "GOOGLE DRIVE", |ui| {
@@ -87,6 +88,15 @@ pub fn show_drive_card(
         }
         if drive.connected {
             hint(ui, "If you disconnect, what's on Google Drive stays there.");
+        }
+        if drive.available && !drive.is_waiting() {
+            let before = videos_only;
+            toggle_row(ui, "Upload Only the Videos", &mut videos_only);
+            if videos_only != before {
+                *action = SettingsAction::DriveVideosOnly(videos_only);
+            }
+            hint(ui, "When off, a small picture and a details file (title, tags, note and edits) go along for the phone app.");
+            hint(ui, "When on, the phone app won't know names, notes or which parts are hidden. Files already on Drive stay.");
         }
         if let Some(message) = &drive.message {
             ui.label(RichText::new(message).color(TEXT_SECONDARY));

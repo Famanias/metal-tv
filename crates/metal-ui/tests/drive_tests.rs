@@ -4,6 +4,7 @@
 use chrono::Utc;
 use egui::{Event, Modifiers, PointerButton, Pos2, RawInput, Rect};
 use metal_cloud::state::{state_path, AccountState, CloudClip, CloudState};
+use metal_core::config::AppConfig;
 use metal_core::ipc::{IpcRequest, IpcResponse};
 use metal_core::models::{CaptureStatus, DriveActivity, DriveStatus};
 use metal_daemon::ipc_server::run_ipc_server;
@@ -121,7 +122,9 @@ impl Setup {
                     let drive = status.lock().unwrap().clone();
                     IpcResponse::Status { status: Box::new(CaptureStatus { drive, ..Default::default() }) }
                 }
-                IpcRequest::DriveChanged | IpcRequest::UploadClip { .. } => {
+                IpcRequest::DriveChanged
+                | IpcRequest::UploadClip { .. }
+                | IpcRequest::UpdateConfig { .. } => {
                     let _ = tx.send(req);
                     answer.clone()
                 }
@@ -304,4 +307,30 @@ fn deleting_closing_and_stopping_say_what_happens_on_drive() {
     s.expect("Uploads to Google Drive stopped, because the sign-in no longer works.");
     s.app.notice = None;
     assert!(!s.shows("no longer works"));
+}
+
+#[test]
+fn uploading_only_the_videos_is_saved_straight_away_and_alone() {
+    let mut s = setup();
+    s.app.config.save_atomic(&s.app.config_path).unwrap();
+    let before = s.app.config.clone();
+    let seen = s.recorder(IpcResponse::Ok, Arc::default());
+    // Being changed on the settings page, and not saved yet.
+    s.app.config.fps = before.fps + 1;
+    s.open_card();
+    s.expect("Upload Only the Videos");
+    let shown = s.frame(vec![]);
+    let y = shown.iter().find(|(t, _)| t == "Upload Only the Videos").unwrap().1.y;
+    // The switch is at the right end of its row, wherever that is.
+    for x in (600..1240).step_by(12) {
+        if !s.app.config.drive_videos_only {
+            s.click_at(Pos2::new(x as f32, y), PointerButton::Primary);
+        }
+    }
+    assert!(s.app.config.drive_videos_only, "the switch can't be clicked");
+
+    let wanted = AppConfig { drive_videos_only: true, ..before.clone() };
+    assert_eq!(told(&seen), IpcRequest::UpdateConfig { config: Box::new(wanted.clone()) });
+    assert_eq!(AppConfig::load_or_default(&s.app.config_path).unwrap(), wanted);
+    assert_eq!(s.app.config.fps, before.fps + 1, "what's being changed stays as it is");
 }
