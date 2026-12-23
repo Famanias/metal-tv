@@ -26,6 +26,8 @@ pub struct ClipPlayer {
     pub video_texture: Option<egui::TextureHandle>,
     timeline: Arc<Timeline>,
     paths: Option<FfmpegPaths>,
+    /// Runs what decodes stills, timeline frames and waveforms.
+    job: Option<Arc<JobObject>>,
     mixer: Arc<TrackMixer>,
     _output: Output,
     playback: Option<Playback>,
@@ -99,9 +101,10 @@ impl ClipPlayer {
         let paths = discover_ffmpeg().ok();
         let (ask_still, asked) = channel::<StillRequest>();
         let (tx, stills) = channel();
-        let ffmpeg = paths.clone();
+        let job = JobObject::new().ok().map(Arc::new);
+        let ffmpeg = paths.clone().zip(job.clone());
         std::thread::spawn(move || {
-            let Some((paths, job)) = ffmpeg.zip(JobObject::new().ok()) else {
+            let Some((paths, job)) = ffmpeg else {
                 return;
             };
             while let Ok(first) = asked.recv() {
@@ -116,11 +119,12 @@ impl ClipPlayer {
         });
         Self {
             clip_path,
-            thumbs: Thumbs::new(paths.clone()),
-            waveforms: Waveforms::new(paths.clone()),
+            thumbs: Thumbs::new(paths.clone(), job.clone()),
+            waveforms: Waveforms::new(paths.clone(), job.clone()),
             video_texture: None,
             timeline: Arc::new(timeline),
             paths,
+            job,
             _output: Output::open(&mixer),
             mixer,
             playback: None,
@@ -204,6 +208,15 @@ impl ClipPlayer {
 
     pub fn is_same_clip(&self, path: &Path) -> bool {
         self.clip_path == path
+    }
+}
+
+/// Lets go of the videos straight away: Windows doesn't rename or delete a file that's open.
+impl Drop for ClipPlayer {
+    fn drop(&mut self) {
+        if let Some(job) = &self.job {
+            job.stop();
+        }
     }
 }
 

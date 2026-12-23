@@ -37,11 +37,11 @@ fn lock_clips() -> MutexGuard<'static, ()> {
     CLIPS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Repeats `op` for up to a second while another process has the file open. The preview's FFmpeg
-/// needs a moment to let go after playback stops.
+/// Repeats `op` for up to three seconds while another process has the file open. The preview's
+/// FFmpeg needs a moment to let go after it's stopped, and a thumbnail may be being made.
 fn wait_until_released(op: impl Fn() -> std::io::Result<()>) -> std::io::Result<()> {
     const ERROR_SHARING_VIOLATION: i32 = 32;
-    for _ in 0..20 {
+    for _ in 0..60 {
         match op() {
             Err(e) if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION) => {
                 std::thread::sleep(Duration::from_millis(50));

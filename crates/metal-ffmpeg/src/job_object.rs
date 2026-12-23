@@ -1,11 +1,12 @@
 use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::process::{Child, Command};
+use std::sync::atomic::{AtomicBool, Ordering};
 use thiserror::Error;
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
-    SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    SetInformationJobObject, TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
     JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
 };
 
@@ -23,6 +24,7 @@ pub enum JobError {
 /// Dropping this handle automatically terminates all assigned child processes.
 pub struct JobObject {
     handle: HANDLE,
+    stopped: AtomicBool,
 }
 
 unsafe impl Send for JobObject {}
@@ -40,7 +42,7 @@ impl JobObject {
                 std::ptr::addr_of!(info).cast(),
                 std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
             )?;
-            Ok(Self { handle })
+            Ok(Self { handle, stopped: AtomicBool::new(false) })
         }
     }
 
@@ -54,9 +56,23 @@ impl JobObject {
 
     pub fn spawn_hidden(&self, cmd: &mut Command) -> Result<Child, JobError> {
         cmd.creation_flags(CREATE_NO_WINDOW);
-        let child = cmd.spawn()?;
+        let mut child = cmd.spawn()?;
         self.assign(&child)?;
+        // Starting it can take a while, and `stop` can't reach what isn't in the job yet.
+        if self.stopped.load(Ordering::SeqCst) {
+            let _ = child.kill();
+            return Err(std::io::Error::from(std::io::ErrorKind::Interrupted).into());
+        }
         Ok(child)
+    }
+
+    /// Ends everything running in the job, also while other threads wait for it, and lets nothing
+    /// new start.
+    pub fn stop(&self) {
+        self.stopped.store(true, Ordering::SeqCst);
+        unsafe {
+            let _ = TerminateJobObject(self.handle, 1);
+        }
     }
 }
 

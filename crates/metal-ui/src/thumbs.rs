@@ -35,13 +35,13 @@ pub struct Thumbs {
 }
 
 impl Thumbs {
-    pub fn new(paths: Option<FfmpegPaths>) -> Self {
+    /// The frames are decoded in `job`, so stopping that lets go of the videos.
+    pub fn new(paths: Option<FfmpegPaths>, job: Option<Arc<JobObject>>) -> Self {
         let queue = Arc::new((Mutex::new(Queue::default()), Condvar::new()));
         let (tx, done) = channel();
-        for paths in std::iter::repeat_n(paths, WORKERS).flatten() {
+        for (paths, job) in std::iter::repeat_n(paths.zip(job), WORKERS).flatten() {
             let (queue, tx) = (Arc::clone(&queue), tx.clone());
             std::thread::spawn(move || {
-                let Ok(job) = JobObject::new() else { return };
                 let (lock, more) = &*queue;
                 loop {
                     let idle = |q: &mut Queue| q.wanted.is_empty() && !q.closed;

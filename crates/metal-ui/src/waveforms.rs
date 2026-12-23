@@ -11,16 +11,17 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 pub struct Waveforms {
-    paths: Option<FfmpegPaths>,
+    ffmpeg: Option<(FfmpegPaths, Arc<JobObject>)>,
     known: HashMap<PathBuf, Arc<Mutex<Waveform>>>,
     scanning: Arc<AtomicUsize>,
     stop: Arc<AtomicBool>,
 }
 
 impl Waveforms {
-    pub fn new(paths: Option<FfmpegPaths>) -> Self {
+    /// The sound is read in `job`, so stopping that lets go of the videos.
+    pub fn new(paths: Option<FfmpegPaths>, job: Option<Arc<JobObject>>) -> Self {
         Self {
-            paths,
+            ffmpeg: paths.zip(job),
             known: HashMap::new(),
             scanning: Arc::default(),
             stop: Arc::default(),
@@ -38,13 +39,13 @@ impl Waveforms {
         }
         let wave = Arc::new(Mutex::new(Waveform::empty(tracks)));
         self.known.insert(source.to_path_buf(), Arc::clone(&wave));
-        if let Some(paths) = self.paths.clone() {
+        if let Some((paths, job)) = self.ffmpeg.clone() {
             let (source, tracks) = (source.to_path_buf(), tracks.to_vec());
             let (wave, stop) = (Arc::clone(&wave), Arc::clone(&self.stop));
             let scanning = Arc::clone(&self.scanning);
             scanning.fetch_add(1, Ordering::Relaxed);
             std::thread::spawn(move || {
-                load_or_scan(&paths, &source, &tracks, &wave, &stop);
+                load_or_scan(&paths, &job, &source, &tracks, &wave, &stop);
                 scanning.fetch_sub(1, Ordering::Relaxed);
             });
         }
@@ -60,6 +61,7 @@ impl Drop for Waveforms {
 
 fn load_or_scan(
     paths: &FfmpegPaths,
+    job: &JobObject,
     source: &Path,
     tracks: &[AudioTrack],
     wave: &Mutex<Waveform>,
@@ -73,8 +75,7 @@ fn load_or_scan(
         *wave.lock().unwrap() = saved;
         return;
     }
-    let Ok(job) = JobObject::new() else { return };
-    let result = scan_waveform(paths, &job, source, tracks, |peaks| {
+    let result = scan_waveform(paths, job, source, tracks, |peaks| {
         wave.lock().unwrap().peaks.extend_from_slice(peaks);
         !stop.load(Ordering::Relaxed)
     });

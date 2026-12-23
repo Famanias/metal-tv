@@ -58,6 +58,22 @@ fn job_object_terminates_child_on_drop() {
 }
 
 #[test]
+fn stopping_a_job_ends_what_runs_and_lets_nothing_new_start() {
+    let job = JobObject::new().unwrap();
+    let ping = || {
+        let mut cmd = Command::new("ping");
+        cmd.args(["-n", "30", "127.0.0.1"]).stdout(Stdio::null());
+        cmd
+    };
+    let mut child = job.spawn_hidden(&mut ping()).unwrap();
+    let started = std::time::Instant::now();
+    job.stop();
+    assert!(!child.wait().unwrap().success());
+    assert!(started.elapsed().as_secs() < 10, "it ran to its end");
+    assert!(job.spawn_hidden(&mut ping()).is_err());
+}
+
+#[test]
 fn fmp4_parser_handles_chunked_stream_and_largesize() {
     let mut stream = Vec::new();
     stream.extend_from_slice(&make_box(b"ftyp", b"isom"));
