@@ -12,7 +12,7 @@ use crate::views::editor::{
 };
 use crate::views::library::get_or_load_thumbnail;
 use crate::widgets::{
-    fit_text, paint_image_contain, paint_text_left, primary_button,
+    combo, fit_text, paint_image_contain, paint_text_left, primary_button,
     secondary_button, section_label, segmented,
 };
 use egui::{
@@ -44,6 +44,8 @@ pub struct ViewerState {
     pub trim_end_secs: f64,
     pub playing: bool,
     pub looping: bool,
+    /// Only for watching. Exports stay at normal speed.
+    pub speed: f64,
     pub tracks: Vec<AudioTrack>,
     pub target: ExportTarget,
     pub frame: FrameShape,
@@ -79,6 +81,7 @@ impl ViewerState {
             trim_end_secs: dur,
             playing: true,
             looping: true,
+            speed: 1.0,
             tracks: clip.tracks.clone(),
             target: ExportTarget::Discord20Mb,
             frame: FrameShape::Original,
@@ -131,6 +134,8 @@ pub const TARGET_OPTIONS: [(ExportTarget, &str); 5] = [
     (ExportTarget::CustomMb(100), "100 MB"),
     (ExportTarget::Original, "Original"),
 ];
+
+const SPEEDS: [f64; 5] = [0.25, 0.5, 1.0, 1.5, 2.0];
 
 const GAP: f32 = 12.0;
 const TRANSPORT_H: f32 = 40.0;
@@ -198,7 +203,7 @@ pub fn show_viewer(
     let video_w = (max_video_h * 16.0 / 9.0).min(area.width()).round();
     let video_h = (video_w * 9.0 / 16.0).round();
     // Room for the controls below it. A low picture gets black sides instead.
-    let video_w = video_w.max(480.0);
+    let video_w = video_w.max(600.0);
     let stage = Rect::from_min_size(
         Pos2::new((area.center().x - video_w * 0.5).round(), area.top()),
         vec2(video_w, video_h + TRANSPORT_H),
@@ -335,6 +340,14 @@ fn transport(ui: &mut Ui, clip: &ClipMetadata, state: &mut ViewerState, action: 
     if ghost_icon_button(ui, VectorIcon::Loop, 28.0, loop_color, BG_HOVER, loop_tip).clicked() {
         state.looping = !state.looping;
     }
+    combo("playback_speed", 73.0, &format!("{}x", state.speed))
+        .show_ui(ui, |ui| {
+            for speed in SPEEDS {
+                ui.selectable_value(&mut state.speed, speed, format!("{speed}x"));
+            }
+        })
+        .response
+        .on_hover_text("Playback speed. Exports stay at normal speed.");
     ui.add_space(8.0);
     if !state.is_editing() {
         let tip = "Split, reorder and join clips";

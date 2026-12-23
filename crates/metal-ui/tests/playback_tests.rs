@@ -26,6 +26,21 @@ fn clip(ffmpeg: &Path, out: &Path, size: &str) {
 
 #[test]
 fn playback_crosses_cuts_and_loops_without_a_stall() {
+    plays_across_cuts_and_a_loop(1.0);
+}
+
+#[test]
+fn slow_motion_takes_longer_and_stays_in_step() {
+    plays_across_cuts_and_a_loop(0.5);
+}
+
+#[test]
+fn fast_playback_stays_in_step() {
+    plays_across_cuts_and_a_loop(2.0);
+}
+
+/// Times without "at" are in playing time, which isn't clip time at another speed.
+fn plays_across_cuts_and_a_loop(speed: f64) {
     let paths = discover_ffmpeg().expect("ffmpeg.exe required");
     let dir = tempdir().unwrap();
     let (a, b) = (dir.path().join("a.mp4"), dir.path().join("b.mp4"));
@@ -73,11 +88,11 @@ fn playback_crosses_cuts_and_loops_without_a_stall() {
     };
 
     let opened = Instant::now();
-    let mut playback = Playback::start(&paths, &timeline, &mixer, 0.0, (0.0, total), true);
+    let mut playback = Playback::start(&paths, &timeline, &mixer, 0.0, (0.0, total), true, speed);
     let mut shown: Vec<(f64, f64, f64, u8)> = Vec::new(); // wall, due, at, brightness
     let mut started = None;
     // Once through and into the second lap, so the loop is a cut too.
-    while mixer.clock() < total + 1.8 {
+    while mixer.clock() < (total + 1.8) / speed {
         if let Some(p) = playback.poll() {
             let first = *started.get_or_insert_with(Instant::now);
             let middle = (p.size.1 / 2 * p.size.0 + p.size.0 / 2) as usize * 4;
@@ -99,7 +114,8 @@ fn playback_crosses_cuts_and_loops_without_a_stall() {
             t if t < 2.7 => t - 1.5 + 5.2,
             t => t - 2.7,
         };
-        let frame = (source_secs * 30.0).round() as u32 % 50;
+        // The nearest frame, up to half a step of the preview ahead.
+        let frame = ((source_secs + speed.min(1.0) / 60.0 - 0.001) * 30.0) as u32 % 50;
         // Limited range to full range.
         let want = f64::from(4 * frame) * 255.0 / 219.0;
         assert!((f64::from(*brightness) - want).abs() < 3.0, "at {at}: {brightness} for {want}");
@@ -109,7 +125,7 @@ fn playback_crosses_cuts_and_loops_without_a_stall() {
         let i = shown.iter().position(|s| s.1 >= around - 1e-6).unwrap();
         shown[i].0 - shown[i - 1].0
     };
-    let cuts = [1.5, 2.7, total].map(|t| gap(t) * 1000.0);
+    let cuts = [1.5, 2.7, total].map(|t| gap(t / speed) * 1000.0);
     let usual = 1000.0 / f64::from(PREVIEW_FPS);
     println!("gap between pictures at the cuts: {cuts:.0?} ms (usually {usual:.0} ms)");
     println!("sound stood still for {:.0} ms in all; first picture after {:.0} ms",
@@ -126,9 +142,19 @@ fn playback_crosses_cuts_and_loops_without_a_stall() {
             beeps.push(t);
         }
     }
-    let expected = [0.5, 1.5 + 0.8, 2.7, total + 0.5];
-    assert!(beeps.len() >= expected.len(), "{beeps:?}");
-    for (beep, want) in beeps.iter().zip(expected) {
-        assert!((beep - want).abs() < 0.015 + stalled.max(0.0), "{beeps:?} for {expected:?}");
+    println!("beeps at {:.3?}", beeps);
+    if speed == 1.0 {
+        let expected = [0.5, 1.5 + 0.8, 2.7, total + 0.5];
+        assert!(beeps.len() >= expected.len(), "{beeps:?}");
+        for (beep, want) in beeps.iter().zip(expected) {
+            assert!((beep - want).abs() < 0.015 + stalled.max(0.0), "{beeps:?} for {expected:?}");
+        }
+        return;
+    }
+    // Changing the speed of sound works in blocks of about 0.04 seconds. That moves a beep a
+    // little, and can lose or add one right at a cut.
+    for want in [0.5, 1.5 + 0.8, total + 0.5].map(|t| t / speed) {
+        let near = |beep: &f64| (beep - want).abs() < 0.06 + stalled.max(0.0);
+        assert!(beeps.iter().any(near), "{beeps:?} without {want}");
     }
 }

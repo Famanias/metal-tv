@@ -207,3 +207,53 @@ fn a_box_drawn_on_the_picture_stops_the_original_from_being_shared() {
     assert_eq!(rig.app.shareable_file(&main), None);
     assert!(!original_is_shareable(&main.file_path));
 }
+
+#[test]
+fn changing_the_speed_keeps_the_moment_and_whether_it_plays() {
+    let mut rig = Rig::new();
+    let start = Instant::now();
+    let play_until = |rig: &mut Rig, at: f64| {
+        let mut before = rig.vs().playhead_secs;
+        while rig.vs().playhead_secs < at {
+            rig.frame(vec![]);
+            let now = rig.vs().playhead_secs;
+            assert!(now >= before, "jumped back from {before} to {now}");
+            before = now;
+            assert!(start.elapsed() < Duration::from_secs(40), "playback stands still");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    rig.vs().playing = true;
+    play_until(&mut rig, 1.0);
+    for speed in [2.0, 0.25, 1.5] {
+        rig.vs().speed = speed;
+        rig.frame(vec![]);
+        assert!(rig.app.player.as_ref().unwrap().playing().is_some_and(|p| p.2 == speed));
+        let on = rig.vs().playhead_secs + 0.2;
+        play_until(&mut rig, on);
+        assert!(rig.vs().playing);
+    }
+
+    rig.app.player.as_mut().unwrap().stop_playback();
+    rig.vs().playing = false;
+    let at = rig.vs().playhead_secs;
+    rig.vs().speed = 0.5;
+    rig.frame(vec![]);
+    assert!(rig.app.player.as_ref().unwrap().playing().is_none());
+    assert_eq!(rig.vs().playhead_secs, at);
+
+    // Without looping it stops at the end, and Play starts over.
+    rig.vs().looping = false;
+    rig.vs().speed = 2.0;
+    rig.vs().playhead_secs = 9.0;
+    rig.vs().playing = true;
+    while rig.vs().playing {
+        rig.frame(vec![]);
+        assert!(start.elapsed() < Duration::from_secs(40), "it doesn't end");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(rig.vs().playhead_secs > 9.95, "{}", rig.vs().playhead_secs);
+    assert_eq!(rig.vs().speed, 2.0);
+    rig.open();
+    assert_eq!(rig.vs().speed, 1.0, "a clip opens at normal speed");
+}

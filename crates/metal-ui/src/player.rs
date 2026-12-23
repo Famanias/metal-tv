@@ -148,12 +148,12 @@ impl ClipPlayer {
         self.timeline = Arc::new(timeline);
     }
 
-    pub fn play_from(&mut self, at: f64, range: (f64, f64), looping: bool) {
+    pub fn play_from(&mut self, at: f64, range: (f64, f64), looping: bool, speed: f64) {
         self.stop_playback();
         self.still += 1;
         if let Some(paths) = &self.paths {
             let (timeline, mixer) = (&self.timeline, &self.mixer);
-            self.playback = Some(Playback::start(paths, timeline, mixer, at, range, looping));
+            self.playback = Some(Playback::start(paths, timeline, mixer, at, range, looping, speed));
         }
     }
 
@@ -168,9 +168,9 @@ impl ClipPlayer {
         let _ = self.ask_still.send((self.still, Arc::clone(&self.timeline), at));
     }
 
-    /// The range and looping of what's playing now.
-    pub fn playing(&self) -> Option<((f64, f64), bool)> {
-        self.playback.as_ref().map(|p| (p.range, p.looping))
+    /// The range, looping and speed of what's playing now.
+    pub fn playing(&self) -> Option<((f64, f64), bool, f64)> {
+        self.playback.as_ref().map(|p| (p.range, p.looping, p.speed))
     }
 
     /// Whether playback has reached the end and stopped there.
