@@ -260,9 +260,10 @@ fn changing_the_speed_keeps_the_moment_and_whether_it_plays() {
     assert_eq!(rig.vs().speed, 1.0, "a clip opens at normal speed");
 }
 
-/// Red, green and blue in the middle of the picture.
+/// Red, green and blue in the middle of the picture. White while there's none: an old one is
+/// deleted before the new one is made.
 fn middle(jpg: &Path) -> [u8; 3] {
-    let picture = image::open(jpg).unwrap().into_rgb8();
+    let Ok(picture) = image::open(jpg).map(|p| p.into_rgb8()) else { return [255; 3] };
     picture.get_pixel(picture.width() / 2, picture.height() / 2).0
 }
 
