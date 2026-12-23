@@ -1,0 +1,85 @@
+package io.github.famanias.metaltv
+
+import android.net.Uri
+import androidx.activity.ComponentActivity
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSource
+import kotlinx.coroutines.flow.StateFlow
+import java.io.File
+
+/** Everything the screens know and can do. [DriveStore] is the real one, tests have a made-up one. */
+interface ClipStore {
+    val state: StateFlow<StoreState>
+
+    /** Opens Google's own sign-in page if it's needed. How it went is in [StoreState.account]. */
+    fun connect(activity: ComponentActivity)
+
+    /** Forgets the account and deletes everything kept on this phone. Drive stays as it is. */
+    fun disconnect()
+
+    fun refresh()
+
+    fun setWifiOnly(on: Boolean)
+
+    fun download(clip: Clip)
+    fun cancelDownload(clip: Clip)
+    fun removeDownload(clip: Clip)
+    fun removeAllDownloads()
+
+    /** The preview, or null if there's none that is safe to show, or not yet. */
+    fun picture(clip: Clip): File?
+
+    /** The whole video, once downloaded. */
+    fun video(clip: Clip): File?
+
+    /** The downloaded video, or the one on Drive. Play it with [playerSource]. */
+    fun videoUri(clip: Clip): Uri
+
+    /** Signs its requests to Drive, and reads downloaded files too. */
+    @get:UnstableApi
+    val playerSource: DataSource.Factory
+
+    /**
+     * The clip as the PC describes it right now, for just before sharing.
+     * @throws java.io.IOException if Drive can't be asked.
+     */
+    suspend fun latest(clip: Clip): Clip
+}
+
+data class StoreState(
+    val account: Account = Account.Loading,
+    /** Newest first. Kept on the phone, so it's there without internet too. */
+    val clips: List<Clip> = emptyList(),
+    val refreshing: Boolean = false,
+    /** Why the last refresh didn't work: a whole sentence for the user. */
+    val problem: String? = null,
+    val space: DriveSpace? = null,
+    /** By [Clip.id]. */
+    val downloads: Map<String, Download> = emptyMap(),
+    val wifiOnly: Boolean = true,
+)
+
+sealed interface Account {
+    /** Only for a moment after the start. */
+    data object Loading : Account
+
+    /** [problem] is why signing in didn't work: a whole sentence for the user. */
+    data class None(val problem: String? = null) : Account
+    data object Connecting : Account
+    data class Connected(val email: String) : Account
+
+    /** Google wants the user to sign in again. The clips stay. */
+    data class Expired(val email: String) : Account
+}
+
+/** In bytes, for all of the user's Google account. [limit] is null if there's none. */
+data class DriveSpace(val used: Long, val limit: Long?)
+
+sealed interface Download {
+    /** [fraction] is from 0 to 1. */
+    data class Running(val fraction: Float) : Download
+    data class Done(val bytes: Long) : Download
+
+    /** [why] is a whole sentence for the user. */
+    data class Failed(val why: String) : Download
+}

@@ -1,0 +1,2 @@
+<!-- The outer third of a launcher icon may be cut off. -->
+<inset xmlns:android="http://schemas.android.com/apk/res/android" android:drawable="@drawable/logo" android:inset="20%" />
