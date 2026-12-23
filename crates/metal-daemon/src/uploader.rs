@@ -522,9 +522,9 @@ impl Queue {
                 }
             }
             self.connected_at = Utc::now();
+            self.scan()?;
             self.show(DriveActivity::Idle);
-        }
-        if self.now >= self.scan_at {
+        } else if self.now >= self.scan_at {
             self.scan()?;
         }
         if let Some((activity, until)) = self.pause.clone() {
@@ -695,8 +695,12 @@ impl Queue {
         }
     }
 
+    fn left(&self) -> u32 {
+        self.clips.iter().filter(|f| self.is_waiting(&f.clip)).count() as u32
+    }
+
     fn show(&self, activity: DriveActivity) {
-        let left = self.clips.iter().filter(|f| self.is_waiting(&f.clip)).count() as u32;
+        let left = self.left();
         let account = self.state.as_ref().and_then(CloudState::account);
         let email = account.map(|a| a.email.clone());
         self.shared.change(|s| {
@@ -796,6 +800,9 @@ impl Queue {
                 self.save()?;
             }
         }
+        // Details go before the first video, and the count has to be right during that too.
+        let left = self.left();
+        self.shared.change(|s| s.left = left);
         Ok(())
     }
 
