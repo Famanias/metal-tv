@@ -147,12 +147,10 @@ impl AudioConditioner {
         let peak = s16k.iter().fold(0.0f32, |m, &s| m.max(s.abs()));
         let rms = (s16k.iter().map(|&s| s * s).sum::<f32>() / s16k.len() as f32).sqrt();
 
-        if rms > 1e-6 {
-            if rms < self.noise_floor {
-                self.noise_floor = 0.85 * self.noise_floor + 0.15 * rms;
-            } else {
-                self.noise_floor = (0.995 * self.noise_floor + 0.005 * rms).min(0.05);
-            }
+        if rms < self.noise_floor {
+            self.noise_floor = (0.85 * self.noise_floor + 0.15 * rms).max(0.0005);
+        } else if rms > 1e-6 {
+            self.noise_floor = (0.995 * self.noise_floor + 0.005 * rms).min(0.05);
         }
 
         const TARGET_RMS: f32 = 0.14;

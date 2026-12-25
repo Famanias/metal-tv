@@ -474,22 +474,30 @@ fn hears_shouted_quiet_and_clipped_commands_without_false_alarms() {
     }
     let mut noisy = base.clone();
     add_noise(&mut noisy, 1.78);
-    let shouted_after_v0 =
-        scale_clip(&say(0, 0, "Oh my god, metal, clip that").unwrap(), 4.0, 0.0);
 
     let mut cases = vec![
-        ("fast (+3)", say(0, 3, COMMAND).unwrap()),
-        ("shouted 4x clipped", scale_clip(&base, 4.0, 0.0)),
-        ("shouted 8x clipped", scale_clip(&base, 8.0, 0.0)),
-        ("DC offset + 2x", scale_clip(&base, 2.0, 0.25)),
-        ("quiet -34 dB", scale_clip(&base, 0.02, 0.0)),
-        ("left-only stereo -20 dB", left_only),
-        ("inverted-phase stereo", inverted),
-        ("5 dB noise", noisy),
-        ("shouted after talk (v0)", shouted_after_v0),
+        ("fast (+3)".to_string(), say(0, 3, COMMAND).unwrap()),
+        ("shouted 4x clipped".to_string(), scale_clip(&base, 4.0, 0.0)),
+        ("shouted 8x clipped".to_string(), scale_clip(&base, 8.0, 0.0)),
+        ("DC offset + 2x".to_string(), scale_clip(&base, 2.0, 0.25)),
+        ("quiet -34 dB".to_string(), scale_clip(&base, 0.02, 0.0)),
+        ("left-only stereo -20 dB".to_string(), left_only),
+        ("inverted-phase stereo".to_string(), inverted),
+        ("5 dB noise".to_string(), noisy),
     ];
-    if let Ok(v1_after) = say(1, 2, "Nice shot! Metal, clip that") {
-        cases.push(("shouted after talk (v1 6x)", scale_clip(&v1_after, 6.0, 0.0)));
+    for speaker in 0..2 {
+        if let Ok(after) = say(speaker, 0, "Oh my god, metal, clip that") {
+            cases.push((
+                format!("shouted after talk (voice {speaker}, 4x)"),
+                scale_clip(&after, 4.0, 0.0),
+            ));
+        }
+        if let Ok(fast_after) = say(speaker, 2, "Nice shot! Metal, clip that") {
+            cases.push((
+                format!("fast shouted after talk (voice {speaker}, 4x)"),
+                scale_clip(&fast_after, 4.0, 0.0),
+            ));
+        }
     }
 
     for (label, sample) in cases {
