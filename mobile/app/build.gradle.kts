@@ -40,6 +40,11 @@ android {
     testOptions.unitTests.isIncludeAndroidResources = true
     testOptions.unitTests.all {
         it.systemProperty("maven.repo.local", File(gradle.gradleUserHomeDir, "robolectric").path)
+        it.systemProperty(
+            "robolectric.dependency.repo.url",
+            "https://maven-central.storage-download.googleapis.com/maven2",
+        )
+        it.systemProperty("robolectric.dependency.repo.id", "google-maven-central")
         it.systemProperty("shots", layout.buildDirectory.dir("shots").get().asFile.path)
         it.maxHeapSize = "2g"
     }
