@@ -348,3 +348,64 @@ fn settings_and_status_without_the_newer_drive_fields_still_open() {
     let activity = DriveActivity::Uploading { title: "Ace".into(), percent: 5, clip: String::new() };
     assert_eq!((status.activity, status.used_bytes, status.limit_bytes), (activity, None, None));
 }
+
+#[test]
+fn audio_picker_settings_and_targets_are_backwards_compatible() {
+    use metal_core::config::{voice_app_label, voice_app_name};
+    use metal_core::models::CaptureTargets;
+
+    // Older config.toml without voice_app, mic_device_id, mic_device_name still loads cleanly.
+    let raw = toml::to_string(&AppConfig {
+        fps: 30,
+        voice_app: Some("Zoom.exe".into()),
+        mic_device_id: Some("{0.0.1.00000000}.{abc}".into()),
+        mic_device_name: Some("Blue Yeti".into()),
+        ..AppConfig::default()
+    })
+    .unwrap();
+    let roundtrip: AppConfig = toml::from_str(&raw).unwrap();
+    assert_eq!(roundtrip.voice_app.as_deref(), Some("Zoom.exe"));
+    assert_eq!(roundtrip.mic_device_id.as_deref(), Some("{0.0.1.00000000}.{abc}"));
+    assert_eq!(roundtrip.mic_device_name.as_deref(), Some("Blue Yeti"));
+
+    let older_toml: String = raw
+        .lines()
+        .filter(|l| {
+            !l.starts_with("voice_app ")
+                && !l.starts_with("voice_app=")
+                && !l.starts_with("mic_device_id")
+                && !l.starts_with("mic_device_name")
+        })
+        .map(|l| format!("{l}\n"))
+        .collect();
+    let loaded: AppConfig = toml::from_str(&older_toml).unwrap();
+    assert_eq!(loaded.fps, 30);
+    assert_eq!(loaded.voice_app, None);
+    assert_eq!(loaded.mic_device_id, None);
+    assert_eq!(loaded.mic_device_name, None);
+
+    // Older IPC CaptureTargets JSON without microphones / voice_apps still deserializes.
+    let older_targets = r#"{"windows":[],"displays":[]}"#;
+    let targets: CaptureTargets = serde_json::from_str(older_targets).unwrap();
+    assert!(targets.microphones.is_empty());
+    assert!(targets.voice_apps.is_empty());
+
+    // Friendly names for known and unknown voice apps.
+    assert_eq!(voice_app_name("Discord.exe"), "Discord");
+    assert_eq!(voice_app_name("DiscordPTB.exe"), "Discord PTB");
+    assert_eq!(voice_app_name("DiscordCanary.exe"), "Discord Canary");
+    assert_eq!(voice_app_name("TeamSpeak.exe"), "TeamSpeak");
+    assert_eq!(voice_app_name("ts3client_win64.exe"), "TeamSpeak 3");
+    assert_eq!(voice_app_name("Mumble.exe"), "Mumble");
+    assert_eq!(voice_app_name("Guilded.exe"), "Guilded");
+    assert_eq!(voice_app_name("Zoom.exe"), "Zoom");
+    assert_eq!(voice_app_name("Slack.exe"), "Slack");
+    assert_eq!(voice_app_name("Telegram.exe"), "Telegram");
+    assert_eq!(voice_app_name("WhatsApp.exe"), "WhatsApp");
+    assert_eq!(voice_app_name("Steam.exe"), "Steam");
+    assert_eq!(voice_app_name("ms-teams.exe"), "Microsoft Teams");
+    assert_eq!(voice_app_name("Skype.exe"), "Skype");
+    assert_eq!(voice_app_name("Element.exe"), "Element");
+    assert_eq!(voice_app_name("CustomVoip.exe"), "CustomVoip");
+    assert_eq!(voice_app_label("brave.exe"), "Brave");
+}

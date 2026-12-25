@@ -245,10 +245,28 @@ pub struct DisplayTarget {
     pub display_label: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AudioDeviceTarget {
+    pub id: String,
+    pub name: String,
+    pub is_default: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VoiceAppTarget {
+    pub exe: String,
+    pub label: String,
+    pub running: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct CaptureTargets {
     pub windows: Vec<WindowTarget>,
     pub displays: Vec<DisplayTarget>,
+    #[serde(default)]
+    pub microphones: Vec<AudioDeviceTarget>,
+    #[serde(default)]
+    pub voice_apps: Vec<VoiceAppTarget>,
 }
 
 /// Whether the microphone is being recorded at this moment.

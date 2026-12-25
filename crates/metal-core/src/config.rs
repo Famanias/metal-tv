@@ -45,11 +45,69 @@ pub enum GameAudio {
     OnlyGame,
 }
 
+/// Well-known voice chat programs offered in the picker even when not running.
+pub const COMMON_VOICE_APPS: &[&str] = &[
+    "Discord.exe",
+    "DiscordPTB.exe",
+    "DiscordCanary.exe",
+    "TeamSpeak.exe",
+    "ts3client_win64.exe",
+    "Mumble.exe",
+    "Guilded.exe",
+    "Zoom.exe",
+    "Slack.exe",
+    "Telegram.exe",
+    "WhatsApp.exe",
+    "Steam.exe",
+    "ms-teams.exe",
+    "Skype.exe",
+    "Element.exe",
+];
+
 /// Readable name of a voice chat program: `Discord.exe` → `Discord`.
 pub fn voice_app_name(exe: &str) -> &str {
-    match exe.rsplit_once('.').map_or(exe, |(stem, _)| stem) {
-        stem if stem.to_ascii_lowercase().starts_with("ts3client") => "TeamSpeak",
-        stem => stem,
+    let base = exe.rsplit(['\\', '/']).next().unwrap_or(exe);
+    let stem = match base.rsplit_once('.') {
+        Some((s, ext)) if ext.eq_ignore_ascii_case("exe") => s,
+        _ => base,
+    };
+    match stem.to_ascii_lowercase().as_str() {
+        "discord" => "Discord",
+        "discordptb" => "Discord PTB",
+        "discordcanary" => "Discord Canary",
+        "vesktop" => "Vesktop",
+        "teamspeak" | "teamspeak3" => "TeamSpeak",
+        s if s.starts_with("ts5client") => "TeamSpeak",
+        s if s.starts_with("ts3client") => "TeamSpeak 3",
+        "mumble" => "Mumble",
+        "guilded" => "Guilded",
+        "zoom" => "Zoom",
+        "slack" => "Slack",
+        "telegram" => "Telegram",
+        "whatsapp" => "WhatsApp",
+        "steam" => "Steam",
+        "teams" | "ms-teams" => "Microsoft Teams",
+        "skype" | "skypeapp" => "Skype",
+        "element" => "Element",
+        "ventrilo" => "Ventrilo",
+        "revolt" => "Revolt",
+        "signal" => "Signal",
+        "viber" => "Viber",
+        "webex" | "ciscocollabhost" => "Webex",
+        "battle.net" => "Battle.net",
+        _ => stem,
+    }
+}
+
+/// Display label for a voice chat program, capitalizing unknown executable names (`brave.exe` → `Brave`).
+pub fn voice_app_label(exe: &str) -> String {
+    let name = voice_app_name(exe);
+    let mut chars = name.chars();
+    match chars.next() {
+        Some(first) if first.is_ascii_lowercase() => {
+            first.to_ascii_uppercase().to_string() + chars.as_str()
+        }
+        _ => name.to_string(),
     }
 }
 
@@ -66,6 +124,10 @@ pub struct AppConfig {
     pub clip_hotkey: String,
     pub record_hotkey: String,
     pub mic_enabled: bool,
+    /// Specific WASAPI capture endpoint ID; `None` uses the Windows default input device.
+    pub mic_device_id: Option<String>,
+    /// Friendly name of the chosen microphone, shown when it is unplugged or offline.
+    pub mic_device_name: Option<String>,
     pub auto_capture_games: bool,
     pub toast_enabled: bool,
     pub toast_corner: ToastCorner,
@@ -88,7 +150,9 @@ pub struct AppConfig {
     pub hud_corner: ToastCorner,
     pub share: ShareConfig,
     pub voice_track: bool,
-    /// Programs treated as voice chat. The first one running gets the voice track.
+    /// Specific voice chat executable to record (`None` = Auto-Detect from `voice_apps`).
+    pub voice_app: Option<String>,
+    /// Programs treated as voice chat when `voice_app` is `None`. The first one running gets the voice track.
     pub voice_apps: Vec<String>,
     pub game_audio: GameAudio,
     pub check_for_updates: bool,
@@ -110,6 +174,8 @@ impl Default for AppConfig {
             clip_hotkey: "F8".to_string(),
             record_hotkey: "F9".to_string(),
             mic_enabled: true,
+            mic_device_id: None,
+            mic_device_name: None,
             auto_capture_games: true,
             toast_enabled: true,
             toast_corner: ToastCorner::TopRight,
@@ -130,13 +196,17 @@ impl Default for AppConfig {
             hud_corner: ToastCorner::TopLeft,
             share: ShareConfig::default(),
             voice_track: true,
+            voice_app: None,
             voice_apps: [
                 "Discord.exe",
                 "DiscordPTB.exe",
                 "DiscordCanary.exe",
+                "Vesktop.exe",
                 "TeamSpeak.exe",
                 "ts3client_win64.exe",
                 "ts3client_win32.exe",
+                "Mumble.exe",
+                "Guilded.exe",
             ]
             .map(String::from)
             .to_vec(),

@@ -1,17 +1,21 @@
 use crate::process_loopback;
+use metal_core::models::AudioDeviceTarget;
 use metal_core::traits::AudioBackend;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Once};
 use std::time::{Duration, Instant};
+use windows::core::HSTRING;
+use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 use windows::Win32::Media::Audio::{
-    eCapture, eConsole, eRender, EDataFlow, IAudioCaptureClient, IAudioClient, IMMDeviceEnumerator,
-    MMDeviceEnumerator, AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED,
-    AUDCLNT_STREAMFLAGS_LOOPBACK, DEVICE_STATE_ACTIVE,
+    eCapture, eConsole, eRender, EDataFlow, IAudioCaptureClient, IAudioClient, IMMDevice,
+    IMMDeviceEnumerator, MMDeviceEnumerator, AUDCLNT_BUFFERFLAGS_SILENT,
+    AUDCLNT_E_DEVICE_INVALIDATED, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK,
+    DEVICE_STATE_ACTIVE,
 };
 use windows::Win32::System::Com::{
     CoCreateInstance, CoIncrementMTAUsage, CoInitializeEx, CoTaskMemFree, CoUninitialize,
-    CLSCTX_ALL, COINIT_MULTITHREADED,
+    CLSCTX_ALL, COINIT_MULTITHREADED, STGM_READ,
 };
 
 /// Turns bursts of captured stereo audio into a steady stream that keeps wall-clock time.
@@ -182,17 +186,18 @@ impl Resampler {
 #[derive(Debug, Clone)]
 pub enum AudioSource {
     Speakers,
-    Microphone,
+    /// Capture endpoint ID, or `None` for the Windows default input device.
+    Microphone(Option<String>),
     /// One program, by the root of its process tree.
     App(u32),
     Voice(Arc<AtomicU32>),
     ExceptVoice(Arc<AtomicU32>),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Endpoint {
     Speakers,
-    Microphone,
+    Microphone(Option<String>),
     Only(u32),
     Except(u32),
 }
@@ -202,7 +207,7 @@ impl AudioSource {
     fn endpoint(&self) -> Option<Endpoint> {
         match self {
             Self::Speakers => Some(Endpoint::Speakers),
-            Self::Microphone => Some(Endpoint::Microphone),
+            Self::Microphone(id) => Some(Endpoint::Microphone(id.clone())),
             Self::App(pid) => Some(Endpoint::Only(*pid)),
             Self::Voice(pid) => match pid.load(Ordering::Relaxed) {
                 0 => None,
@@ -231,12 +236,12 @@ struct WasapiStream {
 
 impl WasapiStream {
     fn open(endpoint: Endpoint, target_rate: u32) -> windows::core::Result<Self> {
-        let (client, src_channels, src_rate) = match endpoint {
-            Endpoint::Speakers => open_device(eRender, AUDCLNT_STREAMFLAGS_LOOPBACK)?,
-            Endpoint::Microphone => open_device(eCapture, 0)?,
+        let (client, src_channels, src_rate) = match &endpoint {
+            Endpoint::Speakers => open_default_device(eRender, AUDCLNT_STREAMFLAGS_LOOPBACK)?,
+            Endpoint::Microphone(device_id) => open_microphone(device_id.as_deref())?,
             Endpoint::Only(pid) | Endpoint::Except(pid) => {
                 let exclude = matches!(endpoint, Endpoint::Except(_));
-                let client = process_loopback::open(pid, exclude, target_rate, BUFFER_DURATION)?;
+                let client = process_loopback::open(*pid, exclude, target_rate, BUFFER_DURATION)?;
                 (client, 2, target_rate)
             }
         };
@@ -255,21 +260,51 @@ impl WasapiStream {
     }
 }
 
+unsafe fn activate_device(
+    device: &IMMDevice,
+    flags: u32,
+) -> windows::core::Result<(IAudioClient, u16, u32)> {
+    let client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
+    let mix_ptr = client.GetMixFormat()?;
+    let channels = (*mix_ptr).nChannels.max(1);
+    let rate = (*mix_ptr).nSamplesPerSec.max(8000);
+    let opened =
+        client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, BUFFER_DURATION, 0, mix_ptr, None);
+    CoTaskMemFree(Some(mix_ptr.cast()));
+    opened?;
+    Ok((client, channels, rate))
+}
+
 /// Opens the default device. Returns its channel count and sample rate too.
-fn open_device(flow: EDataFlow, flags: u32) -> windows::core::Result<(IAudioClient, u16, u32)> {
+fn open_default_device(
+    flow: EDataFlow,
+    flags: u32,
+) -> windows::core::Result<(IAudioClient, u16, u32)> {
     unsafe {
         let enumerator: IMMDeviceEnumerator =
             CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
         let device = enumerator.GetDefaultAudioEndpoint(flow, eConsole)?;
-        let client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
-        let mix_ptr = client.GetMixFormat()?;
-        let channels = (*mix_ptr).nChannels.max(1);
-        let rate = (*mix_ptr).nSamplesPerSec.max(8000);
-        let opened =
-            client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, BUFFER_DURATION, 0, mix_ptr, None);
-        CoTaskMemFree(Some(mix_ptr.cast()));
-        opened?;
-        Ok((client, channels, rate))
+        activate_device(&device, flags)
+    }
+}
+
+/// Opens either a specific active capture endpoint by ID or the Windows default microphone.
+fn open_microphone(device_id: Option<&str>) -> windows::core::Result<(IAudioClient, u16, u32)> {
+    let Some(id) = device_id.map(str::trim).filter(|s| !s.is_empty()) else {
+        return open_default_device(eCapture, 0);
+    };
+    unsafe {
+        let enumerator: IMMDeviceEnumerator =
+            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+        let wide = HSTRING::from(id);
+        let device = enumerator.GetDevice(&wide)?;
+        if device.GetState()? != DEVICE_STATE_ACTIVE {
+            return Err(windows::core::Error::new(
+                AUDCLNT_E_DEVICE_INVALIDATED,
+                "Selected microphone is not active",
+            ));
+        }
+        activate_device(&device, 0)
     }
 }
 
@@ -338,29 +373,29 @@ impl WasapiAudioCapture {
     fn follow_source(&mut self) {
         let wanted = self.source.endpoint();
         if wanted != self.wanted {
-            self.wanted = wanted;
+            self.wanted = wanted.clone();
             self.retry_at = None;
         }
         let Some(endpoint) = wanted else {
             self.stream = None;
             return;
         };
-        let current = self.stream.as_ref().map(|s| s.endpoint);
-        if current == wanted || self.retry_at.is_some_and(|at| Instant::now() < at) {
+        let current = self.stream.as_ref().map(|s| &s.endpoint);
+        if current == Some(&endpoint) || self.retry_at.is_some_and(|at| Instant::now() < at) {
             return;
         }
         let first_try = self.retry_at.is_none();
         self.retry_at = Some(Instant::now() + RETRY_DELAY);
-        let opened = WasapiStream::open(endpoint, self.target_rate).or_else(|e| {
+        let fallback_speakers = matches!(endpoint, Endpoint::Except(_)) && current.is_none();
+        let opened = WasapiStream::open(endpoint.clone(), self.target_rate).or_else(|e| {
             if first_try {
                 tracing::warn!("Couldn't record {endpoint:?}: {}", e.message());
             }
-            match endpoint {
+            if fallback_speakers {
                 // Better to have the voice in the game track than to have no sound at all.
-                Endpoint::Except(_) if current.is_none() => {
-                    WasapiStream::open(Endpoint::Speakers, self.target_rate)
-                }
-                _ => Err(e),
+                WasapiStream::open(Endpoint::Speakers, self.target_rate)
+            } else {
+                Err(e)
             }
         });
         if let Ok(new) = opened {
@@ -455,6 +490,69 @@ impl WasapiAudioCapture {
     }
 }
 
+fn device_id(device: &IMMDevice) -> Option<String> {
+    unsafe {
+        let raw = device.GetId().ok()?;
+        let id = raw.to_string().ok();
+        CoTaskMemFree(Some(raw.0.cast()));
+        id.filter(|s| !s.is_empty())
+    }
+}
+
+fn device_friendly_name(device: &IMMDevice) -> Option<String> {
+    unsafe {
+        let store = device.OpenPropertyStore(STGM_READ).ok()?;
+        // `windows_core::PROPVARIANT` calls `PropVariantClear` on drop.
+        let prop = store.GetValue(&PKEY_Device_FriendlyName).ok()?;
+        let name = prop.to_string();
+        let trimmed = name.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_string())
+    }
+}
+
+/// Enumerates all active WASAPI capture (microphone) endpoints, with the default device first.
+pub fn enumerate_microphones() -> Vec<AudioDeviceTarget> {
+    ensure_mta();
+    let mut out = Vec::new();
+    unsafe {
+        let Ok(enumerator) =
+            CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL)
+        else {
+            return out;
+        };
+        let default_id = enumerator
+            .GetDefaultAudioEndpoint(eCapture, eConsole)
+            .ok()
+            .and_then(|d| device_id(&d));
+        let Ok(collection) = enumerator.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE) else {
+            return out;
+        };
+        let count = collection.GetCount().unwrap_or(0);
+        for idx in 0..count {
+            let Ok(device) = collection.Item(idx) else {
+                continue;
+            };
+            let Some(id) = device_id(&device) else {
+                continue;
+            };
+            let name = device_friendly_name(&device).unwrap_or_else(|| id.clone());
+            let is_default = default_id.as_deref() == Some(id.as_str());
+            out.push(AudioDeviceTarget {
+                id,
+                name,
+                is_default,
+            });
+        }
+    }
+    out.sort_by(|a, b| {
+        b.is_default
+            .cmp(&a.is_default)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    out
+}
+
 /// Enumerates active WASAPI render (game audio) and capture (microphone) endpoint counts.
 pub fn enumerate_wasapi_endpoint_counts() -> (u32, u32) {
     ensure_mta();
@@ -473,5 +571,16 @@ pub fn enumerate_wasapi_endpoint_counts() -> (u32, u32) {
                 (r, c)
             })
             .unwrap_or((0, 0))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn opening_missing_microphone_id_returns_error() {
+        let _com = ComGuard::new();
+        assert!(open_microphone(Some("{0.0.1.00000000}.{00000000-0000-0000-0000-000000000000}")).is_err());
     }
 }

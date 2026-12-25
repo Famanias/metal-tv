@@ -16,7 +16,7 @@ use crate::widgets::{
 };
 use egui::{vec2, Align, FontId, Layout, Margin, Pos2, Rect, RichText, Sense, Stroke, Ui};
 use metal_core::brand::APP_NAME;
-use metal_core::config::{voice_app_name, AppConfig, GameAudio};
+use metal_core::config::{voice_app_label, AppConfig, GameAudio, COMMON_VOICE_APPS};
 use metal_core::models::{
     CaptureSource, CaptureStatus, CaptureTargets, EncoderKind, ResolutionPreset,
     VoiceStatus, WindowTarget,
@@ -50,6 +50,8 @@ impl From<&CaptureSource> for CaptureSourceMode {
 }
 
 pub const AUTO_DETECT_LABEL: &str = "Auto-Detect Active Game Window";
+pub const AUTO_DETECT_VOICE_LABEL: &str = "Auto-Detect (Discord, TeamSpeak, ...)";
+pub const DEFAULT_MIC_LABEL: &str = "Windows Default Input";
 
 #[derive(Debug, Clone)]
 pub struct SettingsUiState {
@@ -113,6 +115,48 @@ pub fn selected_source_label(source: &CaptureSource, targets: &CaptureTargets) -
                 format!("{friendly_name} ({width}×{height})")
             }
         }
+    }
+}
+
+pub fn selected_voice_app_label(config: &AppConfig, targets: &CaptureTargets) -> String {
+    let Some(exe) = config
+        .voice_app
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return AUTO_DETECT_VOICE_LABEL.to_string();
+    };
+    if let Some(app) = targets
+        .voice_apps
+        .iter()
+        .find(|a| a.exe.eq_ignore_ascii_case(exe))
+    {
+        app.label.clone()
+    } else {
+        voice_app_label(exe)
+    }
+}
+
+pub fn selected_mic_label(config: &AppConfig, targets: &CaptureTargets) -> String {
+    let Some(id) = config
+        .mic_device_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return DEFAULT_MIC_LABEL.to_string();
+    };
+    if let Some(mic) = targets.microphones.iter().find(|m| m.id == id) {
+        mic.name.clone()
+    } else {
+        let name = config
+            .mic_device_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Saved Microphone");
+        format!("{name} (Disconnected)")
     }
 }
 
@@ -233,7 +277,7 @@ pub fn show_settings(
                     });
                 }
                 SettingsSection::AudioTracks => {
-                    show_audio_tracks_card(ui, config, status, daemon_online);
+                    show_audio_tracks_card(ui, config, state, status, daemon_online, &mut action);
                     ui.add_space(8.0);
                     show_mic_card(ui, config, status, daemon_online);
                     ui.add_space(8.0);
@@ -470,7 +514,11 @@ fn show_replay_video_card(ui: &mut Ui, config: &mut AppConfig) {
 
 /// What the voice chat track is doing right now.
 pub fn voice_state_label(config: &AppConfig, status: &CaptureStatus, daemon_online: bool) -> String {
-    let first = config.voice_apps.first().map_or("a voice app", |exe| voice_app_name(exe));
+    let chosen = config
+        .voice_app
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
     match &status.voice {
         _ if !daemon_online => "Recorder is offline".to_string(),
         VoiceStatus::Unsupported => "Needs Windows 11".to_string(),
@@ -479,20 +527,127 @@ pub fn voice_state_label(config: &AppConfig, status: &CaptureStatus, daemon_onli
             GameAudio::OnlyGame => "Not recorded".to_string(),
         },
         VoiceStatus::Running(app) => format!("{app} is running"),
-        VoiceStatus::NotRunning => format!("Starts when {first} opens"),
+        VoiceStatus::NotRunning => match chosen {
+            Some(exe) => format!("Starts when {} opens", voice_app_label(exe)),
+            None => "Starts when a voice app opens".to_string(),
+        },
+    }
+}
+
+pub fn voice_app_menu(ui: &mut Ui, picked: &mut Option<String>, targets: &CaptureTargets) {
+    let is_auto = picked
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_none();
+    if ui.selectable_label(is_auto, AUTO_DETECT_VOICE_LABEL).clicked() {
+        *picked = None;
+    }
+
+    let running: Vec<_> = targets.voice_apps.iter().filter(|a| a.running).collect();
+    ui.separator();
+    section_label(ui, "RUNNING APPS");
+    if running.is_empty() {
+        hint(ui, "No running apps found.");
+    }
+    for app in running {
+        let selected = picked
+            .as_deref()
+            .is_some_and(|p| p.eq_ignore_ascii_case(&app.exe));
+        let resp = ui
+            .selectable_label(selected, &app.label)
+            .on_hover_text(&app.exe);
+        if resp.clicked() {
+            *picked = Some(app.exe.clone());
+        }
+    }
+
+    ui.separator();
+    section_label(ui, "COMMON VOICE APPS");
+    if targets.voice_apps.is_empty() {
+        for &exe in COMMON_VOICE_APPS {
+            let selected = picked.as_deref().is_some_and(|p| p.eq_ignore_ascii_case(exe));
+            let label = voice_app_label(exe);
+            let resp = ui.selectable_label(selected, label).on_hover_text(exe);
+            if resp.clicked() {
+                *picked = Some(exe.to_string());
+            }
+        }
+    } else {
+        let not_running: Vec<_> = targets.voice_apps.iter().filter(|a| !a.running).collect();
+        if not_running.is_empty() {
+            hint(ui, "All common voice apps are running above.");
+        }
+        for app in not_running {
+            let selected = picked
+                .as_deref()
+                .is_some_and(|p| p.eq_ignore_ascii_case(&app.exe));
+            let resp = ui
+                .selectable_label(selected, &app.label)
+                .on_hover_text(&app.exe);
+            if resp.clicked() {
+                *picked = Some(app.exe.clone());
+            }
+        }
+    }
+}
+
+pub fn mic_device_menu(ui: &mut Ui, config: &mut AppConfig, targets: &CaptureTargets) {
+    let is_default_opt = config
+        .mic_device_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_none();
+    if ui.selectable_label(is_default_opt, DEFAULT_MIC_LABEL).clicked() {
+        config.mic_device_id = None;
+        config.mic_device_name = None;
+    }
+
+    ui.separator();
+    section_label(ui, "ACTIVE MICROPHONES");
+    if targets.microphones.is_empty() {
+        hint(ui, "No active microphones found.");
+    }
+    for mic in &targets.microphones {
+        let selected = config.mic_device_id.as_deref() == Some(mic.id.as_str());
+        let label = if mic.is_default {
+            format!("{} • Default", mic.name)
+        } else {
+            mic.name.clone()
+        };
+        if ui.selectable_label(selected, label).clicked() {
+            config.mic_device_id = Some(mic.id.clone());
+            config.mic_device_name = Some(mic.name.clone());
+        }
     }
 }
 
 fn show_audio_tracks_card(
     ui: &mut Ui,
     config: &mut AppConfig,
+    state: &mut SettingsUiState,
     status: &CaptureStatus,
     daemon_online: bool,
+    action: &mut SettingsAction,
 ) {
     let supported = status.voice != VoiceStatus::Unsupported;
-    let track_row = |ui: &mut Ui, label: &str, state: &str, on: &mut bool, enabled: bool| {
+    let track_row = |ui: &mut Ui, label: &str, state_text: &str, on: &mut bool, enabled: bool| {
         form_row(ui, label, |ui| {
-            ui.label(RichText::new(state).color(TEXT_SECONDARY));
+            let text_w = (ui.available_width() - 46.0).max(80.0);
+            let (rect, resp) = ui.allocate_exact_size(vec2(text_w, CONTROL_H), Sense::hover());
+            let galley = fit_text(
+                ui,
+                state_text,
+                FontId::proportional(13.0),
+                TEXT_SECONDARY,
+                rect.width(),
+            );
+            let elided = galley.elided;
+            paint_text_left(ui, galley, rect.left(), rect.center().y);
+            if elided {
+                resp.on_hover_text(state_text);
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_enabled_ui(enabled, |ui| toggle(ui, on, label));
             });
@@ -524,7 +679,48 @@ fn show_audio_tracks_card(
         if supported {
             config.voice_track = voice_on;
         }
-        track_row(ui, "Microphone", "Windows default input", &mut config.mic_enabled, true);
+        if config.voice_track && supported {
+            form_row(ui, "Voice App", |ui| {
+                let selected = selected_voice_app_label(config, &state.targets);
+                let width = (ui.available_width() - CONTROL_H - 8.0).max(160.0);
+                combo("voice_app_combo", width, &selected).show_ui(ui, |ui| {
+                    voice_app_menu(ui, &mut config.voice_app, &state.targets);
+                });
+                let tip = if state.refreshing_targets {
+                    "Refreshing..."
+                } else {
+                    "Refresh voice apps"
+                };
+                if icon_button(ui, VectorIcon::Refresh, CONTROL_H, state.refreshing_targets, tip)
+                    .clicked()
+                {
+                    state.refreshing_targets = true;
+                    *action = SettingsAction::RefreshTargets;
+                }
+            });
+        }
+        let mic_state = selected_mic_label(config, &state.targets);
+        track_row(ui, "Microphone", &mic_state, &mut config.mic_enabled, true);
+        if config.mic_enabled {
+            form_row(ui, "Input Device", |ui| {
+                let selected = selected_mic_label(config, &state.targets);
+                let width = (ui.available_width() - CONTROL_H - 8.0).max(160.0);
+                combo("mic_device_combo", width, &selected).show_ui(ui, |ui| {
+                    mic_device_menu(ui, config, &state.targets);
+                });
+                let tip = if state.refreshing_targets {
+                    "Refreshing..."
+                } else {
+                    "Refresh microphones"
+                };
+                if icon_button(ui, VectorIcon::Refresh, CONTROL_H, state.refreshing_targets, tip)
+                    .clicked()
+                {
+                    state.refreshing_targets = true;
+                    *action = SettingsAction::RefreshTargets;
+                }
+            });
+        }
         hint(ui, "Each track keeps its own volume and mute when you edit a clip.");
         if supported && config.game_audio == GameAudio::OnlyGame {
             hint(ui, "Leaves out music and browsers. When you record a display, everything is kept.");

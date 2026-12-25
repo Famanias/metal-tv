@@ -281,9 +281,15 @@ pub fn enumerate_displays() -> Vec<DisplayTarget> {
 }
 
 pub fn enumerate_targets(detector: &GameDetector) -> CaptureTargets {
+    let windows = enumerate_windows(detector);
+    let displays = enumerate_displays();
+    let microphones = crate::wasapi::enumerate_microphones();
+    let voice_apps = crate::voice_app::enumerate_voice_apps(&windows);
     CaptureTargets {
-        windows: enumerate_windows(detector),
-        displays: enumerate_displays(),
+        windows,
+        displays,
+        microphones,
+        voice_apps,
     }
 }
 

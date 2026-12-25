@@ -1,6 +1,7 @@
 use egui::{Event, Modifiers, PointerButton, Pos2, RawInput, Rect};
 use metal_core::models::{
-    CaptureState, CaptureStatus, CaptureTargets, DisplayTarget, WindowTarget,
+    AudioDeviceTarget, CaptureState, CaptureStatus, CaptureTargets, DisplayTarget, VoiceAppTarget,
+    WindowTarget,
 };
 use metal_ui::app::{ActiveRoute, MetalApp};
 use metal_ui::qa_seed::seed_qa_clips;
@@ -283,6 +284,7 @@ fn source_picker_renders_real_window_and_display_entries_and_status_pill() {
             is_primary: true,
             display_label: "Display 1 — DELL U2723QE (2560×1440) • Primary".to_string(),
         }],
+        ..CaptureTargets::default()
     };
     app.config.capture_source = metal_core::models::CaptureSource::Window {
         hwnd: 42,
@@ -541,4 +543,152 @@ fn the_status_opens_a_menu_that_changes_only_the_capture_target() {
     let saved = AppConfig::load_or_default(&app.config_path).unwrap();
     assert_eq!((saved.capture_source, saved.fps), (picked, fps));
     assert_eq!(app.config.fps, fps + 1, "what's being changed stays as it is");
+}
+
+fn scroll_at(ctx: &egui::Context, app: &mut MetalApp, pos: Pos2, delta_y: f32) {
+    run_frame(ctx, app, vec![Event::PointerMoved(pos)]);
+    run_frame(
+        ctx,
+        app,
+        vec![
+            Event::PointerMoved(pos),
+            Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, delta_y),
+                modifiers: Modifiers::NONE,
+            },
+        ],
+    );
+    // Let egui's smooth scroll finish settling across frames.
+    for _ in 0..20 {
+        run_frame(ctx, app, vec![Event::PointerMoved(pos)]);
+    }
+}
+
+fn find_text_center(ctx: &egui::Context, app: &mut MetalApp, needle: &str) -> Option<Pos2> {
+    let input = RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1280.0, 760.0))),
+        ..Default::default()
+    };
+    let out = ctx.run(input, |c| {
+        app.render_ui(c);
+    });
+    fn search(shapes: &[egui::epaint::ClippedShape], needle: &str) -> Option<Pos2> {
+        for clipped in shapes {
+            let clip = clipped.clip_rect;
+            match &clipped.shape {
+                egui::Shape::Text(t) if t.galley.text().contains(needle) => {
+                    let size = t.galley.size();
+                    let center = Pos2::new(t.pos.x + size.x * 0.5, t.pos.y + size.y * 0.5);
+                    if clip.contains(center) {
+                        return Some(center);
+                    }
+                }
+                egui::Shape::Vec(inner) => {
+                    for s in inner {
+                        if let egui::Shape::Text(t) = s {
+                            if t.galley.text().contains(needle) {
+                                let size = t.galley.size();
+                                let center =
+                                    Pos2::new(t.pos.x + size.x * 0.5, t.pos.y + size.y * 0.5);
+                                if clip.contains(center) {
+                                    return Some(center);
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+    search(&out.shapes, needle)
+}
+
+#[test]
+fn audio_tracks_voice_app_and_microphone_pickers_select_and_save() {
+    use metal_core::config::AppConfig;
+    let dir = tempdir().unwrap();
+    let mut app = MetalApp::new(Some(dir.path().to_path_buf()));
+    app.route = ActiveRoute::Settings;
+    app.settings_ui.active_section = SettingsSection::AudioTracks;
+    app.settings_ui.targets = CaptureTargets {
+        microphones: vec![
+            AudioDeviceTarget {
+                id: "mic-default".into(),
+                name: "USB Condenser Mic".into(),
+                is_default: true,
+            },
+            AudioDeviceTarget {
+                id: "mic-headset".into(),
+                name: "Wireless Headset Mic".into(),
+                is_default: false,
+            },
+        ],
+        voice_apps: vec![
+            VoiceAppTarget {
+                exe: "Discord.exe".into(),
+                label: "Discord".into(),
+                running: true,
+            },
+            VoiceAppTarget {
+                exe: "Zoom.exe".into(),
+                label: "Zoom".into(),
+                running: false,
+            },
+        ],
+        ..CaptureTargets::default()
+    };
+
+    let ctx = egui::Context::default();
+    apply_theme(&ctx);
+    run_frame(&ctx, &mut app, vec![]);
+
+    // Open the Voice App dropdown and select Zoom.
+    let voice_combo = find_text_center(&ctx, &mut app, "Auto-Detect (Discord, TeamSpeak, ...)")
+        .expect("Voice App combo should render");
+    click_at(&ctx, &mut app, voice_combo);
+    assert!(ctx.memory(|m| m.any_popup_open()), "Voice App dropdown should open");
+    let zoom_item = find_text_center(&ctx, &mut app, "Zoom").expect("Zoom should be in dropdown");
+    click_at(&ctx, &mut app, zoom_item);
+    assert_eq!(app.config.voice_app.as_deref(), Some("Zoom.exe"));
+    assert!(!ctx.memory(|m| m.any_popup_open()), "Voice App dropdown should close after pick");
+
+    // Open the Input Device dropdown (it renders on the row labeled "Input Device") and pick headset mic.
+    let input_row =
+        find_text_center(&ctx, &mut app, "Input Device").expect("Input Device row should render");
+    click_at(&ctx, &mut app, Pos2::new(input_row.x + 250.0, input_row.y));
+    assert!(ctx.memory(|m| m.any_popup_open()), "Input Device dropdown should open");
+    assert!(
+        find_text_center(&ctx, &mut app, "USB Condenser Mic • Default").is_some(),
+        "Default mic should show Default suffix in dropdown"
+    );
+    let headset_item = find_text_center(&ctx, &mut app, "Wireless Headset Mic")
+        .expect("Headset mic should be in dropdown");
+    click_at(&ctx, &mut app, headset_item);
+    assert_eq!(app.config.mic_device_id.as_deref(), Some("mic-headset"));
+    assert_eq!(app.config.mic_device_name.as_deref(), Some("Wireless Headset Mic"));
+
+    // Scroll Settings down so Save Settings is inside the 760px viewport, then save.
+    scroll_at(&ctx, &mut app, Pos2::new(500.0, 400.0), -600.0);
+    let save_btn = find_text_center(&ctx, &mut app, "Save Settings")
+        .expect("Save Settings button should be visible after scrolling");
+    click_at(&ctx, &mut app, save_btn);
+    let saved = AppConfig::load_or_default(&app.config_path).unwrap();
+    assert_eq!(saved.voice_app.as_deref(), Some("Zoom.exe"));
+    assert_eq!(saved.mic_device_id.as_deref(), Some("mic-headset"));
+    assert_eq!(saved.mic_device_name.as_deref(), Some("Wireless Headset Mic"));
+
+    // Scroll back up to Input Device and switch back to Windows Default Input.
+    scroll_at(&ctx, &mut app, Pos2::new(500.0, 400.0), 600.0);
+    let input_row =
+        find_text_center(&ctx, &mut app, "Input Device").expect("Input Device row should render");
+    click_at(&ctx, &mut app, Pos2::new(input_row.x + 250.0, input_row.y));
+    assert!(ctx.memory(|m| m.any_popup_open()));
+    let default_item = find_text_center(&ctx, &mut app, "Windows Default Input")
+        .expect("Windows Default Input should be in dropdown");
+    click_at(&ctx, &mut app, default_item);
+    assert_eq!(app.config.mic_device_id, None);
+    assert_eq!(app.config.mic_device_name, None);
 }

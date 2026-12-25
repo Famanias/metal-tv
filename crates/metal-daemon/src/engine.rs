@@ -8,13 +8,13 @@ use crate::screenshot::{Screenshot, SCREENSHOTS_DIR};
 use crate::targets::{
     is_window_minimized, resolve_capture_source, window_process, Resolution, ResolvedSource,
 };
-use crate::voice_app::{find_voice_app, root_process, running_processes};
+use crate::voice_app::{find_voice_app, root_process, running_processes, Process};
 use crate::voice_clip::VoiceClip;
 use crate::wasapi::{AudioSource, WasapiAudioCapture};
 use crate::wgc::{CaptureTarget, SourceSize, WgcCapture};
 use chrono::Utc;
 use metal_cloud::state::CloudState;
-use metal_core::config::{voice_app_name, AppConfig, GameAudio};
+use metal_core::config::{voice_app_label, AppConfig, GameAudio};
 use metal_core::games::GameDetector;
 use metal_core::ipc::IpcResponse;
 use metal_core::library::FsLibraryStore;
@@ -314,12 +314,29 @@ impl Engine {
     }
 
     /// Notices the voice app opening, quitting or restarting.
-    fn watch_voice_app(&mut self) {
+    pub fn watch_voice_app(&mut self) {
+        self.watch_voice_app_in(&running_processes());
+    }
+
+    /// Updates voice chat status against a snapshot of running processes.
+    pub fn watch_voice_app_in(&mut self, processes: &[Process]) {
         let (pid, voice) = if !process_loopback::is_supported() {
             (0, VoiceStatus::Unsupported)
         } else {
-            match find_voice_app(&running_processes(), &self.config.voice_apps) {
-                Some((pid, exe)) => (pid, VoiceStatus::Running(voice_app_name(exe).to_string())),
+            let selected = self
+                .config
+                .voice_app
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let found = match selected {
+                Some(exe) => find_voice_app(processes, &[exe])
+                    .map(|(pid, _)| (pid, voice_app_label(exe))),
+                None => find_voice_app(processes, &self.config.voice_apps)
+                    .map(|(pid, exe)| (pid, voice_app_label(exe))),
+            };
+            match found {
+                Some((pid, label)) => (pid, VoiceStatus::Running(label)),
                 None => (0, VoiceStatus::NotRunning),
             }
         };
@@ -354,7 +371,14 @@ impl Engine {
             sources.push((TrackKind::Voice, voice));
         }
         if self.config.mic_enabled {
-            sources.push((TrackKind::Mic, AudioSource::Microphone));
+            let device_id = self
+                .config
+                .mic_device_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            sources.push((TrackKind::Mic, AudioSource::Microphone(device_id)));
         }
         sources
     }

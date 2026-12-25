@@ -408,7 +408,10 @@ fn main() {
                     || st.config.video_bitrate_kbps != config.video_bitrate_kbps
                     || st.config.buffer_seconds != config.buffer_seconds
                     || st.config.mic_enabled != config.mic_enabled
+                    || st.config.mic_device_id != config.mic_device_id
                     || st.config.voice_track != config.voice_track
+                    || st.config.voice_app != config.voice_app
+                    || st.config.voice_apps != config.voice_apps
                     || st.config.game_audio != config.game_audio;
                 let keys = hotkeys(&config);
                 let needs_restart_hotkeys = hotkeys(&st.config) != keys;
@@ -431,6 +434,8 @@ fn main() {
                 }
                 if needs_restart_replay {
                     st.restart_replay();
+                } else {
+                    st.watch_voice_app();
                 }
                 if needs_restart_hotkeys {
                     drop(st);
