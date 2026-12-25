@@ -272,6 +272,110 @@ fn drive_filter(ui: &mut Ui, picked: &mut DriveFilter) {
     });
 }
 
+fn show_filter_controls(
+    ui: &mut Ui,
+    clips: &[ClipMetadata],
+    filter: &mut LibraryFilterState,
+    combo_w: f32,
+    drive_connected: bool,
+) {
+    let kinds = [
+        (ClipTypeFilter::All, "All"),
+        (ClipTypeFilter::Clips, "Clips"),
+        (ClipTypeFilter::Sessions, "Sessions"),
+    ];
+    if let Some(kind) = segmented(ui, &kinds, Some(filter.clip_type)) {
+        filter.clip_type = kind;
+    }
+    ui.add_space(4.0);
+
+    let games: BTreeSet<&str> = clips.iter().map(|c| c.game.as_str()).collect();
+    let current = filter.selected_game.as_deref().unwrap_or("All Games").to_owned();
+    combo("game_filter_combo", combo_w, &current).show_ui(ui, |ui| {
+        if ui
+            .selectable_label(filter.selected_game.is_none(), "All Games")
+            .clicked()
+        {
+            filter.selected_game = None;
+        }
+        for g in games {
+            let selected = filter.selected_game.as_deref() == Some(g);
+            if ui.selectable_label(selected, g).clicked() {
+                filter.selected_game = Some(g.to_string());
+            }
+        }
+    });
+
+    let current = filter
+        .selected_collection
+        .as_deref()
+        .unwrap_or("All Collections")
+        .to_owned();
+    combo("collection_filter_combo", combo_w, &current).show_ui(ui, |ui| {
+        let picked = &mut filter.selected_collection;
+        if ui.selectable_label(picked.is_none(), "All Collections").clicked() {
+            *picked = None;
+        }
+        let names = collections(clips);
+        if names.is_empty() {
+            hint(ui, "Right-click a clip to add it to one.");
+        }
+        for name in names {
+            let selected = picked.as_deref().is_some_and(|p| same_tag(p, &name));
+            if ui.selectable_label(selected, &name).clicked() {
+                *picked = Some(name);
+            }
+        }
+    });
+
+    let (icon, tip) = if filter.favorites_only {
+        (VectorIcon::StarFilled, "Show all clips")
+    } else {
+        (VectorIcon::Star, "Show only favorites")
+    };
+    if icon_button(ui, icon, CONTROL_H, filter.favorites_only, tip).clicked() {
+        filter.favorites_only = !filter.favorites_only;
+    }
+    if drive_connected {
+        drive_filter(ui, &mut filter.drive);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn show_view_and_storage(
+    ui: &mut Ui,
+    filter: &mut LibraryFilterState,
+    clips_dir_label: &str,
+    used_bytes: u64,
+    capped_bytes: u64,
+    protected_bytes: u64,
+    cap_gb: Option<u32>,
+) -> LibraryAction {
+    let mut action = LibraryAction::None;
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        let meter = storage_meter(
+            ui,
+            clips_dir_label,
+            used_bytes,
+            capped_bytes,
+            protected_bytes,
+            cap_gb,
+        );
+        if meter.clicked() {
+            action = LibraryAction::OpenStorageModal;
+        }
+        ui.add_space(4.0);
+        ui.spacing_mut().item_spacing.x = 4.0;
+        if icon_button(ui, VectorIcon::List, CONTROL_H, !filter.grid_mode, "List view").clicked() {
+            filter.grid_mode = false;
+        }
+        if icon_button(ui, VectorIcon::Grid, CONTROL_H, filter.grid_mode, "Grid view").clicked() {
+            filter.grid_mode = true;
+        }
+    });
+    action
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn show_library_toolbar(
     ui: &mut Ui,
@@ -292,93 +396,55 @@ pub fn show_library_toolbar(
     let (rest_w, combo_w) =
         if drive_connected { (TOOLBAR_REST_W + 10.0, 136.0) } else { (TOOLBAR_REST_W, 150.0) };
 
-    ui.horizontal(|ui| {
-        ui.set_height(34.0);
-        // The rest of the toolbar has a fixed width, so a small window takes it from the search.
-        let search_w = (ui.available_width() - rest_w).clamp(140.0, 240.0);
-        search_box(ui, &mut filter.search_query, search_w);
-        ui.add_space(4.0);
-        let kinds = [
-            (ClipTypeFilter::All, "All"),
-            (ClipTypeFilter::Clips, "Clips"),
-            (ClipTypeFilter::Sessions, "Sessions"),
-        ];
-        if let Some(kind) = segmented(ui, &kinds, Some(filter.clip_type)) {
-            filter.clip_type = kind;
-        }
-        ui.add_space(4.0);
-
-        let games: BTreeSet<&str> = clips.iter().map(|c| c.game.as_str()).collect();
-        let current = filter.selected_game.as_deref().unwrap_or("All Games").to_owned();
-        combo("game_filter_combo", combo_w, &current).show_ui(ui, |ui| {
-            if ui
-                .selectable_label(filter.selected_game.is_none(), "All Games")
-                .clicked()
-            {
-                filter.selected_game = None;
-            }
-            for g in games {
-                let selected = filter.selected_game.as_deref() == Some(g);
-                if ui.selectable_label(selected, g).clicked() {
-                    filter.selected_game = Some(g.to_string());
-                }
-            }
-        });
-
-        let current = filter.selected_collection.as_deref().unwrap_or("All Collections").to_owned();
-        combo("collection_filter_combo", combo_w, &current).show_ui(ui, |ui| {
-            let picked = &mut filter.selected_collection;
-            if ui.selectable_label(picked.is_none(), "All Collections").clicked() {
-                *picked = None;
-            }
-            let names = collections(clips);
-            if names.is_empty() {
-                hint(ui, "Right-click a clip to add it to one.");
-            }
-            for name in names {
-                let selected = picked.as_deref().is_some_and(|p| same_tag(p, &name));
-                if ui.selectable_label(selected, &name).clicked() {
-                    *picked = Some(name);
-                }
-            }
-        });
-
-        let (icon, tip) = if filter.favorites_only {
-            (VectorIcon::StarFilled, "Show all clips")
-        } else {
-            (VectorIcon::Star, "Show only favorites")
-        };
-        if icon_button(ui, icon, CONTROL_H, filter.favorites_only, tip).clicked() {
-            filter.favorites_only = !filter.favorites_only;
-        }
-        if drive_connected {
-            drive_filter(ui, &mut filter.drive);
-        }
-
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let meter =
-                storage_meter(ui, clips_dir_label, used_bytes, capped_bytes, protected_bytes, cap_gb);
-            if meter.clicked() {
-                action = LibraryAction::OpenStorageModal;
-            }
+    let avail_w = ui.available_width();
+    if avail_w >= rest_w + 140.0 {
+        ui.horizontal(|ui| {
+            ui.set_height(34.0);
+            // The rest of the toolbar has a fixed width, so a small window takes it from the search.
+            let search_w = (avail_w - rest_w).clamp(140.0, 240.0);
+            search_box(ui, &mut filter.search_query, search_w);
             ui.add_space(4.0);
-            ui.spacing_mut().item_spacing.x = 4.0;
-            if icon_button(ui, VectorIcon::List, CONTROL_H, !filter.grid_mode, "List view").clicked()
-            {
-                filter.grid_mode = false;
-            }
-            if icon_button(ui, VectorIcon::Grid, CONTROL_H, filter.grid_mode, "Grid view").clicked()
-            {
-                filter.grid_mode = true;
-            }
+            show_filter_controls(ui, clips, filter, combo_w, drive_connected);
+            action = show_view_and_storage(
+                ui,
+                filter,
+                clips_dir_label,
+                used_bytes,
+                capped_bytes,
+                protected_bytes,
+                cap_gb,
+            );
         });
-    });
+    } else {
+        // Split into two clean rows on narrow windows so no controls clip off-screen.
+        ui.horizontal(|ui| {
+            ui.set_height(34.0);
+            let search_w = (avail_w - 284.0).clamp(140.0, 360.0);
+            search_box(ui, &mut filter.search_query, search_w);
+            action = show_view_and_storage(
+                ui,
+                filter,
+                clips_dir_label,
+                used_bytes,
+                capped_bytes,
+                protected_bytes,
+                cap_gb,
+            );
+        });
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.set_height(32.0);
+            let reserved = if drive_connected { 316.0 } else { 278.0 };
+            let narrow_combo_w = ((avail_w - reserved) * 0.5).clamp(110.0, combo_w);
+            show_filter_controls(ui, clips, filter, narrow_combo_w, drive_connected);
+        });
+    }
 
     action
 }
 
 const CARD_GAP: f32 = 16.0;
-const CARD_MIN_W: f32 = 380.0;
+const CARD_MIN_W: f32 = 340.0;
 const CARD_FOOTER_H: f32 = 56.0;
 const LIST_ROW_H: f32 = 60.0;
 const MENU_W: f32 = 190.0;
@@ -675,10 +741,11 @@ fn clip_row(
         }
         x -= 54.0;
     }
+    let when_w = if rect.width() < 720.0 { 116.0 } else { 150.0 };
     for (text, col_w, color) in [
         (format_duration(clip.duration_secs), 64.0, TEXT_PRIMARY),
         (format_bytes(clip.size_bytes), 90.0, TEXT_SECONDARY),
-        (format_when(clip.created_at, chrono::Local::now()), 150.0, TEXT_SECONDARY),
+        (format_when(clip.created_at, chrono::Local::now()), when_w, TEXT_SECONDARY),
     ] {
         let g = fit_text(ui, &text, mono(11.5), color, col_w);
         let left = x - g.size().x;
@@ -788,5 +855,7 @@ pub fn show_library_grid(
 }
 
 fn grid_card_width(avail_w: f32, cols: usize) -> f32 {
-    ((avail_w - (cols as f32 - 1.0) * CARD_GAP) / cols as f32).floor()
+    ((avail_w - (cols as f32 - 1.0) * CARD_GAP) / cols as f32)
+        .floor()
+        .max(120.0)
 }

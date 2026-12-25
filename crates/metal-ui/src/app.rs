@@ -34,6 +34,7 @@ use crate::win_shell::{
     copy_text_to_clipboard, open_url, pick_folder_dialog,
     reveal_in_explorer, spawn_sibling_daemon,
 };
+use crate::window_resize::handle_window_resize;
 use metal_cloud::state::{state_path, CloudState};
 use metal_core::config::{default_config_path, AppConfig};
 use metal_core::edit::{
@@ -1434,18 +1435,18 @@ impl MetalApp {
                         self.pending_delete = None;
                         if self.jobs.needs(&clip.file_path) {
                             self.notice = Some("Delete this clip once its export has finished.".into());
-                            return;
-                        }
-                        // Release the file before removing it.
-                        self.player = None;
-                        match self.store.delete_clip(&clip, &|file| recycle(file).map(drop)) {
-                            Err(e) => self.notice = Some(format!("Couldn't delete clip: {e}")),
-                            Ok(()) => {
-                                self.clips.retain(|c| c.id != clip.id);
-                                self.count_storage();
-                                self.reload_library();
-                                self.show_prep_share = false;
-                                self.route = ActiveRoute::Library;
+                        } else {
+                            // Release the file before removing it.
+                            self.player = None;
+                            match self.store.delete_clip(&clip, &|file| recycle(file).map(drop)) {
+                                Err(e) => self.notice = Some(format!("Couldn't delete clip: {e}")),
+                                Ok(()) => {
+                                    self.clips.retain(|c| c.id != clip.id);
+                                    self.count_storage();
+                                    self.reload_library();
+                                    self.show_prep_share = false;
+                                    self.route = ActiveRoute::Library;
+                                }
                             }
                         }
                     }
@@ -1494,6 +1495,8 @@ impl MetalApp {
                 StorageModalAction::None => {}
             }
         }
+
+        handle_window_resize(ctx);
     }
 }
 

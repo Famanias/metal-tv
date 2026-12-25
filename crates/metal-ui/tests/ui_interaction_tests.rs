@@ -1,14 +1,19 @@
-use egui::{Event, Modifiers, PointerButton, Pos2, RawInput, Rect};
+use egui::{
+    CursorIcon, Event, FullOutput, Modifiers, PointerButton, Pos2, RawInput, Rect, ResizeDirection,
+    ViewportCommand, ViewportId, ViewportInfo,
+};
 use metal_core::models::{
     AudioDeviceTarget, CaptureState, CaptureStatus, CaptureTargets, DisplayTarget, VoiceAppTarget,
     WindowTarget,
 };
 use metal_ui::app::{ActiveRoute, MetalApp};
 use metal_ui::qa_seed::seed_qa_clips;
+use metal_ui::startup::MIN_SIZE;
 use metal_ui::theme::apply_theme;
 use metal_ui::views::library::ClipTypeFilter;
 use metal_ui::views::settings::{selected_source_label, SettingsSection};
 use metal_ui::views::titlebar::format_status_pill;
+use metal_ui::window_resize::cursor_for;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use tempfile::tempdir;
@@ -691,4 +696,248 @@ fn audio_tracks_voice_app_and_microphone_pickers_select_and_save() {
     click_at(&ctx, &mut app, default_item);
     assert_eq!(app.config.mic_device_id, None);
     assert_eq!(app.config.mic_device_name, None);
+}
+
+fn run_frame_sized(
+    ctx: &egui::Context,
+    app: &mut MetalApp,
+    size: [f32; 2],
+    maximized: bool,
+    events: Vec<Event>,
+) -> FullOutput {
+    let mut input = RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(size[0], size[1]))),
+        events,
+        ..Default::default()
+    };
+    input.viewports.insert(
+        ViewportId::ROOT,
+        ViewportInfo {
+            maximized: Some(maximized),
+            ..Default::default()
+        },
+    );
+    ctx.run(input, |c| {
+        app.render_ui(c);
+    })
+}
+
+fn viewport_commands(output: &FullOutput) -> &[ViewportCommand] {
+    output
+        .viewport_output
+        .get(&ViewportId::ROOT)
+        .map_or(&[], |v| v.commands.as_slice())
+}
+
+#[test]
+fn borderless_window_resize_handles_all_corners_and_edges_unless_maximized() {
+    let dir = tempdir().unwrap();
+    let mut app = MetalApp::new(Some(dir.path().to_path_buf()));
+    let ctx = egui::Context::default();
+    apply_theme(&ctx);
+    let size = [1280.0, 760.0];
+
+    // Warm up layout
+    run_frame_sized(&ctx, &mut app, size, false, vec![]);
+
+    let probes = [
+        (Pos2::new(2.0, 2.0), ResizeDirection::NorthWest),
+        (Pos2::new(1278.0, 2.0), ResizeDirection::NorthEast),
+        (Pos2::new(2.0, 758.0), ResizeDirection::SouthWest),
+        (Pos2::new(1278.0, 758.0), ResizeDirection::SouthEast),
+        (Pos2::new(640.0, 2.0), ResizeDirection::North),
+        (Pos2::new(640.0, 758.0), ResizeDirection::South),
+        (Pos2::new(2.0, 380.0), ResizeDirection::West),
+        (Pos2::new(1278.0, 380.0), ResizeDirection::East),
+    ];
+
+    for (pos, expected_dir) in probes {
+        let hover = run_frame_sized(&ctx, &mut app, size, false, vec![Event::PointerMoved(pos)]);
+        assert_eq!(
+            hover.platform_output.cursor_icon,
+            cursor_for(expected_dir),
+            "hovering {pos:?} should show resize cursor for {expected_dir:?}"
+        );
+        assert!(
+            !viewport_commands(&hover)
+                .iter()
+                .any(|c| matches!(c, ViewportCommand::BeginResize(_))),
+            "hovering alone must not start a resize"
+        );
+
+        let press = run_frame_sized(
+            &ctx,
+            &mut app,
+            size,
+            false,
+            vec![
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+        assert!(
+            viewport_commands(&press).contains(&ViewportCommand::BeginResize(expected_dir)),
+            "pressing {pos:?} should emit BeginResize({expected_dir:?})"
+        );
+
+        // Release pointer before next probe
+        run_frame_sized(
+            &ctx,
+            &mut app,
+            size,
+            false,
+            vec![Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            }],
+        );
+    }
+
+    // Maximized window must NOT emit BeginResize or resize cursors on corners/edges.
+    for (pos, _) in probes {
+        let out = run_frame_sized(
+            &ctx,
+            &mut app,
+            size,
+            true,
+            vec![
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+        assert!(
+            !viewport_commands(&out)
+                .iter()
+                .any(|c| matches!(c, ViewportCommand::BeginResize(_))),
+            "maximized window must not start resize at {pos:?}"
+        );
+        assert_eq!(out.platform_output.cursor_icon, CursorIcon::Default);
+        run_frame_sized(
+            &ctx,
+            &mut app,
+            size,
+            true,
+            vec![Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            }],
+        );
+    }
+
+    // Open modal must suppress border resize so modal interaction is uninterrupted.
+    app.show_storage_modal = true;
+    run_frame_sized(&ctx, &mut app, size, false, vec![]);
+    let corner = Pos2::new(2.0, 2.0);
+    let modal_out = run_frame_sized(
+        &ctx,
+        &mut app,
+        size,
+        false,
+        vec![
+            Event::PointerMoved(corner),
+            Event::PointerButton {
+                pos: corner,
+                button: PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+            },
+        ],
+    );
+    assert!(
+        !viewport_commands(&modal_out)
+            .iter()
+            .any(|c| matches!(c, ViewportCommand::BeginResize(_))),
+        "open modal must suppress BeginResize"
+    );
+}
+
+#[test]
+fn all_views_render_cleanly_at_min_size_and_ultrawide() {
+    let dir = tempdir().unwrap();
+    let mut app = MetalApp::new(Some(dir.path().to_path_buf()));
+    let ctx = egui::Context::default();
+    apply_theme(&ctx);
+
+    let sizes = [MIN_SIZE, [960.0, 1040.0], [1280.0, 760.0], [2560.0, 1440.0]];
+
+    // 1. Empty state across sizes
+    for size in sizes {
+        let out = run_frame_sized(&ctx, &mut app, size, false, vec![]);
+        assert!(!out.shapes.is_empty());
+        assert_eq!(ctx.screen_rect().size(), egui::vec2(size[0], size[1]));
+    }
+
+    // Seed clips for Library (grid & list), Viewer (trim, edit, blur, prep & share), and Settings
+    seed_qa_clips(dir.path()).unwrap();
+    app.refresh_library();
+    assert!(!app.clips.is_empty());
+
+    for size in sizes {
+        // Library grid view
+        app.route = ActiveRoute::Library;
+        app.filter.grid_mode = true;
+        let out = run_frame_sized(&ctx, &mut app, size, false, vec![]);
+        assert!(!out.shapes.is_empty());
+
+        // Library list view
+        app.filter.grid_mode = false;
+        let out = run_frame_sized(&ctx, &mut app, size, false, vec![]);
+        assert!(!out.shapes.is_empty());
+
+        // Viewer: trim, edit, blur, and Prep & Share modal
+        let first_id = app.clips[0].id.clone();
+        app.open_clip_viewer(&first_id);
+        if let Some(vs) = app.viewer.as_mut() {
+            vs.playing = false;
+        }
+        let out = run_frame_sized(&ctx, &mut app, size, false, vec![]);
+        assert!(!out.shapes.is_empty());
+
+        let first_clip = app.clips[0].clone();
+        if let Some(vs) = app.viewer.as_mut() {
+            vs.start_editing(&first_clip);
+        }
+        let out = run_frame_sized(&ctx, &mut app, size, false, vec![]);
+        assert!(!out.shapes.is_empty());
+
+        if let Some(vs) = app.viewer.as_mut() {
+            vs.blur.open = true;
+        }
+        let out = run_frame_sized(&ctx, &mut app, size, false, vec![]);
+        assert!(!out.shapes.is_empty());
+
+        app.show_prep_share = true;
+        let out = run_frame_sized(&ctx, &mut app, size, false, vec![]);
+        assert!(!out.shapes.is_empty());
+        app.show_prep_share = false;
+
+        // Settings: every section
+        app.route = ActiveRoute::Settings;
+        for section in [
+            SettingsSection::CaptureVideo,
+            SettingsSection::AudioTracks,
+            SettingsSection::Hotkeys,
+            SettingsSection::Storage,
+            SettingsSection::Share,
+            SettingsSection::Updates,
+        ] {
+            app.settings_ui.active_section = section;
+            let out = run_frame_sized(&ctx, &mut app, size, false, vec![]);
+            assert!(!out.shapes.is_empty());
+        }
+    }
 }

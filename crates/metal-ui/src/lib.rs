@@ -19,3 +19,4 @@ pub mod views;
 pub mod waveforms;
 pub mod widgets;
 pub mod win_shell;
+pub mod window_resize;

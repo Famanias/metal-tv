@@ -30,10 +30,12 @@ pub fn show_add_clip_modal(
         ui.label(RichText::new("Add a clip").font(semibold(18.0)).color(TEXT_PRIMARY));
         ui.label(RichText::new("It goes after the selected part.").color(TEXT_SECONDARY));
         ui.add_space(6.0);
-        let list = egui::ScrollArea::vertical().max_height(ROW_H * 6.5).auto_shrink([false, true]);
+        let list_h = (ctx.screen_rect().height() - 200.0).clamp(ROW_H * 3.0, ROW_H * 6.5);
+        let list = egui::ScrollArea::vertical().max_height(list_h).auto_shrink([false, true]);
         list.show_rows(ui, ROW_H, sorted.len(), |ui, rows| {
+            let row_w = (ui.available_width() - 12.0).max(180.0);
             for clip in &sorted[rows] {
-                let (r, resp) = ui.allocate_exact_size(vec2(WIDTH - 12.0, ROW_H), Sense::click());
+                let (r, resp) = ui.allocate_exact_size(vec2(row_w, ROW_H), Sense::click());
                 resp.widget_info(|| {
                     egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &clip.title)
                 });

@@ -60,7 +60,7 @@ fn window_of(owner: &impl HasWindowHandle) -> Option<HWND> {
 /// Where eframe saves the window's size and position.
 const WINDOW_KEY: &str = "window";
 /// The app never gets smaller than this, in points.
-pub const MIN_SIZE: [f32; 2] = [1024.0, 640.0];
+pub const MIN_SIZE: [f32; 2] = [800.0, 540.0];
 pub const USUAL_SIZE: [f32; 2] = [1280.0, 760.0];
 
 /// Remembers the window's last proper size. eframe also saves the size of a minimised window,
