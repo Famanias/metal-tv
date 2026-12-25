@@ -1,7 +1,7 @@
 use crate::drive::DriveLink;
 use crate::icons::{icon_button, paint_icon, VectorIcon};
 use crate::mic_test::{
-    MicTestSnapshot, CLIP_THRESHOLD_DB, FLOOR_DB, HEARD_THRESHOLD_DB,
+    MicTestPhase, MicTestSnapshot, CLIP_THRESHOLD_DB, FLOOR_DB, HEARD_THRESHOLD_DB,
 };
 use crate::share::secrets::Secret;
 use crate::theme::{
@@ -174,6 +174,7 @@ pub enum SettingsAction {
     BrowseFolder,
     RefreshTargets,
     ToggleMicTest,
+    ReplayMicTest,
     RemoveShareSecret,
     ConnectDrive,
     CancelDrive,
@@ -630,96 +631,169 @@ pub fn mic_device_menu(ui: &mut Ui, config: &mut AppConfig, targets: &CaptureTar
     }
 }
 
+fn paint_mic_meter(ui: &mut Ui, mic_test: &MicTestSnapshot, bar_w: f32) {
+    let (slot, _) = ui.allocate_exact_size(vec2(bar_w, CONTROL_H), Sense::hover());
+    let bar = Rect::from_center_size(slot.center(), vec2(bar_w, 10.0));
+    let p = ui.painter();
+    p.rect(
+        bar,
+        4.0,
+        BG_CONTROL,
+        Stroke::new(1.0_f32, BORDER_SUBTLE),
+        egui::StrokeKind::Inside,
+    );
+    let level_frac = egui::remap_clamp(mic_test.level_db, FLOOR_DB..=0.0, 0.0..=1.0);
+    if level_frac > 0.005 {
+        let fill_color = if mic_test.level_db >= CLIP_THRESHOLD_DB {
+            STATUS_DANGER
+        } else if mic_test.level_db >= -6.0 {
+            ACCENT_AMBER
+        } else if mic_test.level_db >= HEARD_THRESHOLD_DB {
+            STATUS_LIVE
+        } else {
+            TEXT_MUTED
+        };
+        let lit = Rect::from_min_max(
+            bar.min,
+            Pos2::new(bar.left() + bar.width() * level_frac, bar.bottom()),
+        );
+        p.rect_filled(lit, 4.0, fill_color);
+    }
+    if mic_test.peak_db > FLOOR_DB + 0.5 {
+        let peak_x = egui::remap_clamp(mic_test.peak_db, FLOOR_DB..=0.0, bar.left()..=bar.right());
+        let peak_color = if mic_test.peak_db >= CLIP_THRESHOLD_DB {
+            STATUS_DANGER
+        } else {
+            ACCENT_AMBER
+        };
+        p.vline(
+            peak_x,
+            bar.expand2(vec2(0.0, 2.0)).y_range(),
+            Stroke::new(2.0_f32, peak_color),
+        );
+    }
+}
+
 fn show_mic_test_row(
     ui: &mut Ui,
     mic_test: &MicTestSnapshot,
     action: &mut SettingsAction,
 ) {
     form_row(ui, "Mic Test", |ui| {
-        let button_label = if mic_test.active { "Stop Test" } else { "Test Mic" };
+        let button_label = match mic_test.phase {
+            MicTestPhase::Idle => "Test Mic",
+            MicTestPhase::Recording => "Stop & Play",
+            MicTestPhase::Playing => "Stop Playback",
+        };
         if secondary_button(ui, button_label).clicked() {
             *action = SettingsAction::ToggleMicTest;
         }
-        if mic_test.active {
-            ui.add_space(4.0);
-            let bar_w = (ui.available_width() - 60.0).clamp(90.0, 260.0);
-            let (slot, _) = ui.allocate_exact_size(vec2(bar_w, CONTROL_H), Sense::hover());
-            let bar = Rect::from_center_size(slot.center(), vec2(bar_w, 10.0));
-            let p = ui.painter();
-            p.rect(
-                bar,
-                4.0,
-                BG_CONTROL,
-                Stroke::new(1.0_f32, BORDER_SUBTLE),
-                egui::StrokeKind::Inside,
-            );
-            let level_frac = egui::remap_clamp(mic_test.level_db, FLOOR_DB..=0.0, 0.0..=1.0);
-            if level_frac > 0.005 {
-                let fill_color = if mic_test.level_db >= CLIP_THRESHOLD_DB {
-                    STATUS_DANGER
-                } else if mic_test.level_db >= -6.0 {
-                    ACCENT_AMBER
-                } else if mic_test.level_db >= HEARD_THRESHOLD_DB {
-                    STATUS_LIVE
+        match mic_test.phase {
+            MicTestPhase::Recording => {
+                ui.add_space(4.0);
+                let bar_w = (ui.available_width() - 62.0).clamp(80.0, 240.0);
+                paint_mic_meter(ui, mic_test, bar_w);
+                let db_text = format!("{:.0} dB", mic_test.level_db.clamp(FLOOR_DB, 0.0));
+                let db_color = if mic_test.level_db >= HEARD_THRESHOLD_DB {
+                    TEXT_PRIMARY
                 } else {
                     TEXT_MUTED
                 };
-                let lit = Rect::from_min_max(
-                    bar.min,
-                    Pos2::new(bar.left() + bar.width() * level_frac, bar.bottom()),
-                );
-                p.rect_filled(lit, 4.0, fill_color);
+                ui.label(RichText::new(db_text).font(mono(12.0)).color(db_color));
             }
-            if mic_test.peak_db > FLOOR_DB + 0.5 {
-                let peak_x =
-                    egui::remap_clamp(mic_test.peak_db, FLOOR_DB..=0.0, bar.left()..=bar.right());
-                let peak_color = if mic_test.peak_db >= CLIP_THRESHOLD_DB {
-                    STATUS_DANGER
-                } else {
-                    ACCENT_AMBER
-                };
-                p.vline(
-                    peak_x,
-                    bar.expand2(vec2(0.0, 2.0)).y_range(),
-                    Stroke::new(2.0_f32, peak_color),
+            MicTestPhase::Playing => {
+                ui.add_space(4.0);
+                let bar_w = (ui.available_width() - 88.0).clamp(70.0, 210.0);
+                paint_mic_meter(ui, mic_test, bar_w);
+                let time_text = format!(
+                    "{:.1}s / {:.1}s",
+                    mic_test.playback_secs, mic_test.recorded_secs
                 );
+                ui.label(RichText::new(time_text).font(mono(11.5)).color(TEXT_SECONDARY));
             }
-            let db_text = format!("{:.0} dB", mic_test.level_db.clamp(FLOOR_DB, 0.0));
-            let db_color = if mic_test.level_db >= HEARD_THRESHOLD_DB {
-                TEXT_PRIMARY
-            } else {
-                TEXT_MUTED
-            };
-            ui.label(RichText::new(db_text).font(mono(12.0)).color(db_color));
-        } else if mic_test.error.is_none() {
-            let text_w = (ui.available_width() - 4.0).max(40.0);
-            let (rect, resp) = ui.allocate_exact_size(vec2(text_w, CONTROL_H), Sense::hover());
-            let copy = "Check if Metal TV can hear this microphone";
-            let g = fit_text(ui, copy, FontId::proportional(12.0), TEXT_MUTED, rect.width());
-            let elided = g.elided;
-            paint_text_left(ui, g, rect.left() + 4.0, rect.center().y);
-            if elided {
-                resp.on_hover_text(copy);
+            MicTestPhase::Idle => {
+                if mic_test.has_recording {
+                    if secondary_button(ui, "Play Again").clicked() {
+                        *action = SettingsAction::ReplayMicTest;
+                    }
+                    let text_w = (ui.available_width() - 4.0).max(40.0);
+                    let (rect, _) = ui.allocate_exact_size(vec2(text_w, CONTROL_H), Sense::hover());
+                    let summary = format!("Recorded {:.1}s", mic_test.recorded_secs);
+                    let g = fit_text(ui, &summary, mono(11.5), TEXT_MUTED, rect.width());
+                    paint_text_left(ui, g, rect.left() + 4.0, rect.center().y);
+                } else if mic_test.error.is_none() {
+                    let text_w = (ui.available_width() - 4.0).max(40.0);
+                    let (rect, resp) =
+                        ui.allocate_exact_size(vec2(text_w, CONTROL_H), Sense::hover());
+                    let copy = "Record a short test and play it back";
+                    let g = fit_text(ui, copy, FontId::proportional(12.0), TEXT_MUTED, rect.width());
+                    let elided = g.elided;
+                    paint_text_left(ui, g, rect.left() + 4.0, rect.center().y);
+                    if elided {
+                        resp.on_hover_text(copy);
+                    }
+                }
             }
         }
     });
     if let Some(err) = mic_test.error.as_deref() {
         ui.label(RichText::new(err).size(12.0).color(STATUS_DANGER));
-    } else if mic_test.active {
-        if mic_test.peak_db >= CLIP_THRESHOLD_DB {
-            ui.label(
-                RichText::new("Signal detected (very loud — try lowering mic volume slightly).")
-                    .size(12.0)
-                    .color(ACCENT_AMBER),
-            );
-        } else if mic_test.heard_signal {
-            ui.label(
-                RichText::new("Metal TV can hear your microphone.")
-                    .size(12.0)
-                    .color(STATUS_LIVE),
-            );
-        } else {
-            hint(ui, "Listening — speak into your microphone...");
+    } else {
+        match mic_test.phase {
+            MicTestPhase::Recording => {
+                let secs = mic_test.recorded_secs;
+                if mic_test.peak_db >= CLIP_THRESHOLD_DB {
+                    ui.label(
+                        RichText::new(format!(
+                            "Signal detected ({secs:.1}s, very loud) — click Stop & Play to hear it."
+                        ))
+                        .size(12.0)
+                        .color(ACCENT_AMBER),
+                    );
+                } else if mic_test.heard_signal {
+                    ui.label(
+                        RichText::new(format!(
+                            "Metal TV hears your mic ({secs:.1}s) — click Stop & Play to hear it."
+                        ))
+                        .size(12.0)
+                        .color(STATUS_LIVE),
+                    );
+                } else {
+                    hint(
+                        ui,
+                        &format!(
+                            "Recording ({secs:.1}s) — speak into your mic, then click Stop & Play."
+                        ),
+                    );
+                }
+            }
+            MicTestPhase::Playing => {
+                ui.label(
+                    RichText::new("Playing back your microphone test...")
+                        .size(12.0)
+                        .color(ACCENT_AMBER),
+                );
+            }
+            MicTestPhase::Idle if mic_test.has_recording => {
+                if mic_test.heard_signal {
+                    ui.label(
+                        RichText::new(
+                            "Metal TV heard your mic. Click Play Again to listen or Test Mic to re-record.",
+                        )
+                        .size(12.0)
+                        .color(STATUS_LIVE),
+                    );
+                } else {
+                    ui.label(
+                        RichText::new(
+                            "No sound was detected in that test. Check your mic mute switch or Windows privacy settings.",
+                        )
+                        .size(12.0)
+                        .color(ACCENT_AMBER),
+                    );
+                }
+            }
+            MicTestPhase::Idle => {}
         }
     }
 }

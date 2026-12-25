@@ -113,8 +113,8 @@ Set the capture target to **Auto-Detect Active Game Window** first (see B1).
   - **Expect:** the trim now runs from 20 seconds before it to 10 seconds after it, or to the end of the clip.
 
 - [ ] **C3. Separate sound**
-  1. In Settings > **Audio Tracks**, turn on **Voice Chat** and **Microphone**, pick your **Voice App** (or leave **Auto-Detect**), pick your **Input Device** from your available microphones, click **Test Mic**, speak into your mic, and click **Stop Test**, then click **Save Settings**.
-  - **Expect:** the **Mic Test** meter moves as you speak and says **Metal TV can hear your microphone.**
+  1. In Settings > **Audio Tracks**, turn on **Voice Chat** and **Microphone**, pick your **Voice App** (or leave **Auto-Detect**), pick your **Input Device** from your available microphones, click **Test Mic**, speak into your mic, and click **Stop & Play**, then click **Save Settings**.
+  - **Expect:** the **Mic Test** meter moves as you speak, plays your recorded voice back through your speakers/headphones when you click **Stop & Play**, and lets you click **Play Again**.
   2. Play during a voice call (Discord, TeamSpeak, Zoom, or another app you chose). Talk, let a friend talk, and press F8.
   3. Open the clip. Under **AUDIO TRACKS**, mute all but one track, and play. Do that for each track.
   - **Expect:** **Game Audio** has only the game, **Voice Chat** only your friend, and **Microphone** only the microphone you picked.

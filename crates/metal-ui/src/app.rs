@@ -2,7 +2,7 @@ use crate::audio_player::TrackMixer;
 use crate::drive::DriveLink;
 use crate::ipc_client::{shut_down_recorder, BackgroundDaemonClient, DaemonIpcClient};
 use crate::jobs::{Desktop, ExportJob, JobQueue, JobState, Then};
-use crate::mic_test::MicTester;
+use crate::mic_test::{MicTestPhase, MicTester};
 use crate::player::ClipPlayer;
 use crate::recycle::recycle;
 use crate::share::check_setup;
@@ -1325,12 +1325,19 @@ impl MetalApp {
                             self.settings_ui.feedback_message = None;
                             self.ipc.refresh_targets();
                         }
-                        SettingsAction::ToggleMicTest => {
-                            if self.mic_test.is_running() {
-                                self.mic_test.stop();
-                            } else {
-                                self.mic_test.start(self.config.mic_device_id.clone());
+                        SettingsAction::ToggleMicTest => match self.mic_test.phase() {
+                            MicTestPhase::Idle => {
+                                self.mic_test.start_recording(self.config.mic_device_id.clone());
                             }
+                            MicTestPhase::Recording => {
+                                self.mic_test.stop_recording_and_play();
+                            }
+                            MicTestPhase::Playing => {
+                                self.mic_test.stop_playback();
+                            }
+                        },
+                        SettingsAction::ReplayMicTest => {
+                            self.mic_test.start_playback();
                         }
                         SettingsAction::None => {}
                     }
@@ -1524,18 +1531,20 @@ impl MetalApp {
             .filter(|s| !s.is_empty());
 
         if !on_audio_tracks {
-            self.mic_test.stop();
-        } else if self.mic_test.is_running() {
-            if self.mic_test.device_id() != selected_id {
-                self.mic_test.start(selected_id.map(str::to_string));
+            if self.mic_test.has_state() {
+                self.mic_test.reset();
             }
-        } else if self.mic_test.device_id() != selected_id {
-            // Clear a stale error from a previously selected microphone.
-            self.mic_test.stop();
+        } else if self.mic_test.phase() == MicTestPhase::Recording {
+            if self.mic_test.device_id() != selected_id {
+                self.mic_test.start_recording(selected_id.map(str::to_string));
+            }
+        } else if self.mic_test.has_state() && self.mic_test.device_id() != selected_id {
+            // Drop any playback, recording, or error from a previously selected microphone.
+            self.mic_test.reset();
         }
 
-        self.settings_ui.mic_test = self.mic_test.snapshot();
-        if self.settings_ui.mic_test.active {
+        self.settings_ui.mic_test = self.mic_test.poll_snapshot();
+        if self.settings_ui.mic_test.is_busy() {
             ctx.request_repaint_after(Duration::from_millis(33));
         }
     }
@@ -1546,7 +1555,7 @@ impl eframe::App for MetalApp {
         self.render_ui(ctx);
         // `keep_running_while_hidden` takes over in the tray.
         if is_hidden(frame) {
-            self.mic_test.stop();
+            self.mic_test.reset();
             return;
         }
         // Without input egui stops repainting, and new clips or status changes wouldn't show.
@@ -1560,7 +1569,7 @@ impl eframe::App for MetalApp {
 
     /// Closing the window, in any way, closes the recorder too.
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        self.mic_test.stop();
+        self.mic_test.reset();
         self.keep_note();
         self.keep_edit();
         if self.ipc.is_enabled() && recorder_running() {
