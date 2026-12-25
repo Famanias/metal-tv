@@ -698,6 +698,120 @@ fn audio_tracks_voice_app_and_microphone_pickers_select_and_save() {
     assert_eq!(app.config.mic_device_name, None);
 }
 
+#[test]
+fn audio_tracks_mic_test_starts_switches_device_and_auto_stops() {
+    use metal_ui::mic_test::MicTester;
+    use std::sync::atomic::Ordering;
+    use std::time::{Duration, Instant};
+
+    let dir = tempdir().unwrap();
+    let mut app = MetalApp::new(Some(dir.path().to_path_buf()));
+    let started_devices: Arc<Mutex<Vec<Option<String>>>> = Arc::new(Mutex::new(Vec::new()));
+    let log = Arc::clone(&started_devices);
+    app.mic_test = MicTester::with_worker(Arc::new(move |device_id, stop, state| {
+        log.lock().unwrap().push(device_id.clone());
+        std::thread::spawn(move || {
+            if device_id.as_deref() == Some("mic-broken") {
+                state.lock().unwrap().set_error("Selected microphone is disconnected.");
+                return;
+            }
+            while !stop.load(Ordering::Relaxed) {
+                state.lock().unwrap().push_db(-18.0, Instant::now());
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        })
+    }));
+    app.route = ActiveRoute::Settings;
+    app.settings_ui.active_section = SettingsSection::AudioTracks;
+    app.settings_ui.targets = CaptureTargets {
+        microphones: vec![
+            AudioDeviceTarget {
+                id: "mic-default".into(),
+                name: "USB Condenser Mic".into(),
+                is_default: true,
+            },
+            AudioDeviceTarget {
+                id: "mic-headset".into(),
+                name: "Wireless Headset Mic".into(),
+                is_default: false,
+            },
+        ],
+        ..CaptureTargets::default()
+    };
+
+    let ctx = egui::Context::default();
+    apply_theme(&ctx);
+    run_frame(&ctx, &mut app, vec![]);
+    assert!(!app.mic_test.is_running());
+
+    // Clicking "Test Mic" starts live capture on the currently selected input (default = None).
+    let test_btn = find_text_center(&ctx, &mut app, "Test Mic").expect("Test Mic should render");
+    click_at(&ctx, &mut app, test_btn);
+    std::thread::sleep(Duration::from_millis(40));
+    run_frame(&ctx, &mut app, vec![]);
+    assert!(app.mic_test.is_running());
+    assert_eq!(app.mic_test.device_id(), None);
+    assert!(app.settings_ui.mic_test.active);
+    assert!(app.settings_ui.mic_test.heard_signal);
+    assert!(
+        find_text_center(&ctx, &mut app, "Metal TV can hear your microphone.").is_some(),
+        "Confirmed hearing message should show once signal arrives"
+    );
+    assert!(find_text_center(&ctx, &mut app, "Stop Test").is_some());
+
+    // Switching Input Device while testing restarts the test on the newly chosen mic.
+    let input_row =
+        find_text_center(&ctx, &mut app, "Input Device").expect("Input Device row should render");
+    click_at(&ctx, &mut app, Pos2::new(input_row.x + 250.0, input_row.y));
+    let headset_item = find_text_center(&ctx, &mut app, "Wireless Headset Mic")
+        .expect("Headset mic should be in dropdown");
+    click_at(&ctx, &mut app, headset_item);
+    std::thread::sleep(Duration::from_millis(30));
+    run_frame(&ctx, &mut app, vec![]);
+    assert!(app.mic_test.is_running());
+    assert_eq!(app.mic_test.device_id(), Some("mic-headset"));
+
+    // Clicking "Stop Test" stops capture and restores the "Test Mic" button.
+    let stop_btn = find_text_center(&ctx, &mut app, "Stop Test").expect("Stop Test should render");
+    click_at(&ctx, &mut app, stop_btn);
+    run_frame(&ctx, &mut app, vec![]);
+    assert!(!app.mic_test.is_running());
+    assert!(find_text_center(&ctx, &mut app, "Test Mic").is_some());
+
+    // Starting again and switching away from Audio Tracks automatically stops the mic test.
+    let test_btn = find_text_center(&ctx, &mut app, "Test Mic").expect("Test Mic should render");
+    click_at(&ctx, &mut app, test_btn);
+    assert!(app.mic_test.is_running());
+    app.settings_ui.active_section = SettingsSection::Hotkeys;
+    run_frame(&ctx, &mut app, vec![]);
+    assert!(!app.mic_test.is_running(), "leaving Audio Tracks must stop mic test");
+
+    // Broken microphone surfaces its error clearly and stops.
+    app.settings_ui.active_section = SettingsSection::AudioTracks;
+    app.config.mic_device_id = Some("mic-broken".into());
+    run_frame(&ctx, &mut app, vec![]);
+    let test_btn = find_text_center(&ctx, &mut app, "Test Mic").expect("Test Mic should render");
+    click_at(&ctx, &mut app, test_btn);
+    std::thread::sleep(Duration::from_millis(40));
+    run_frame(&ctx, &mut app, vec![]);
+    assert!(!app.mic_test.is_running());
+    assert!(
+        find_text_center(&ctx, &mut app, "Selected microphone is disconnected.").is_some(),
+        "Broken mic error should be shown in Audio Tracks"
+    );
+
+    let history = started_devices.lock().unwrap().clone();
+    assert_eq!(
+        history,
+        vec![
+            None,
+            Some("mic-headset".into()),
+            Some("mic-headset".into()),
+            Some("mic-broken".into()),
+        ]
+    );
+}
+
 fn run_frame_sized(
     ctx: &egui::Context,
     app: &mut MetalApp,

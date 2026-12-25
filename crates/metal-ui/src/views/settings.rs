@@ -1,9 +1,12 @@
 use crate::drive::DriveLink;
 use crate::icons::{icon_button, paint_icon, VectorIcon};
+use crate::mic_test::{
+    MicTestSnapshot, CLIP_THRESHOLD_DB, FLOOR_DB, HEARD_THRESHOLD_DB,
+};
 use crate::share::secrets::Secret;
 use crate::theme::{
-    mono, semibold, ACCENT_AMBER, BG_CONTROL, BG_HOVER, TEXT_MUTED,
-    TEXT_PRIMARY, TEXT_SECONDARY,
+    mono, semibold, ACCENT_AMBER, BG_CONTROL, BG_HOVER, BORDER_SUBTLE, STATUS_DANGER,
+    STATUS_LIVE, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
 use crate::views::drive_card::show_drive_card;
 use crate::views::ingame_settings::{show_hotkeys_card, show_hud_card, show_mic_card};
@@ -66,6 +69,8 @@ pub struct SettingsUiState {
     pub secret_draft: Secret,
     /// Whether that service has a saved one.
     pub secret_saved: bool,
+    /// Latest live microphone test snapshot for Audio Tracks.
+    pub mic_test: MicTestSnapshot,
 }
 
 impl Default for SettingsUiState {
@@ -79,6 +84,7 @@ impl Default for SettingsUiState {
             level_asked_at: 0.0,
             secret_draft: Secret::default(),
             secret_saved: false,
+            mic_test: MicTestSnapshot::default(),
         }
     }
 }
@@ -167,6 +173,7 @@ pub enum SettingsAction {
     OpenStorageModal,
     BrowseFolder,
     RefreshTargets,
+    ToggleMicTest,
     RemoveShareSecret,
     ConnectDrive,
     CancelDrive,
@@ -623,6 +630,100 @@ pub fn mic_device_menu(ui: &mut Ui, config: &mut AppConfig, targets: &CaptureTar
     }
 }
 
+fn show_mic_test_row(
+    ui: &mut Ui,
+    mic_test: &MicTestSnapshot,
+    action: &mut SettingsAction,
+) {
+    form_row(ui, "Mic Test", |ui| {
+        let button_label = if mic_test.active { "Stop Test" } else { "Test Mic" };
+        if secondary_button(ui, button_label).clicked() {
+            *action = SettingsAction::ToggleMicTest;
+        }
+        if mic_test.active {
+            ui.add_space(4.0);
+            let bar_w = (ui.available_width() - 60.0).clamp(90.0, 260.0);
+            let (slot, _) = ui.allocate_exact_size(vec2(bar_w, CONTROL_H), Sense::hover());
+            let bar = Rect::from_center_size(slot.center(), vec2(bar_w, 10.0));
+            let p = ui.painter();
+            p.rect(
+                bar,
+                4.0,
+                BG_CONTROL,
+                Stroke::new(1.0_f32, BORDER_SUBTLE),
+                egui::StrokeKind::Inside,
+            );
+            let level_frac = egui::remap_clamp(mic_test.level_db, FLOOR_DB..=0.0, 0.0..=1.0);
+            if level_frac > 0.005 {
+                let fill_color = if mic_test.level_db >= CLIP_THRESHOLD_DB {
+                    STATUS_DANGER
+                } else if mic_test.level_db >= -6.0 {
+                    ACCENT_AMBER
+                } else if mic_test.level_db >= HEARD_THRESHOLD_DB {
+                    STATUS_LIVE
+                } else {
+                    TEXT_MUTED
+                };
+                let lit = Rect::from_min_max(
+                    bar.min,
+                    Pos2::new(bar.left() + bar.width() * level_frac, bar.bottom()),
+                );
+                p.rect_filled(lit, 4.0, fill_color);
+            }
+            if mic_test.peak_db > FLOOR_DB + 0.5 {
+                let peak_x =
+                    egui::remap_clamp(mic_test.peak_db, FLOOR_DB..=0.0, bar.left()..=bar.right());
+                let peak_color = if mic_test.peak_db >= CLIP_THRESHOLD_DB {
+                    STATUS_DANGER
+                } else {
+                    ACCENT_AMBER
+                };
+                p.vline(
+                    peak_x,
+                    bar.expand2(vec2(0.0, 2.0)).y_range(),
+                    Stroke::new(2.0_f32, peak_color),
+                );
+            }
+            let db_text = format!("{:.0} dB", mic_test.level_db.clamp(FLOOR_DB, 0.0));
+            let db_color = if mic_test.level_db >= HEARD_THRESHOLD_DB {
+                TEXT_PRIMARY
+            } else {
+                TEXT_MUTED
+            };
+            ui.label(RichText::new(db_text).font(mono(12.0)).color(db_color));
+        } else if mic_test.error.is_none() {
+            let text_w = (ui.available_width() - 4.0).max(40.0);
+            let (rect, resp) = ui.allocate_exact_size(vec2(text_w, CONTROL_H), Sense::hover());
+            let copy = "Check if Metal TV can hear this microphone";
+            let g = fit_text(ui, copy, FontId::proportional(12.0), TEXT_MUTED, rect.width());
+            let elided = g.elided;
+            paint_text_left(ui, g, rect.left() + 4.0, rect.center().y);
+            if elided {
+                resp.on_hover_text(copy);
+            }
+        }
+    });
+    if let Some(err) = mic_test.error.as_deref() {
+        ui.label(RichText::new(err).size(12.0).color(STATUS_DANGER));
+    } else if mic_test.active {
+        if mic_test.peak_db >= CLIP_THRESHOLD_DB {
+            ui.label(
+                RichText::new("Signal detected (very loud — try lowering mic volume slightly).")
+                    .size(12.0)
+                    .color(ACCENT_AMBER),
+            );
+        } else if mic_test.heard_signal {
+            ui.label(
+                RichText::new("Metal TV can hear your microphone.")
+                    .size(12.0)
+                    .color(STATUS_LIVE),
+            );
+        } else {
+            hint(ui, "Listening — speak into your microphone...");
+        }
+    }
+}
+
 fn show_audio_tracks_card(
     ui: &mut Ui,
     config: &mut AppConfig,
@@ -720,6 +821,7 @@ fn show_audio_tracks_card(
                     *action = SettingsAction::RefreshTargets;
                 }
             });
+            show_mic_test_row(ui, &state.mic_test, action);
         }
         hint(ui, "Each track keeps its own volume and mute when you edit a clip.");
         if supported && config.game_audio == GameAudio::OnlyGame {

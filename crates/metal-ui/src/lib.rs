@@ -5,6 +5,7 @@ pub mod editing;
 pub mod icons;
 pub mod ipc_client;
 pub mod jobs;
+pub mod mic_test;
 pub mod playback;
 pub mod player;
 pub mod qa_seed;

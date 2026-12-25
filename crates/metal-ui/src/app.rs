@@ -2,6 +2,7 @@ use crate::audio_player::TrackMixer;
 use crate::drive::DriveLink;
 use crate::ipc_client::{shut_down_recorder, BackgroundDaemonClient, DaemonIpcClient};
 use crate::jobs::{Desktop, ExportJob, JobQueue, JobState, Then};
+use crate::mic_test::MicTester;
 use crate::player::ClipPlayer;
 use crate::recycle::recycle;
 use crate::share::check_setup;
@@ -146,6 +147,7 @@ pub struct MetalApp {
     quit_by: Option<Instant>,
     pub folder_picker_rx: Option<std::sync::mpsc::Receiver<Result<Option<PathBuf>, String>>>,
     pub folder_picker_hook: Option<FolderPickerHook>,
+    pub mic_test: MicTester,
     pub mixer: Arc<TrackMixer>,
     pub tray: TrayHandle,
     pub updates: Updates,
@@ -221,6 +223,7 @@ impl MetalApp {
             quit_by: None,
             folder_picker_rx: None,
             folder_picker_hook: None,
+            mic_test: MicTester::new(),
             mixer: TrackMixer::new(),
             tray,
             updates: if isolated {
@@ -982,6 +985,7 @@ impl MetalApp {
             }
         }
         self.poll_updates(ctx);
+        self.sync_mic_test(ctx);
 
         let open_clip = match &self.route {
             ActiveRoute::Viewer(id) => self.clips.iter().find(|c| c.id == *id).cloned(),
@@ -1321,8 +1325,16 @@ impl MetalApp {
                             self.settings_ui.feedback_message = None;
                             self.ipc.refresh_targets();
                         }
+                        SettingsAction::ToggleMicTest => {
+                            if self.mic_test.is_running() {
+                                self.mic_test.stop();
+                            } else {
+                                self.mic_test.start(self.config.mic_device_id.clone());
+                            }
+                        }
                         SettingsAction::None => {}
                     }
+                    self.sync_mic_test(ctx);
                 }
             });
 
@@ -1498,6 +1510,35 @@ impl MetalApp {
 
         handle_window_resize(ctx);
     }
+
+    /// Keeps the live microphone test aligned with the active page, toggle, and chosen input.
+    fn sync_mic_test(&mut self, ctx: &egui::Context) {
+        let on_audio_tracks = self.route == ActiveRoute::Settings
+            && self.settings_ui.active_section == SettingsSection::AudioTracks
+            && self.config.mic_enabled;
+        let selected_id = self
+            .config
+            .mic_device_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        if !on_audio_tracks {
+            self.mic_test.stop();
+        } else if self.mic_test.is_running() {
+            if self.mic_test.device_id() != selected_id {
+                self.mic_test.start(selected_id.map(str::to_string));
+            }
+        } else if self.mic_test.device_id() != selected_id {
+            // Clear a stale error from a previously selected microphone.
+            self.mic_test.stop();
+        }
+
+        self.settings_ui.mic_test = self.mic_test.snapshot();
+        if self.settings_ui.mic_test.active {
+            ctx.request_repaint_after(Duration::from_millis(33));
+        }
+    }
 }
 
 impl eframe::App for MetalApp {
@@ -1505,6 +1546,7 @@ impl eframe::App for MetalApp {
         self.render_ui(ctx);
         // `keep_running_while_hidden` takes over in the tray.
         if is_hidden(frame) {
+            self.mic_test.stop();
             return;
         }
         // Without input egui stops repainting, and new clips or status changes wouldn't show.
@@ -1518,6 +1560,7 @@ impl eframe::App for MetalApp {
 
     /// Closing the window, in any way, closes the recorder too.
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.mic_test.stop();
         self.keep_note();
         self.keep_edit();
         if self.ipc.is_enabled() && recorder_running() {
