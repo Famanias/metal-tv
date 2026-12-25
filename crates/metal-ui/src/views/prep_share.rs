@@ -148,6 +148,12 @@ pub fn show_prep_share_modal(
     let exporting = job.is_some_and(JobView::is_active);
     let (mut action, dismissed) = modal(ctx, "prep_share_modal", MODAL_W, |ui| {
         let mut action = PrepShareAction::None;
+        let max_h = (ctx.screen_rect().height() - 80.0).max(240.0);
+        egui::ScrollArea::vertical()
+            .max_height(max_h)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                let modal_w = ui.available_width();
 
         ui.horizontal(|ui| {
             ui.label(RichText::new("Prep & Share").font(semibold(18.0)).color(TEXT_PRIMARY));
@@ -186,7 +192,7 @@ pub fn show_prep_share_modal(
         ui.horizontal(|ui| {
             let gap = 8.0;
             ui.spacing_mut().item_spacing.x = gap;
-            let w = (MODAL_W - gap * 4.0) / 5.0;
+            let w = (modal_w - gap * 4.0) / 5.0;
             for p in platforms {
                 if platform_tile(ui, p, w, *platform == p) {
                     *platform = p;
@@ -204,7 +210,7 @@ pub fn show_prep_share_modal(
             .corner_radius(CornerRadius::same(6))
             .inner_margin(Margin::symmetric(14, 8))
             .show(ui, |ui| {
-                ui.set_width(MODAL_W - 30.0);
+                ui.set_width((modal_w - 30.0).max(180.0));
                 ui.spacing_mut().item_spacing.y = 4.0;
                 summary_row(ui, "Target Limit", |ui| {
                     if let Some(t) = segmented(ui, &TARGET_OPTIONS, Some(*target)) {
@@ -246,7 +252,7 @@ pub fn show_prep_share_modal(
                 let label = format!("Upload to {} & Copy Link", service_name(share.service));
                 let upload = Button::new(ButtonKind::Primary, &label)
                     .icon(VectorIcon::Upload)
-                    .width(MODAL_W)
+                    .width(modal_w)
                     .height(38.0);
                 if ui.add(upload).clicked() {
                     action = PrepShareAction::Upload;
@@ -263,14 +269,14 @@ pub fn show_prep_share_modal(
             let kind = if sharing { ButtonKind::Secondary } else { ButtonKind::Primary };
             let copy = Button::new(kind, "Compress & Copy Video")
                 .icon(VectorIcon::Clipboard)
-                .width(MODAL_W)
+                .width(modal_w)
                 .height(38.0);
             if ui.add(copy).clicked() {
                 action = PrepShareAction::CompressAndCopy;
             }
         });
         ui.horizontal(|ui| {
-            let w = (MODAL_W - 8.0) / 2.0;
+            let w = (modal_w - 8.0) / 2.0;
             let reveal = Button::new(ButtonKind::Secondary, "Reveal in Explorer")
                 .icon(VectorIcon::Folder)
                 .width(w)
@@ -299,6 +305,7 @@ pub fn show_prep_share_modal(
             }
             (None, None) => hint(ui, "Copies the encoded MP4 to your clipboard, ready to paste."),
         }
+            });
         action
     });
     if dismissed && action == PrepShareAction::None {

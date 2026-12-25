@@ -26,7 +26,7 @@ pub fn show_empty_state(
     ui.vertical_centered(|ui| {
         ui.add_space(((ui.available_height() - 360.0) * 0.42).max(16.0));
         panel_frame().inner_margin(Margin::same(32)).show(ui, |ui| {
-            ui.set_width(CONTENT_W);
+            ui.set_width(CONTENT_W.min((ui.available_width() - 64.0).max(240.0)));
             ui.spacing_mut().item_spacing.y = 0.0;
 
             let (tile, _) = ui.allocate_exact_size(egui::vec2(64.0, 64.0), Sense::hover());

@@ -58,6 +58,9 @@ pub fn modal_frame() -> Frame {
 
 /// Centred dialog over a dimmed window. Escape or a click outside asks to close it.
 pub fn modal<R>(ctx: &egui::Context, id: &str, width: f32, add: impl FnOnce(&mut Ui) -> R) -> (R, bool) {
+    // Modal frame adds 20px inner margin per side plus outer viewport breathing room.
+    let max_w = (ctx.screen_rect().width() - 72.0).max(240.0);
+    let width = width.min(max_w);
     let resp = egui::Modal::new(egui::Id::new(id))
         .backdrop_color(Color32::from_black_alpha(150))
         .frame(modal_frame())
@@ -194,13 +197,31 @@ pub fn segmented<T: Copy + PartialEq>(
     options: &[(T, &str)],
     current: Option<T>,
 ) -> Option<T> {
-    let widths: Vec<f32> = options
+    segmented_fit(ui, options, current, ui.available_width())
+}
+
+/// Like [`segmented`], compressing horizontal cell padding when constrained by `max_width`.
+pub fn segmented_fit<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    options: &[(T, &str)],
+    current: Option<T>,
+    max_width: f32,
+) -> Option<T> {
+    let text_widths: Vec<f32> = options
         .iter()
         .map(|(_, label)| {
             let g = fit_text(ui, label, FontId::proportional(12.5), TEXT_PRIMARY, f32::INFINITY);
-            (g.size().x + 24.0).ceil()
+            g.size().x
         })
         .collect();
+    let count = options.len().max(1) as f32;
+    let total_text: f32 = text_widths.iter().sum();
+    let pad = if max_width.is_finite() && total_text + 24.0 * count > max_width {
+        ((max_width - total_text) / count).clamp(8.0, 24.0)
+    } else {
+        24.0
+    };
+    let widths: Vec<f32> = text_widths.into_iter().map(|w| (w + pad).ceil()).collect();
     let (rect, outer) =
         ui.allocate_exact_size(egui::vec2(widths.iter().sum(), CONTROL_H), Sense::hover());
     ui.painter().rect(
@@ -392,7 +413,8 @@ pub fn combo(id: &str, width: f32, selected: &str) -> egui::ComboBox {
 pub fn form_row<R>(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
     ui.horizontal(|ui| {
         ui.set_min_height(CONTROL_H);
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(190.0, CONTROL_H), Sense::hover());
+        let label_w = if ui.available_width() < 520.0 { 150.0 } else { 190.0 };
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(label_w, CONTROL_H), Sense::hover());
         let g = fit_text(ui, label, FontId::proportional(13.0), TEXT_PRIMARY, rect.width());
         paint_text_left(ui, g, rect.left(), rect.center().y);
         add(ui)

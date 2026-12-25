@@ -221,8 +221,9 @@ pub fn blur_card(
 
     ui.horizontal(|ui| {
         if let Some(mut name) = state.blur.naming.take() {
+            let field_w = (ui.available_width() - 210.0).clamp(90.0, 150.0);
             let field = egui::TextEdit::singleline(&mut name)
-                .desired_width(150.0)
+                .desired_width(field_w)
                 .margin(egui::Margin::symmetric(8, 7))
                 .char_limit(40)
                 .hint_text(RichText::new("Preset name").color(TEXT_MUTED));
@@ -261,8 +262,9 @@ pub fn blur_card(
             _ if offered.is_empty() => "No presets yet".to_owned(),
             _ => "Use a preset".to_owned(),
         };
+        let combo_w = (ui.available_width() - 220.0).clamp(96.0, 170.0);
         ui.add_enabled_ui(!offered.is_empty(), |ui| {
-            combo("blur_preset", 170.0, &shown).show_ui(ui, |ui| {
+            combo("blur_preset", combo_w, &shown).show_ui(ui, |ui| {
                 for preset in &offered {
                     let current = state.blur.preset.as_ref() == Some(&preset.name);
                     if ui.selectable_label(current, &preset.name).clicked() {

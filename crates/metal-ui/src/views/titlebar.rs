@@ -153,21 +153,28 @@ pub fn show_titlebar(
                     ui.add_space(4.0);
                 }
 
-                let room = |ui: &Ui| (ui.available_width() - reserved_right).max(60.0);
+                let room = |ui: &Ui| (ui.available_width() - reserved_right).max(0.0);
                 match page {
                     TitlebarPage::Clip { game, meta } => {
-                        let g = fit_text(ui, game, semibold(15.0), TEXT_PRIMARY, room(ui) * 0.6);
-                        let (r, _) = ui.allocate_exact_size(
-                            egui::vec2(g.size().x + 6.0, 28.0),
-                            egui::Sense::hover(),
-                        );
-                        paint_text_left(ui, g, r.left(), r.center().y);
-                        let g = fit_text(ui, meta, mono(11.5), TEXT_SECONDARY, room(ui));
-                        let (r, _) = ui.allocate_exact_size(
-                            egui::vec2(g.size().x, 28.0),
-                            egui::Sense::hover(),
-                        );
-                        paint_text_left(ui, g, r.left(), r.center().y + 1.0);
+                        let avail = room(ui);
+                        let game_w = (avail * 0.6).max(60.0).min(avail);
+                        if game_w > 0.0 {
+                            let g = fit_text(ui, game, semibold(15.0), TEXT_PRIMARY, game_w);
+                            let (r, _) = ui.allocate_exact_size(
+                                egui::vec2(g.size().x + 6.0, 28.0),
+                                egui::Sense::hover(),
+                            );
+                            paint_text_left(ui, g, r.left(), r.center().y);
+                        }
+                        let meta_w = room(ui);
+                        if meta_w >= 40.0 {
+                            let g = fit_text(ui, meta, mono(11.5), TEXT_SECONDARY, meta_w);
+                            let (r, _) = ui.allocate_exact_size(
+                                egui::vec2(g.size().x, 28.0),
+                                egui::Sense::hover(),
+                            );
+                            paint_text_left(ui, g, r.left(), r.center().y + 1.0);
+                        }
                     }
                     TitlebarPage::Settings | TitlebarPage::Library => {
                         if matches!(page, TitlebarPage::Settings) {
@@ -179,7 +186,7 @@ pub fn show_titlebar(
                             ui.add_space(8.0);
                         }
                         let (color, text) = format_status_pill(status, daemon_online, clip_hotkey);
-                        let max_w = room(ui);
+                        let max_w = room(ui).max(70.0);
                         let pill = status_pill(ui, color, &text, max_w, true);
                         let menu = ui.make_persistent_id("capture_menu");
                         if pill.clicked() {
@@ -190,7 +197,9 @@ pub fn show_titlebar(
                         }
                         let close = PopupCloseBehavior::CloseOnClick;
                         popup_below_widget(ui, menu, &pill, close, |ui| {
-                            ui.set_width(CAPTURE_MENU_W);
+                            let menu_w = CAPTURE_MENU_W
+                                .min((ctx.screen_rect().width() - 32.0).max(200.0));
+                            ui.set_width(menu_w);
                             ui.style_mut().wrap_mode = Some(TextWrapMode::Truncate);
                             let mut picked = source.clone();
                             ScrollArea::vertical().max_height(500.0).show(ui, |ui| {

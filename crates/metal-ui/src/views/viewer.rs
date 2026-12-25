@@ -14,7 +14,7 @@ use crate::views::editor::{
 use crate::views::library::get_or_load_thumbnail;
 use crate::widgets::{
     combo, fit_text, paint_image_contain, paint_text_left, primary_button,
-    secondary_button, section_label, segmented,
+    secondary_button, section_label, segmented, segmented_fit,
 };
 use egui::{
     vec2, Align, Color32, CornerRadius, FontId, Layout, Pos2, Rect, Sense, Stroke, StrokeKind,
@@ -208,11 +208,11 @@ pub fn show_viewer(
         Pos2::new(area.left(), cards.top() - GAP - timeline_h),
         vec2(area.width(), timeline_h),
     );
-    let max_video_h = video_room(state, area.height()).max(120.0);
+    let max_video_h = (timeline.top() - GAP - TRANSPORT_H - area.top()).max(48.0);
     let video_w = (max_video_h * 16.0 / 9.0).min(area.width()).round();
-    let video_h = (video_w * 9.0 / 16.0).round();
+    let video_h = (video_w * 9.0 / 16.0).round().min(max_video_h);
     // Room for the controls below it. A low picture gets black sides instead.
-    let video_w = video_w.max(600.0);
+    let video_w = video_w.max(600.0_f32.min(area.width()));
     let stage = Rect::from_min_size(
         Pos2::new((area.center().x - video_w * 0.5).round(), area.top()),
         vec2(video_w, video_h + TRANSPORT_H),
@@ -597,7 +597,7 @@ fn track_row(ui: &mut Ui, track: &mut AudioTrack, level: f32, tint: Color32) {
         paint_text_left(ui, g, r.left(), r.center().y);
 
         // Slider and meter share whatever the fixed columns leave.
-        let rest = (ui.available_width() - 44.0 - 3.0 * 8.0).max(120.0);
+        let rest = (ui.available_width() - 44.0 - 3.0 * 8.0).max(60.0);
         ui.scope(|ui| {
             ui.spacing_mut().slider_width = (rest * 0.5).min(220.0);
             ui.visuals_mut().selection.bg_fill = if *muted { BORDER_ACTIVE } else { ACCENT_AMBER };
@@ -620,8 +620,10 @@ fn track_row(ui: &mut Ui, track: &mut AudioTrack, level: f32, tint: Color32) {
         let value = if *muted { "Muted".to_owned() } else { format!("{:.0}%", *gain * 100.0) };
         let g = fit_text(ui, &value, mono(11.5), TEXT_SECONDARY, r.width());
         paint_text_left(ui, g, r.left(), r.center().y);
-        let meter_w = ui.available_width().min(260.0);
-        paint_level_meter(ui, if *muted { 0.0 } else { level }, meter_w, 10.0);
+        let meter_w = ui.available_width().clamp(0.0, 260.0);
+        if meter_w >= 16.0 {
+            paint_level_meter(ui, if *muted { 0.0 } else { level }, meter_w, 10.0);
+        }
     });
 }
 
@@ -650,7 +652,8 @@ fn export_card(
     section_label(ui, "COMPRESS & EXPORT");
     ui.spacing_mut().item_spacing.y = 6.0;
     ui.horizontal(|ui| {
-        if let Some(target) = segmented(ui, &TARGET_OPTIONS, Some(state.target)) {
+        let targets_max_w = (ui.available_width() - 60.0).max(160.0);
+        if let Some(target) = segmented_fit(ui, &TARGET_OPTIONS, Some(state.target), targets_max_w) {
             state.target = target;
         }
         frame_toggle(ui, &mut state.frame);
