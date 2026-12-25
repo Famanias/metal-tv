@@ -126,6 +126,9 @@ impl MicGate {
 pub struct GatedMic<B> {
     inner: B,
     gate: MicGate,
+    /// Applies push-to-talk (without the noise gate) to the voice command feed so a strict noise
+    /// gate never chops the quiet start of "Metal, clip that".
+    voice_ptt: MicGate,
     control: Arc<MicControl>,
     voice: Option<Arc<VoiceClip>>,
 }
@@ -133,8 +136,10 @@ pub struct GatedMic<B> {
 impl<B: AudioBackend> GatedMic<B> {
     /// `voice` listens for the voice command in what gets through.
     pub fn new(inner: B, control: Arc<MicControl>, voice: Option<Arc<VoiceClip>>) -> Self {
+        let rate = inner.sample_rate();
         Self {
-            gate: MicGate::new(inner.sample_rate()),
+            gate: MicGate::new(rate),
+            voice_ptt: MicGate::new(rate),
             inner,
             control,
             voice,
@@ -166,10 +171,14 @@ impl<B: AudioBackend> AudioBackend for GatedMic<B> {
         let threshold = setting(&c.gate_db).map(|db| 10f32.powf(db as f32 / 20.0));
         let held = setting(&c.talk_key).map(is_held);
         let channels = usize::from(self.inner.channels()).max(1);
+        let raw_for_voice = self.voice.is_some().then(|| out.clone());
         let live = self.gate.process(out, channels, threshold, held);
         c.live.store(live, Ordering::Relaxed);
-        if let Some(voice) = &self.voice {
-            voice.hear(out, channels);
+        if let (Some(voice), Some(mut voice_samples)) = (&self.voice, raw_for_voice) {
+            if held.is_some() {
+                self.voice_ptt.process(&mut voice_samples, channels, None, held);
+            }
+            voice.hear(&voice_samples, channels);
         }
         read
     }

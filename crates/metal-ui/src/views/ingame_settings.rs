@@ -9,7 +9,7 @@ use crate::widgets::{
 use egui::{vec2, FontId, Pos2, Rect, RichText, Sense, Stroke, Ui};
 use metal_core::config::{AppConfig, ToastCorner};
 use metal_core::hotkeys::{key_problem, HotkeyAction};
-use metal_core::models::CaptureStatus;
+use metal_core::models::{CaptureState, CaptureStatus};
 
 /// Range of the noise gate and of the meter under it, so the two line up.
 const GATE_DB: std::ops::RangeInclusive<i32> = -80..=-20;
@@ -143,6 +143,11 @@ pub fn show_mic_card(
             Some(error) if listening && daemon_online => {
                 ui.label(RichText::new(error).size(12.0).color(STATUS_DANGER));
             }
+            _ if listening && daemon_online && status.state == CaptureState::Idle => hint(
+                ui,
+                "Not listening yet: start a game or pick a capture source so replay is active. \
+                 With push-to-talk, hold the key while you say it.",
+            ),
             _ => hint(
                 ui,
                 "Listens while a replay is running, on this PC and in English only. With \

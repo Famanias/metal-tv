@@ -450,3 +450,82 @@ fn cpu_time() -> Duration {
     let ticks = |t: FILETIME| (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime);
     Duration::from_nanos((ticks(kernel) + ticks(user)) * 100)
 }
+
+fn scale_clip(sound: &[f32], gain: f32, dc: f32) -> Vec<f32> {
+    sound.iter().map(|&s| (s * gain + dc).clamp(-1.0, 1.0)).collect()
+}
+
+#[test]
+fn hears_shouted_quiet_and_clipped_commands_without_false_alarms() {
+    let Some((voice, heard)) = listening() else {
+        return;
+    };
+    let base = say(0, 0, COMMAND).unwrap();
+
+    // Cases that previously failed because SAPI hit SPINTERFERENCE_TOOLOUD, couldn't hear quiet
+    // mics, or let decoys ("little clip that", "* clip that") steal the real command.
+    let mut left_only = scale_clip(&base, 0.10, 0.0);
+    for frame in left_only.chunks_exact_mut(2) {
+        frame[1] = 0.0;
+    }
+    let mut inverted = base.clone();
+    for frame in inverted.chunks_exact_mut(2) {
+        frame[1] = -frame[0];
+    }
+    let mut noisy = base.clone();
+    add_noise(&mut noisy, 1.78);
+    let shouted_after_v0 =
+        scale_clip(&say(0, 0, "Oh my god, metal, clip that").unwrap(), 4.0, 0.0);
+
+    let mut cases = vec![
+        ("fast (+3)", say(0, 3, COMMAND).unwrap()),
+        ("shouted 4x clipped", scale_clip(&base, 4.0, 0.0)),
+        ("shouted 8x clipped", scale_clip(&base, 8.0, 0.0)),
+        ("DC offset + 2x", scale_clip(&base, 2.0, 0.25)),
+        ("quiet -34 dB", scale_clip(&base, 0.02, 0.0)),
+        ("left-only stereo -20 dB", left_only),
+        ("inverted-phase stereo", inverted),
+        ("5 dB noise", noisy),
+        ("shouted after talk (v0)", shouted_after_v0),
+    ];
+    if let Ok(v1_after) = say(1, 2, "Nice shot! Metal, clip that") {
+        cases.push(("shouted after talk (v1 6x)", scale_clip(&v1_after, 6.0, 0.0)));
+    }
+
+    for (label, sample) in cases {
+        feed(&sample, |s| voice.hear(s, 2));
+        assert_eq!(count(&heard), 1, "should hear: {label}");
+    }
+
+    // Shouted near-misses must still not false-trigger.
+    for phrase in ["clip that", "bro clip that", "little clip hat", "the metal door"] {
+        let loud = scale_clip(&say(0, 2, phrase).unwrap(), 6.0, 0.0);
+        feed(&loud, |s| voice.hear(s, 2));
+        assert_eq!(count(&heard), 0, "shouted false alarm on: {phrase}");
+    }
+}
+
+#[test]
+fn hears_the_command_even_when_a_strict_noise_gate_is_on() {
+    let Some((voice, heard)) = listening() else {
+        return;
+    };
+    let gated = config(|c| {
+        c.noise_gate = true;
+        c.noise_gate_db = -20;
+    });
+    let control = MicControl::new(&gated);
+    let quiet = scale_clip(&say(0, 0, COMMAND).unwrap(), 0.05, 0.0); // ~ -26 dB, below -20 dB gate
+    let blocks = quiet.len() / BLOCK;
+    let mut mic = GatedMic::new(Spoken(quiet.into_iter()), Arc::clone(&control), Some(voice));
+    let mut out = Vec::new();
+    let mut recorded_peak = 0.0f32;
+    for _ in 0..blocks {
+        assert!(mic.read_samples_f32(&mut out) > 0);
+        for &s in &out {
+            recorded_peak = recorded_peak.max(s.abs());
+        }
+    }
+    assert!(recorded_peak < 0.001, "recorded mic track should stay gated");
+    assert_eq!(count(&heard), 1, "voice command should still hear through the noise gate");
+}
