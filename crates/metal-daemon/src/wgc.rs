@@ -1,9 +1,12 @@
+use crate::wasapi::ensure_mta;
 use metal_core::traits::CaptureBackend;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use windows::core::Interface;
-use windows::Graphics::Capture::{Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession};
+use windows::Graphics::Capture::{
+    Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession,
+};
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Graphics::SizeInt32;
 use windows::Graphics::DirectX::DirectXPixelFormat;
@@ -21,7 +24,6 @@ use windows::Win32::Graphics::Gdi::{
     MonitorFromPoint, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
     DIB_RGB_COLORS, HMONITOR, MONITOR_DEFAULTTOPRIMARY, SRCCOPY,
 };
-use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
 use windows::Win32::System::WinRT::Direct3D11::{
     CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess,
 };
@@ -41,14 +43,23 @@ pub enum CaptureTarget {
 }
 
 struct WgcPipeline {
-    device: ID3D11Device,
-    context: ID3D11DeviceContext,
-    d3d_device: IDirect3DDevice,
+    // Dropped in declaration order: close and release the capture session, frame pool,
+    // capture item, and staging texture before the D3D11 device they depend on.
+    session: GraphicsCaptureSession,
+    frame_pool: Direct3D11CaptureFramePool,
     item: GraphicsCaptureItem,
     pool_size: SizeInt32,
-    frame_pool: Direct3D11CaptureFramePool,
-    _session: GraphicsCaptureSession,
     staging: Option<(u32, u32, ID3D11Texture2D)>,
+    d3d_device: IDirect3DDevice,
+    context: ID3D11DeviceContext,
+    device: ID3D11Device,
+}
+
+impl Drop for WgcPipeline {
+    fn drop(&mut self) {
+        let _ = self.session.Close();
+        let _ = self.frame_pool.Close();
+    }
 }
 
 /// Size of the captured source right now, shared with whoever owns the session.
@@ -133,12 +144,12 @@ pub struct WgcCapture {
     current: Vec<u8>,
     source_size: SourceSize,
     wgc: Option<WgcPipeline>,
-    com_initialized: bool,
 }
 
 pub type DesktopCapture = WgcCapture;
 
-// SAFETY: WGC & D3D11 interfaces are created in MTA (`COINIT_MULTITHREADED`) and owned exclusively by the capture thread.
+// SAFETY: The process-wide MTA stays alive via `ensure_mta()`, `CreateFreeThreaded` and D3D11
+// interfaces are agile/free-threaded, and `WgcCapture` owns no thread-local COM state.
 unsafe impl Send for WgcCapture {}
 
 impl WgcCapture {
@@ -147,7 +158,7 @@ impl WgcCapture {
     }
 
     pub fn for_target(target: CaptureTarget, fps: u32) -> windows::core::Result<Self> {
-        let com_initialized = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).is_ok() };
+        ensure_mta();
         let fps = fps.clamp(15, 120);
         let wgc = match Self::try_init_wgc(target) {
             Ok(p) => {
@@ -156,9 +167,6 @@ impl WgcCapture {
             }
             Err(e) if matches!(target, CaptureTarget::Window(_)) => {
                 tracing::warn!("WGC init failed for {target:?}: {e}");
-                if com_initialized {
-                    unsafe { CoUninitialize() };
-                }
                 return Err(e);
             }
             Err(e) => {
@@ -186,7 +194,6 @@ impl WgcCapture {
             current: vec![0u8; (width * height * 4) as usize],
             source_size,
             wgc,
-            com_initialized,
         })
     }
 
@@ -255,21 +262,28 @@ impl WgcCapture {
             2,
             size,
         )?;
-        let session = frame_pool.CreateCaptureSession(&item)?;
-        // Best-effort borderless capture on Windows 11+
-        let _ = session.SetIsBorderRequired(false);
-        session.StartCapture()?;
-
-        Ok(WgcPipeline {
-            device,
-            context,
-            d3d_device,
+        let session = match frame_pool.CreateCaptureSession(&item) {
+            Ok(s) => s,
+            Err(e) => {
+                let _ = frame_pool.Close();
+                return Err(e);
+            }
+        };
+        let pipeline = WgcPipeline {
+            session,
+            frame_pool,
             item,
             pool_size: size,
-            frame_pool,
-            _session: session,
             staging: None,
-        })
+            d3d_device,
+            context,
+            device,
+        };
+        // Best-effort borderless capture on Windows 11+
+        let _ = pipeline.session.SetIsBorderRequired(false);
+        pipeline.session.StartCapture()?;
+
+        Ok(pipeline)
     }
 
     /// Updates `current` if the compositor has produced a new picture.
@@ -277,9 +291,11 @@ impl WgcCapture {
         let Some(wgc) = self.wgc.as_mut() else {
             return Ok(());
         };
-        let mut newest = None;
+        let mut newest: Option<Direct3D11CaptureFrame> = None;
         while let Ok(frame) = wgc.frame_pool.TryGetNextFrame() {
-            newest = Some(frame);
+            if let Some(old) = newest.replace(frame) {
+                let _ = old.Close();
+            }
         }
         let Some(frame) = newest else {
             return Ok(());
@@ -289,8 +305,9 @@ impl WgcCapture {
         if content != wgc.pool_size {
             // This frame is cropped or padded to the old size. Keep the last good picture and
             // take the next one at the new size.
+            let _ = frame.Close();
+            drop(frame);
             if content.Width > 0 && content.Height > 0 {
-                drop(frame);
                 wgc.frame_pool.Recreate(
                     &wgc.d3d_device,
                     DirectXPixelFormat::B8G8R8A8UIntNormalized,
@@ -304,53 +321,59 @@ impl WgcCapture {
             return Ok(());
         }
 
-        let access: IDirect3DDxgiInterfaceAccess = frame.Surface()?.cast()?;
-        let texture: ID3D11Texture2D = unsafe { access.GetInterface()? };
-        let mut desc = D3D11_TEXTURE2D_DESC::default();
-        unsafe { texture.GetDesc(&mut desc) };
-        let (sw, sh) = (desc.Width, desc.Height);
+        let copy = (|| -> windows::core::Result<()> {
+            let access: IDirect3DDxgiInterfaceAccess = frame.Surface()?.cast()?;
+            let texture: ID3D11Texture2D = unsafe { access.GetInterface()? };
+            let mut desc = D3D11_TEXTURE2D_DESC::default();
+            unsafe { texture.GetDesc(&mut desc) };
+            let (sw, sh) = (desc.Width, desc.Height);
 
-        if !matches!(&wgc.staging, Some((w, h, _)) if *w == sw && *h == sh) {
-            let desc = D3D11_TEXTURE2D_DESC {
-                Width: sw,
-                Height: sh,
-                MipLevels: 1,
-                ArraySize: 1,
-                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                SampleDesc: DXGI_SAMPLE_DESC {
-                    Count: 1,
-                    Quality: 0,
-                },
-                Usage: D3D11_USAGE_STAGING,
-                BindFlags: 0,
-                CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
-                MiscFlags: 0,
+            if !matches!(&wgc.staging, Some((w, h, _)) if *w == sw && *h == sh) {
+                let desc = D3D11_TEXTURE2D_DESC {
+                    Width: sw,
+                    Height: sh,
+                    MipLevels: 1,
+                    ArraySize: 1,
+                    Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    SampleDesc: DXGI_SAMPLE_DESC {
+                        Count: 1,
+                        Quality: 0,
+                    },
+                    Usage: D3D11_USAGE_STAGING,
+                    BindFlags: 0,
+                    CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+                    MiscFlags: 0,
+                };
+                let mut tex: Option<ID3D11Texture2D> = None;
+                unsafe { wgc.device.CreateTexture2D(&desc, None, Some(&mut tex))? };
+                wgc.staging = tex.map(|t| (sw, sh, t));
+            }
+            let Some((_, _, staging)) = &wgc.staging else {
+                return Ok(());
             };
-            let mut tex: Option<ID3D11Texture2D> = None;
-            unsafe { wgc.device.CreateTexture2D(&desc, None, Some(&mut tex))? };
-            wgc.staging = tex.map(|t| (sw, sh, t));
-        }
-        let Some((_, _, staging)) = &wgc.staging else {
-            return Ok(());
-        };
-        unsafe {
-            wgc.context.CopyResource(staging, &texture);
-            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-            wgc.context
-                .Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
-            let pitch = mapped.RowPitch as usize;
-            let src =
-                std::slice::from_raw_parts(mapped.pData.cast::<u8>(), pitch * sh as usize);
-            fit_bgra(
-                src,
-                pitch,
-                (sw as usize, sh as usize),
-                &mut self.current,
-                (self.width as usize, self.height as usize),
-            );
-            wgc.context.Unmap(staging, 0);
-        }
-        Ok(())
+            unsafe {
+                wgc.context.CopyResource(staging, &texture);
+                let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+                wgc.context
+                    .Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
+                let pitch = mapped.RowPitch as usize;
+                if !mapped.pData.is_null() && pitch >= sw as usize * 4 && sh > 0 {
+                    let src =
+                        std::slice::from_raw_parts(mapped.pData.cast::<u8>(), pitch * sh as usize);
+                    fit_bgra(
+                        src,
+                        pitch,
+                        (sw as usize, sh as usize),
+                        &mut self.current,
+                        (self.width as usize, self.height as usize),
+                    );
+                }
+                wgc.context.Unmap(staging, 0);
+            }
+            Ok(())
+        })();
+        let _ = frame.Close();
+        copy
     }
 
     /// Copies the primary display. Only for display targets; see the type docs.
@@ -399,17 +422,6 @@ impl WgcCapture {
             let _ = DeleteObject(hbmp);
             let _ = DeleteDC(mem_dc);
             ReleaseDC(None, screen_dc);
-        }
-    }
-}
-
-impl Drop for WgcCapture {
-    fn drop(&mut self) {
-        self.wgc = None;
-        if self.com_initialized {
-            unsafe {
-                CoUninitialize();
-            }
         }
     }
 }

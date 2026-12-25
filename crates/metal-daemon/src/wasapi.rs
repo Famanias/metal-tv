@@ -2,7 +2,7 @@ use crate::process_loopback;
 use metal_core::traits::AudioBackend;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Once};
 use std::time::{Duration, Instant};
 use windows::Win32::Media::Audio::{
     eCapture, eConsole, eRender, EDataFlow, IAudioCaptureClient, IAudioClient, IMMDeviceEnumerator,
@@ -10,8 +10,8 @@ use windows::Win32::Media::Audio::{
     AUDCLNT_STREAMFLAGS_LOOPBACK, DEVICE_STATE_ACTIVE,
 };
 use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL,
-    COINIT_MULTITHREADED,
+    CoCreateInstance, CoIncrementMTAUsage, CoInitializeEx, CoTaskMemFree, CoUninitialize,
+    CLSCTX_ALL, COINIT_MULTITHREADED,
 };
 
 /// Turns bursts of captured stereo audio into a steady stream that keeps wall-clock time.
@@ -273,10 +273,23 @@ fn open_device(flow: EDataFlow, flags: u32) -> windows::core::Result<(IAudioClie
     }
 }
 
+/// Keeps COM's multi-threaded apartment alive for the rest of the process.
+///
+/// Letting the process MTA count drop to zero on `CoUninitialize` unloads WinRT/COM DLLs
+/// (`GraphicsCapture.dll`, `MMDevApi.dll`) while their background worker threads and
+/// `windows-core`'s static WinRT factory cache still point into them, causing `0xc0000005`.
+pub(crate) fn ensure_mta() {
+    static MTA: Once = Once::new();
+    MTA.call_once(|| {
+        let _ = unsafe { CoIncrementMTAUsage() };
+    });
+}
+
 pub(crate) struct ComGuard(bool);
 
 impl ComGuard {
     pub(crate) fn new() -> Self {
+        ensure_mta();
         Self(unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).is_ok() })
     }
 }
@@ -444,8 +457,8 @@ impl WasapiAudioCapture {
 
 /// Enumerates active WASAPI render (game audio) and capture (microphone) endpoint counts.
 pub fn enumerate_wasapi_endpoint_counts() -> (u32, u32) {
-    let com_ok = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).is_ok() };
-    let res = unsafe {
+    ensure_mta();
+    unsafe {
         CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL)
             .ok()
             .map(|en| {
@@ -460,11 +473,5 @@ pub fn enumerate_wasapi_endpoint_counts() -> (u32, u32) {
                 (r, c)
             })
             .unwrap_or((0, 0))
-    };
-    if com_ok {
-        unsafe {
-            CoUninitialize();
-        }
     }
-    res
 }

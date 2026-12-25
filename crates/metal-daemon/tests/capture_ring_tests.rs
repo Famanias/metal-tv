@@ -253,3 +253,71 @@ fn wgc_and_wasapi_device_enumeration_succeeds() {
     let cap = metal_daemon::wgc::WgcCapture::new(30).expect("primary display");
     assert!(cap.width() >= 64 && cap.height() >= 64);
 }
+
+#[test]
+fn wgc_created_on_one_thread_and_dropped_on_another_leaves_com_intact() {
+    use windows::Win32::System::Com::{
+        CoGetApartmentType, CoInitializeEx, CoUninitialize, APTTYPE, APTTYPEQUALIFIER,
+        COINIT_APARTMENTTHREADED,
+    };
+
+    // Mirrors `open_real_session` + `CaptureSession::start`: created on one thread, used and
+    // dropped on another. Neither thread's COM apartment may be leaked or torn down.
+    let (cap, creator_sta) = std::thread::spawn(|| {
+        let cap = metal_daemon::wgc::WgcCapture::new(30).expect("primary display");
+        let sta = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        if sta.is_ok() {
+            unsafe { CoUninitialize() };
+        }
+        (cap, sta)
+    })
+    .join()
+    .unwrap();
+    assert!(
+        creator_sta.is_ok(),
+        "WgcCapture::new must not leave the creating thread in explicit MTA: {creator_sta:?}"
+    );
+
+    let (before, after) = std::thread::spawn(move || {
+        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }
+            .ok()
+            .expect("receiver STA init");
+        let (mut apt_before, mut qual_before) = (APTTYPE::default(), APTTYPEQUALIFIER::default());
+        let _ = unsafe { CoGetApartmentType(&mut apt_before, &mut qual_before) };
+
+        let mut cap = cap;
+        let mut frame = Vec::new();
+        assert!(cap.next_bgra_frame(&mut frame));
+        drop(cap);
+
+        let (mut apt_after, mut qual_after) = (APTTYPE::default(), APTTYPEQUALIFIER::default());
+        let _ = unsafe { CoGetApartmentType(&mut apt_after, &mut qual_after) };
+        unsafe { CoUninitialize() };
+        ((apt_before, qual_before), (apt_after, qual_after))
+    })
+    .join()
+    .unwrap();
+    assert_eq!(before, after, "WgcCapture::drop must not alter the dropping thread's COM apartment");
+}
+
+#[test]
+fn wgc_repeated_start_and_close_across_threads_does_not_crash() {
+    for _ in 0..10 {
+        let cap = std::thread::spawn(|| {
+            let _ = metal_daemon::wasapi::enumerate_wasapi_endpoint_counts();
+            metal_daemon::wgc::WgcCapture::new(60).expect("primary display")
+        })
+        .join()
+        .unwrap();
+        std::thread::spawn(move || {
+            let mut cap = cap;
+            let mut frame = Vec::new();
+            assert!(cap.next_bgra_frame(&mut frame));
+            drop(cap);
+        })
+        .join()
+        .unwrap();
+    }
+    // Give any asynchronous WGC cleanup callbacks time to run while the process is still alive.
+    std::thread::sleep(Duration::from_millis(250));
+}
