@@ -79,8 +79,10 @@ Use clips you can miss for tests that delete or rename.
   - **Expect:** the recording is in the library and plays to the end.
 
 - [ ] **B4. Window size**
-  1. Make the window smaller, minimise it, and click it in the taskbar.
-  2. Close Metal TV and open it again.
+  1. Drag each edge and corner of the window (top, bottom, left, right, and all four corners) to resize it, then check Library, Clip screen, and Settings at the smallest and largest sizes.
+  - **Expect:** the cursor changes to a resize arrow on every edge and corner, dragging resizes smoothly, and controls stay readable and clickable without clipping.
+  2. Make the window smaller, minimise it, and click it in the taskbar.
+  3. Close Metal TV and open it again.
   - **Expect:** it's the size you chose, both times. It never opens as a tiny window.
 
 - [ ] **B5. Start with Windows**
@@ -111,10 +113,10 @@ Set the capture target to **Auto-Detect Active Game Window** first (see B1).
   - **Expect:** the trim now runs from 20 seconds before it to 10 seconds after it, or to the end of the clip.
 
 - [ ] **C3. Separate sound**
-  1. In Settings > **Audio Tracks**, turn on **Voice Chat** and **Microphone**, and click **Save Settings**.
-  2. Play during a Discord or TeamSpeak call. Talk, let a friend talk, and press F8.
+  1. In Settings > **Audio Tracks**, turn on **Voice Chat** and **Microphone**, pick your **Voice App** (or leave **Auto-Detect**), pick your **Input Device** from your available microphones, and click **Save Settings**.
+  2. Play during a voice call (Discord, TeamSpeak, Zoom, or another app you chose). Talk, let a friend talk, and press F8.
   3. Open the clip. Under **AUDIO TRACKS**, mute all but one track, and play. Do that for each track.
-  - **Expect:** **Game Audio** has only the game, **Voice Chat** only your friend, and **Microphone** only you.
+  - **Expect:** **Game Audio** has only the game, **Voice Chat** only your friend, and **Microphone** only the microphone you picked.
 
 - [ ] **C4. A long recording**
   1. Press F9, play for at least 30 minutes, and press F9 again.
@@ -141,7 +143,7 @@ Set the capture target to **Auto-Detect Active Game Window** first (see B1).
 
 - [ ] **C7. "Metal, clip that"**
   1. In Settings > **Audio Tracks**, turn on **Say "Metal, clip that" to Save a Clip**, and click **Save Settings**.
-  2. In a game, say it ten times with 15 seconds in between, some calmly and some excitedly. Do it once with sound on speakers and once with a headset.
+  2. While replay is active in a game, say it ten times with 15 seconds in between—calmly, quietly, and shouted—including with **Noise Gate** turned on. Do it once with sound on speakers and once with a headset.
   - **Expect:** "Clip Saved" each time. Write down how many of the ten worked.
   3. Play and talk for an hour without saying it.
   - **Expect:** no clips by themselves.
