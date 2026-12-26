@@ -537,3 +537,149 @@ fn hears_the_command_even_when_a_strict_noise_gate_is_on() {
     assert!(recorded_peak < 0.001, "recorded mic track should stay gated");
     assert_eq!(count(&heard), 1, "voice command should still hear through the noise gate");
 }
+
+/// Realistic continuous room noise (normalized to `target_peak_db` like a live Fifine USB mic)
+/// with optional periodic 5 ms mouse/keyboard clicks at -30 dB.
+fn room_noise_with_clicks(seconds: f32, target_peak_db: f32, with_clicks: bool, seed_init: u64) -> Vec<f32> {
+    let frames = (seconds * RATE as f32) as usize;
+    let mut seed = seed_init;
+    let mut pink = 0.0f32;
+    let mut raw = Vec::with_capacity(frames);
+    let mut max_abs = 1e-6f32;
+    for i in 0..frames {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        let w = (seed >> 33) as f32 / (1u64 << 30) as f32 - 1.0;
+        pink = 0.90 * pink + 0.10 * w;
+        let fan = (i as f32 * 180.0 * std::f32::consts::TAU / RATE as f32).sin() * 0.08;
+        let s = pink * 1.5 + w * 0.35 + fan;
+        max_abs = max_abs.max(s.abs());
+        raw.push(s);
+    }
+    let scale = 10f32.powf(target_peak_db / 20.0) / max_abs;
+    let mut out = Vec::with_capacity(frames * 2);
+    for (i, &r) in raw.iter().enumerate() {
+        let mut s = r * scale;
+        if with_clicks && (i % (RATE * 2) < 240) {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            let w = (seed >> 33) as f32 / (1u64 << 30) as f32 - 1.0;
+            let env = 1.0 - (i % (RATE * 2)) as f32 / 240.0;
+            s += w * env * 0.03;
+        }
+        out.push(s);
+        out.push(s);
+    }
+    out
+}
+
+fn mix_at(base: &[f32], offset_secs: f32, overlay: &[f32], gain: f32) -> Vec<f32> {
+    let mut out = base.to_vec();
+    let offset = (offset_secs * RATE as f32) as usize * 2;
+    for (i, &s) in overlay.iter().enumerate() {
+        if offset + i < out.len() {
+            out[offset + i] = (out[offset + i] + s * gain).clamp(-1.0, 1.0);
+        }
+    }
+    out
+}
+
+#[test]
+fn hears_command_after_continuous_room_noise_and_clicks() {
+    let Some((voice, heard)) = listening() else {
+        return;
+    };
+    let cmd = say(0, 0, COMMAND).unwrap();
+    let talk = say(0, 0, "he's camping behind the crates, reload before you go in").unwrap();
+
+    // Regression for live mic bug: previously AudioConditioner latched 25x-28x gain on -52 dB room
+    // noise + periodic clicks, tripping SAPI's VAD and dropping real -10 dB / -20 dB commands.
+    for &(label, noise_db, speech_gain) in &[
+        ("-55 dB room + clicks + -10 dB speech", -55.0_f32, 0.316_f32),
+        ("-52 dB room + clicks + -10 dB speech", -52.0, 0.316),
+        ("-48 dB room + clicks + -10 dB speech", -48.0, 0.316),
+        ("-52 dB room + clicks + -20 dB speech", -52.0, 0.10),
+    ] {
+        let base = room_noise_with_clicks(14.0, noise_db, true, 101);
+        let with_talk = mix_at(&base, 3.0, &talk, speech_gain);
+        let with_cmd = mix_at(&with_talk, 10.0, &cmd, speech_gain);
+        feed(&with_cmd, |s| voice.hear(s, 2));
+        assert_eq!(count(&heard), 1, "should hear over continuous noise: {label}");
+    }
+
+    // Real-time 20 ms paced stream over -52 dB room noise + clicks (exact live daemon cadence).
+    let rt_base = room_noise_with_clicks(7.0, -52.0, true, 303);
+    let rt_audio = mix_at(&rt_base, 3.5, &cmd, 0.316);
+    let started = Instant::now();
+    for (i, block) in rt_audio.chunks(BLOCK).enumerate() {
+        let due = Duration::from_millis(20) * (i as u32 + 1);
+        std::thread::sleep(due.saturating_sub(started.elapsed()));
+        voice.hear(block, 2);
+    }
+    assert_eq!(count(&heard), 1, "should hear in real-time paced room noise + clicks");
+}
+
+#[test]
+fn hears_natural_and_accented_variants_with_zero_false_alarms() {
+    let Some((voice, heard)) = listening() else {
+        return;
+    };
+    let noise_bg = |speech: &[f32], gain: f32| {
+        let dur = speech.len() as f32 / (2.0 * RATE as f32) + 3.0;
+        let base = room_noise_with_clicks(dur, -52.0, true, 202);
+        mix_at(&base, 1.5, speech, gain)
+    };
+
+    for phrase in [
+        "Metal, clip that",
+        "Metal, clip it",
+        "Metal, clip dat",
+        "Metal, clip dot",
+        "Oh my god, metal, clip it",
+        "Nice shot, metal, clip dot",
+    ] {
+        let spoken = say(0, 0, phrase).unwrap();
+        feed(&noise_bg(&spoken, 0.316), |s| voice.hear(s, 2));
+        assert_eq!(count(&heard), 1, "should hear variant: {phrase}");
+    }
+
+    // Explicit 450 ms pause between "Metal" and "clip that" over continuous room noise.
+    // Trim TTS leading/trailing silence so the gap between words is genuinely 450 ms.
+    let trim_silence = |samples: &[f32]| -> Vec<f32> {
+        let first = samples.iter().position(|s| s.abs() > 0.002).unwrap_or(0) & !1;
+        let last = samples
+            .iter()
+            .rposition(|s| s.abs() > 0.002)
+            .map_or(0, |i| (i + 2).min(samples.len()) & !1);
+        if first < last {
+            samples[first..last].to_vec()
+        } else {
+            Vec::new()
+        }
+    };
+    let mut paused = trim_silence(&say(0, 0, "Metal").unwrap());
+    paused.resize(paused.len() + RATE * 450 / 1000 * 2, 0.0);
+    paused.extend_from_slice(&trim_silence(&say(0, 0, "clip that").unwrap()));
+    paused.resize(paused.len() + RATE * 2, 0.0);
+    feed(&noise_bg(&paused, 0.316), |s| voice.hear(s, 2));
+    assert_eq!(count(&heard), 1, "should hear command with pause after Metal");
+
+    // Near-miss negatives (including "a metal clip" and "clip it"/"clip dot") must never trigger.
+    for phrase in [
+        "clip that",
+        "clip it",
+        "clip dot",
+        "a metal clip",
+        "the metal clip",
+        "bro clip that",
+        "bro clip it",
+        "little clip hat",
+        "the metal door",
+        "metal click that",
+        "we need metal for the wall",
+    ] {
+        for gain in [0.316_f32, 6.0] {
+            let spoken = say(0, 2, phrase).unwrap();
+            feed(&noise_bg(&spoken, gain), |s| voice.hear(s, 2));
+            assert_eq!(count(&heard), 0, "false alarm on '{phrase}' at gain {gain}");
+        }
+    }
+}

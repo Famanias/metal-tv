@@ -13,10 +13,10 @@ use windows::Win32::Media::Audio::{WAVEFORMATEX, WAVE_FORMAT_PCM};
 use windows::Win32::Media::Speech::{
     ISpObjectToken, ISpObjectTokenCategory, ISpProperties, ISpRecoGrammar, ISpRecoResult,
     ISpRecognizer, ISpStreamFormat, ISpStreamFormat_Impl, SpInprocRecognizer,
-    SpObjectTokenCategory, SPCAT_RECOGNIZERS, SPEI_END_SR_STREAM, SPEI_INTERFERENCE,
-    SPEI_RECOGNITION, SPEI_RESERVED1, SPEI_RESERVED2, SPEVENT, SPPROP_ADAPTATION_ON,
-    SPRAF_Active, SPRAF_TopLevel, SPRECOGNIZERSTATUS, SPRST_ACTIVE, SPRS_ACTIVE, SPSTATEHANDLE,
-    SPWT_LEXICAL,
+    SpObjectTokenCategory, SPCAT_RECOGNIZERS, SPEI_END_SR_STREAM, SPEI_FALSE_RECOGNITION,
+    SPEI_INTERFERENCE, SPEI_RECOGNITION, SPEI_RESERVED1, SPEI_RESERVED2, SPEVENT,
+    SPPROP_ADAPTATION_ON, SPRAF_Active, SPRAF_TopLevel, SPRECOGNIZERSTATUS, SPRST_ACTIVE,
+    SPRS_ACTIVE, SPSTATEHANDLE, SPWT_LEXICAL,
 };
 use windows::Win32::System::Com::{
     CoCreateInstance, CoTaskMemAlloc, CoTaskMemFree, ISequentialStream_Impl, IStream,
@@ -25,6 +25,8 @@ use windows::Win32::System::Com::{
 
 /// Native acoustic model rate for Windows SAPI (downsampled 3:1 from the 48 kHz recorder stream).
 const RECOGNIZER_SAMPLE_RATE: u32 = 16_000;
+/// 20 ms analysis frame at 16 kHz, keeping AudioConditioner time constants invariant to read size.
+const CONDITIONER_FRAME_16K: usize = (RECOGNIZER_SAMPLE_RATE / 50) as usize;
 /// Reads of 20 ms that may wait while the engine loads or CPU spikes. Later ones are dropped.
 const MAX_WAITING: usize = 250;
 
@@ -34,11 +36,17 @@ const COMMAND_AFTER_TALK: u32 = 2;
 const DECOY: u32 = 3;
 const DECOY_AFTER_TALK: u32 = 4;
 
-/// Minimum confidence for the command after other words (`* metal clip that`).
-/// Measured against SAPI on shouted, quiet, noisy, and ordinary speech to keep false alarms at 0.
-const MIN_AFTER_TALK_AVG: f32 = 0.58;
+/// Accepted command variants: natural "clip that" / "clip it", plus non-US / dental-stop
+/// pronunciations ("dat", "dot") that the US-English SAPI acoustic model otherwise rejects.
+const COMMAND_PHRASES: [&str; 1] = ["metal clip that|it|dat|dot"];
+const COMMAND_AFTER_TALK_PHRASES: [&str; 1] = ["* metal clip that|it|dat|dot"];
+
+/// Minimum confidence for the command after other words (`* metal clip that|it|dat|dot`).
+/// Measured against SAPI on shouted, quiet, noisy, accented, and ordinary speech to keep
+/// false alarms at 0.
+const MIN_AFTER_TALK_AVG: f32 = 0.56;
 /// First word ("metal") must be heard clearly so phrases like "little clip hat" don't slip through.
-const MIN_AFTER_TALK_LEAD: f32 = 0.35;
+const MIN_AFTER_TALK_LEAD: f32 = 0.34;
 /// Weakest single word in the command after other words.
 const MIN_AFTER_TALK_WORD: f32 = 0.25;
 
@@ -47,105 +55,142 @@ const MIN_AFTER_TALK_WORD: f32 = 0.25;
 ///
 /// "little clip that" is left out on purpose: SAPI frequently prefers it over real fast or loud
 /// "metal clip that" utterances.
-const DECOYS: [&str; 6] = [
-    "little|middle|mental|medical|better slip|chip|click|grip|kit|hit|get|look that|back|at|it",
-    "metal slip|chip|click|grip|kit|hit|get|look that|back|at|it",
+const DECOYS: [&str; 7] = [
+    "little|middle|mental|medical|better slip|chip|click|grip|kit|hit|get|look that|back|at|it|dot",
+    "metal slip|chip|click|grip|kit|hit|get|look that|back|at|it|dot",
     "little clip hat",
     "metal clip|clips",
+    "a|the|my metal clip|clips",
     "a|the|my metal clip|pipe|door on|and|is hit|that|it",
-    "clip that|it",
+    "clip that|it|dot",
 ];
 
 /// After-talk decoys (`* <phrase>`). Uses specific lead-in words before "clip that" instead of a
 /// bare `* clip that|it`, because a bare wildcard swallows shouted or noisy "metal, clip that".
-const DECOYS_AFTER_TALK: [&str; 6] = [
-    "little|middle|mental|medical|better slip|chip|click|grip|kit|hit|get|look that|back|at|it",
-    "metal slip|chip|click|grip|kit|hit|get|look that|back|at|it",
+const DECOYS_AFTER_TALK: [&str; 7] = [
+    "little|middle|mental|medical|better slip|chip|click|grip|kit|hit|get|look that|back|at|it|dot",
+    "metal slip|chip|click|grip|kit|hit|get|look that|back|at|it|dot",
     "little clip hat",
     "metal clip|clips",
+    "a|the|my metal clip|clips",
     "a|the|my metal clip|pipe|door on|and|is hit|that|it",
-    "you|bro|yo|dude|please|can|just|go|hey clip that|it",
+    "you|bro|yo|dude|please|can|just|go|hey clip that|it|dot",
 ];
 
 /// Conditions raw 48 kHz microphone blocks into clean 16 kHz mono PCM in SAPI's optimal loudness
-/// window. Without this, shouting triggers `SPINTERFERENCE_TOOLOUD` and quiet mics go unheard.
+/// window.
+///
+/// Design invariants:
+/// - Tracks ambient room noise and requires sustained speech (`>= 60 ms` for quiet signals) so
+///   10-40 ms mouse clicks and keyboard clacks never pump gain up during idle listening.
+/// - Holds gain steady across brief inter-syllable/inter-word pauses (`400 ms` hangover), then
+///   smoothly relaxes back to unity (`1.0`) during silence so gain can never stay latched high on
+///   continuous room noise.
+/// - Caps boosted room noise below `-42 dB` RMS (`NOISE_OUT_CEIL = 0.008`) so SAPI's VAD never
+///   trips on fan hum, while still lifting `-34 dB` quiet mics and attenuating shouted/clipped
+///   audio below `SPINTERFERENCE_TOOLOUD`.
 struct AudioConditioner {
     fir_buf: Vec<f32>,
+    pending_16k: Vec<f32>,
     hpf_prev_x: f32,
     hpf_prev_y: f32,
     gain: f32,
     noise_floor: f32,
+    speech_blocks: u32,
+    hangover_blocks: u32,
 }
 
 impl AudioConditioner {
     fn new() -> Self {
         Self {
             fir_buf: vec![0.0; 4],
+            pending_16k: Vec::new(),
             hpf_prev_x: 0.0,
             hpf_prev_y: 0.0,
             gain: 1.0,
-            noise_floor: 0.001,
+            noise_floor: 0.0005,
+            speech_blocks: 0,
+            hangover_blocks: 0,
         }
     }
 
     fn process(&mut self, samples: &[f32], channels: usize) -> Vec<i16> {
         let ch = channels.max(1);
-        // 1. Stereo -> mono, guarding against inverted-phase stereo mics that would cancel out.
+        // 1. Stereo -> mono, guarding against inverted-phase and single-channel USB/XLR mics,
+        //    and sanitizing non-finite values so the IIR high-pass filter can never latch NaN.
         let mut mono_48k = Vec::with_capacity(samples.len() / ch);
         if ch == 2 {
             let (mut dot, mut e_l, mut e_r) = (0.0f32, 0.0f32, 0.0f32);
             for frame in samples.chunks_exact(2) {
-                dot += frame[0] * frame[1];
-                e_l += frame[0] * frame[0];
-                e_r += frame[1] * frame[1];
+                let l = if frame[0].is_finite() { frame[0] } else { 0.0 };
+                let r = if frame[1].is_finite() { frame[1] } else { 0.0 };
+                dot += l * r;
+                e_l += l * l;
+                e_r += r * r;
             }
             let inverted = e_l > 1e-8 && e_r > 1e-8 && dot < -0.5 * (e_l * e_r).sqrt();
+            let left_only = e_l > 1e-8 && e_r < e_l * 0.02;
+            let right_only = e_r > 1e-8 && e_l < e_r * 0.02;
             for frame in samples.chunks_exact(2) {
-                mono_48k.push(if inverted {
-                    frame[0]
+                let l = if frame[0].is_finite() { frame[0] } else { 0.0 };
+                let r = if frame[1].is_finite() { frame[1] } else { 0.0 };
+                mono_48k.push(if inverted || left_only {
+                    l
+                } else if right_only {
+                    r
                 } else {
-                    0.5 * (frame[0] + frame[1])
+                    0.5 * (l + r)
                 });
             }
         } else {
             for frame in samples.chunks_exact(ch) {
-                mono_48k.push(frame.iter().sum::<f32>() / ch as f32);
+                let sum: f32 = frame
+                    .iter()
+                    .map(|&s| if s.is_finite() { s } else { 0.0 })
+                    .sum();
+                mono_48k.push(sum / ch as f32);
             }
         }
 
-        // 2. Anti-aliased 3:1 decimation (48 kHz -> 16 kHz) with a 5-tap Hann-sinc FIR.
+        // 2. Anti-aliased 3:1 decimation (48 kHz -> 16 kHz) with a 5-tap Hann-sinc FIR,
+        //    followed by a ~85 Hz first-order high-pass filter to strip DC offset and rumble.
         const TAPS: [f32; 5] = [0.0732, 0.2498, 0.3540, 0.2498, 0.0732];
+        const ALPHA: f32 = 0.9677;
         self.fir_buf.extend_from_slice(&mono_48k);
-        let mut s16k = Vec::with_capacity(mono_48k.len() / 3 + 1);
         let mut pos = 0usize;
         while pos + 5 <= self.fir_buf.len() {
-            let y = self.fir_buf[pos] * TAPS[0]
+            let x = self.fir_buf[pos] * TAPS[0]
                 + self.fir_buf[pos + 1] * TAPS[1]
                 + self.fir_buf[pos + 2] * TAPS[2]
                 + self.fir_buf[pos + 3] * TAPS[3]
                 + self.fir_buf[pos + 4] * TAPS[4];
-            s16k.push(y);
+            let y = ALPHA * (self.hpf_prev_y + x - self.hpf_prev_x);
+            self.hpf_prev_x = x;
+            self.hpf_prev_y = y;
+            self.pending_16k.push(y);
             pos += 3;
         }
         self.fir_buf.drain(..pos);
 
-        // 3. First-order high-pass filter (~85 Hz at 16 kHz) to strip DC offset and plosive rumble.
-        const ALPHA: f32 = 0.9677;
-        for x in &mut s16k {
-            let y = ALPHA * (self.hpf_prev_y + *x - self.hpf_prev_x);
-            self.hpf_prev_x = *x;
-            self.hpf_prev_y = y;
-            *x = y;
+        // 3. Process fixed 20 ms (320-sample) frames so time constants never depend on WASAPI or
+        //    Windows timer-resolution jitter.
+        let mut out = Vec::with_capacity(self.pending_16k.len());
+        let mut consumed = 0usize;
+        let mut frame = [0.0f32; CONDITIONER_FRAME_16K];
+        while consumed + CONDITIONER_FRAME_16K <= self.pending_16k.len() {
+            frame.copy_from_slice(&self.pending_16k[consumed..consumed + CONDITIONER_FRAME_16K]);
+            self.process_frame(&frame, &mut out);
+            consumed += CONDITIONER_FRAME_16K;
         }
-
-        if s16k.is_empty() {
-            return Vec::new();
+        if consumed > 0 {
+            self.pending_16k.drain(..consumed);
         }
+        out
+    }
 
-        // 4. Noise-aware AGC + soft-knee peak limiter targeting SAPI's sweet spot (RMS ~0.14,
-        // peak <= 0.55) so shouting never hits SPINTERFERENCE_TOOLOUD and quiet mics are heard.
-        let peak = s16k.iter().fold(0.0f32, |m, &s| m.max(s.abs()));
-        let rms = (s16k.iter().map(|&s| s * s).sum::<f32>() / s16k.len() as f32).sqrt();
+    fn process_frame(&mut self, frame: &[f32; CONDITIONER_FRAME_16K], out: &mut Vec<i16>) {
+        let peak = frame.iter().fold(0.0f32, |m, &s| m.max(s.abs()));
+        let rms = (frame.iter().map(|&s| s * s).sum::<f32>() / frame.len() as f32).sqrt();
 
         if rms < self.noise_floor {
             self.noise_floor = (0.85 * self.noise_floor + 0.15 * rms).max(0.0005);
@@ -156,8 +201,16 @@ impl AudioConditioner {
         const TARGET_RMS: f32 = 0.14;
         const PEAK_CEIL: f32 = 0.55;
         const MIN_GAIN: f32 = 0.15;
-        const MAX_GAIN: f32 = 28.0;
-        const NOISE_OUT_CEIL: f32 = 0.025;
+        const MAX_GAIN: f32 = 16.0;
+        // Keep amplified room noise safely below -42 dB RMS so SAPI's VAD never trips on fan hum.
+        const NOISE_OUT_CEIL: f32 = 0.008;
+        // Signal clearly louder than clicks/room noise (~-36 dB RMS) engages speech AGC immediately;
+        // quieter signal requires 3 consecutive 20 ms frames (60 ms) so short 10-40 ms mouse
+        // clicks and keyboard clacks never pump gain up.
+        const CLEAR_SPEECH_RMS: f32 = 0.015;
+        // Hold gain steady for 400 ms (20 frames) across stop closures and inter-word pauses so
+        // fast or shouted utterances don't pump mid-phrase, then relax back to 1.0 in silence.
+        const HANGOVER_FRAMES: u32 = 20;
 
         let peak_limit_gain = if peak > 1e-6 {
             PEAK_CEIL / peak
@@ -166,21 +219,44 @@ impl AudioConditioner {
         };
         let noise_cap_gain = (NOISE_OUT_CEIL / self.noise_floor.max(1e-4)).clamp(1.0, MAX_GAIN);
 
-        let is_speech = rms > 0.0007 && rms > self.noise_floor * 1.8;
+        let is_above_noise = rms > 0.0007 && rms > self.noise_floor * 1.8;
+        if is_above_noise {
+            self.speech_blocks = self.speech_blocks.saturating_add(1);
+        } else {
+            self.speech_blocks = 0;
+        }
+        let is_speech = is_above_noise
+            && (rms >= CLEAR_SPEECH_RMS || self.hangover_blocks > 0 || self.speech_blocks >= 3);
+        if is_speech {
+            self.hangover_blocks = HANGOVER_FRAMES;
+        } else {
+            self.hangover_blocks = self.hangover_blocks.saturating_sub(1);
+        }
+
         let desired_gain = if is_speech {
             (TARGET_RMS / rms)
                 .min(peak_limit_gain)
                 .min(noise_cap_gain)
                 .clamp(MIN_GAIN, MAX_GAIN)
-        } else {
+        } else if self.hangover_blocks > 0 {
             self.gain
                 .min(peak_limit_gain)
                 .min(noise_cap_gain)
                 .clamp(MIN_GAIN, MAX_GAIN)
+        } else {
+            // Long silence / idle room noise: gently relax back to unity (1.0) so gain never
+            // stays latched high on continuous room noise.
+            1.0_f32
+                .min(peak_limit_gain)
+                .clamp(MIN_GAIN, MAX_GAIN)
         };
 
         let end_gain = if desired_gain < self.gain {
-            desired_gain.min(peak_limit_gain)
+            if is_speech || self.hangover_blocks > 0 || peak * self.gain > PEAK_CEIL {
+                desired_gain.min(peak_limit_gain)
+            } else {
+                (self.gain + (desired_gain - self.gain) * 0.08).min(peak_limit_gain)
+            }
         } else if is_speech {
             self.gain + (desired_gain - self.gain) * 0.45
         } else {
@@ -189,24 +265,19 @@ impl AudioConditioner {
         .min(peak_limit_gain)
         .clamp(MIN_GAIN, MAX_GAIN);
         let start_gain = self.gain.min(peak_limit_gain);
-        let n = s16k.len() as f32;
+        let n = frame.len() as f32;
 
-        let out = s16k
-            .iter()
-            .enumerate()
-            .map(|(i, &x)| {
-                let g = start_gain + (end_gain - start_gain) * (i as f32 / n);
-                let v = x * g;
-                let limited = if v.abs() > PEAK_CEIL {
-                    v.signum() * (PEAK_CEIL + 0.10 * ((v.abs() - PEAK_CEIL) / 0.10).tanh())
-                } else {
-                    v
-                };
-                (limited.clamp(-0.70, 0.70) * f32::from(i16::MAX)) as i16
-            })
-            .collect();
+        for (i, &x) in frame.iter().enumerate() {
+            let g = start_gain + (end_gain - start_gain) * (i as f32 / n);
+            let v = x * g;
+            let limited = if v.abs() > PEAK_CEIL {
+                v.signum() * (PEAK_CEIL + 0.10 * ((v.abs() - PEAK_CEIL) / 0.10).tanh())
+            } else {
+                v
+            };
+            out.push((limited.clamp(-0.70, 0.70) * f32::from(i16::MAX)) as i16);
+        }
         self.gain = end_gain;
-        out
     }
 }
 
@@ -349,6 +420,7 @@ fn recognize(
         // SAPI refuses a set of events without its two reserved ones.
         let events = [
             SPEI_RECOGNITION,
+            SPEI_FALSE_RECOGNITION,
             SPEI_INTERFERENCE,
             SPEI_END_SR_STREAM,
             SPEI_RESERVED1,
@@ -362,8 +434,8 @@ fn recognize(
         recognizer.GetStatus(&mut status)?;
         let grammar = context.CreateGrammar(0)?;
         grammar.ResetGrammar(status.aLangID[0])?;
-        add_rule(&grammar, COMMAND, &["metal clip that"])?;
-        add_rule(&grammar, COMMAND_AFTER_TALK, &["* metal clip that"])?;
+        add_rule(&grammar, COMMAND, &COMMAND_PHRASES)?;
+        add_rule(&grammar, COMMAND_AFTER_TALK, &COMMAND_AFTER_TALK_PHRASES)?;
         add_rule(&grammar, DECOY, &DECOYS)?;
         add_rule(
             &grammar,
@@ -388,6 +460,9 @@ fn recognize(
                 id if id == SPEI_END_SR_STREAM.0 => return Ok(()),
                 id if id == SPEI_INTERFERENCE.0 => {
                     tracing::debug!("Voice command interference code {}", event.lParam.0);
+                }
+                id if id == SPEI_FALSE_RECOGNITION.0 => {
+                    tracing::debug!("Voice command false recognition");
                 }
                 id if id == SPEI_RECOGNITION.0 => {
                     let result = ISpRecoResult::from_raw(event.lParam.0 as *mut _);
@@ -417,6 +492,18 @@ fn recognize(
                         rule == COMMAND_AFTER_TALK && accept_after_talk(confidence, &word_confs);
                     if rule == COMMAND || after_talk {
                         heard(confidence);
+                    } else if rule == COMMAND_AFTER_TALK {
+                        // Never log recognized words (privacy rule); numeric stats only.
+                        let avg = if word_confs.is_empty() {
+                            confidence
+                        } else {
+                            word_confs.iter().sum::<f32>() / word_confs.len() as f32
+                        };
+                        let lead = word_confs.first().copied().unwrap_or(confidence);
+                        let weakest = word_confs.iter().copied().fold(1.0f32, f32::min);
+                        tracing::info!(
+                            "Voice command below threshold (rule {rule}, conf {confidence:.2}, avg {avg:.2}, lead {lead:.2}, min {weakest:.2})"
+                        );
                     } else {
                         // Never log recognized words (privacy rule); rule ID & confidence only.
                         tracing::debug!(
@@ -592,7 +679,7 @@ mod tests {
             })
             .collect();
         let pcm = cond.process(&loud, 2);
-        assert!(pcm.len() >= 318 && pcm.len() <= 322, "expected ~320 16kHz samples, got {}", pcm.len());
+        assert_eq!(pcm.len(), CONDITIONER_FRAME_16K);
         let max_abs = pcm.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0);
         assert!(
             max_abs <= 23_000,
@@ -616,6 +703,48 @@ mod tests {
             last_max >= 4_000,
             "quiet speech should be boosted into SAPI's range, got peak {last_max}"
         );
+    }
+
+    #[test]
+    fn conditioner_never_pumps_room_noise_or_clicks_and_survives_nan() {
+        let mut cond = AudioConditioner::new();
+        let mut seed = 12345u64;
+        // 10 seconds of realistic -52 dB peak room noise with periodic -30 dB mouse/key clicks.
+        let mut max_gain = 1.0f32;
+        for block_idx in 0..500 {
+            let mut block = Vec::with_capacity(960 * 2);
+            for i in 0..960 {
+                seed = seed
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                let w = (seed >> 33) as f32 / (1u64 << 30) as f32 - 1.0;
+                let mut s = w * 0.0025; // ~ -52 dB peak room noise
+                if block_idx % 50 == 10 && i < 240 {
+                    s += w * (1.0 - i as f32 / 240.0) * 0.03; // -30 dB click
+                }
+                block.push(s);
+                block.push(s);
+            }
+            let _ = cond.process(&block, 2);
+            max_gain = max_gain.max(cond.gain);
+        }
+        assert!(
+            max_gain <= 1.05,
+            "room noise and short clicks must never pump gain above unity, peaked at {max_gain:.2}"
+        );
+
+        // Non-finite samples must not poison the IIR filter or gain state.
+        let bad = vec![f32::NAN; 960 * 2];
+        let _ = cond.process(&bad, 2);
+        let tone: Vec<f32> = (0..960)
+            .flat_map(|i| {
+                let s = (i as f32 * 440.0 * std::f32::consts::TAU / 48_000.0).sin() * 0.2;
+                [s, s]
+            })
+            .collect();
+        let pcm = cond.process(&tone, 2);
+        assert!(pcm.iter().any(|&s| s.unsigned_abs() > 1_000));
+        assert!(cond.gain.is_finite() && cond.noise_floor.is_finite());
     }
 
     #[test]

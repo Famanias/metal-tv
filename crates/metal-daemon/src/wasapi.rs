@@ -11,7 +11,11 @@ use windows::Win32::Media::Audio::{
     eCapture, eConsole, eRender, EDataFlow, IAudioCaptureClient, IAudioClient, IMMDevice,
     IMMDeviceEnumerator, MMDeviceEnumerator, AUDCLNT_BUFFERFLAGS_SILENT,
     AUDCLNT_E_DEVICE_INVALIDATED, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK,
-    DEVICE_STATE_ACTIVE,
+    DEVICE_STATE_ACTIVE, WAVEFORMATEX, WAVEFORMATEXTENSIBLE, WAVE_FORMAT_PCM,
+};
+use windows::Win32::Media::KernelStreaming::WAVE_FORMAT_EXTENSIBLE;
+use windows::Win32::Media::Multimedia::{
+    KSDATAFORMAT_SUBTYPE_IEEE_FLOAT, WAVE_FORMAT_IEEE_FLOAT,
 };
 use windows::Win32::System::Com::{
     CoCreateInstance, CoIncrementMTAUsage, CoInitializeEx, CoTaskMemFree, CoUninitialize,
@@ -226,23 +230,125 @@ const BUFFER_DURATION: i64 = 10_000_000;
 /// Wait before reopening a stream that was lost or didn't open.
 const RETRY_DELAY: Duration = Duration::from_secs(2);
 
+/// Sample layout reported by a WASAPI device's shared mix format.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SampleFormat {
+    F32,
+    I16,
+    I24,
+    I32,
+}
+
+impl SampleFormat {
+    fn bytes_per_sample(self) -> usize {
+        match self {
+            Self::F32 | Self::I32 => 4,
+            Self::I24 => 3,
+            Self::I16 => 2,
+        }
+    }
+}
+
+unsafe fn detect_sample_format(mix: *const WAVEFORMATEX) -> SampleFormat {
+    let tag = u32::from((*mix).wFormatTag);
+    let bits = (*mix).wBitsPerSample;
+    if tag == WAVE_FORMAT_IEEE_FLOAT {
+        return SampleFormat::F32;
+    }
+    if tag == WAVE_FORMAT_PCM {
+        return match bits {
+            16 => SampleFormat::I16,
+            24 => SampleFormat::I24,
+            32 => SampleFormat::I32,
+            _ => SampleFormat::F32,
+        };
+    }
+    if tag == WAVE_FORMAT_EXTENSIBLE {
+        let ext = &*(mix.cast::<WAVEFORMATEXTENSIBLE>());
+        let sub = std::ptr::addr_of!(ext.SubFormat).read_unaligned();
+        if sub == KSDATAFORMAT_SUBTYPE_IEEE_FLOAT {
+            return SampleFormat::F32;
+        }
+        return match bits {
+            16 => SampleFormat::I16,
+            24 => SampleFormat::I24,
+            32 => SampleFormat::I32,
+            _ => SampleFormat::F32,
+        };
+    }
+    SampleFormat::F32
+}
+
+/// Decodes raw interleaved WASAPI capture bytes into stereo `f32` samples, sanitizing non-finite
+/// values so a misbehaving audio driver can never poison downstream filters.
+fn decode_to_stereo_f32(
+    raw: &[u8],
+    frames: usize,
+    src_ch: usize,
+    fmt: SampleFormat,
+    out: &mut Vec<f32>,
+) {
+    let ch = src_ch.max(1);
+    let sample_bytes = fmt.bytes_per_sample();
+    let frame_bytes = ch.saturating_mul(sample_bytes);
+    if frame_bytes == 0 || frames == 0 {
+        return;
+    }
+    let avail_frames = (raw.len() / frame_bytes).min(frames);
+    out.reserve(avail_frames * 2);
+
+    let read_sample = |bytes: &[u8]| -> f32 {
+        match fmt {
+            SampleFormat::F32 => {
+                let s = f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+                if s.is_finite() { s } else { 0.0 }
+            }
+            SampleFormat::I16 => {
+                f32::from(i16::from_le_bytes([bytes[0], bytes[1]])) / 32_768.0
+            }
+            SampleFormat::I24 => {
+                // Sign-extend 24-bit little-endian two's complement into i32.
+                let signed = i32::from_le_bytes([0, bytes[0], bytes[1], bytes[2]]) >> 8;
+                signed as f32 / 8_388_608.0
+            }
+            SampleFormat::I32 => {
+                i32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as f32
+                    / 2_147_483_648.0
+            }
+        }
+    };
+
+    for frame in raw[..avail_frames * frame_bytes].chunks_exact(frame_bytes) {
+        let left = read_sample(&frame[..sample_bytes]);
+        let right = if ch > 1 {
+            read_sample(&frame[sample_bytes..sample_bytes * 2])
+        } else {
+            left
+        };
+        out.push(left);
+        out.push(right);
+    }
+}
+
 struct WasapiStream {
     endpoint: Endpoint,
     _client: IAudioClient,
     capture: IAudioCaptureClient,
     src_channels: u16,
+    src_rate: u32,
+    src_format: SampleFormat,
     resampler: Option<Resampler>,
 }
 
 impl WasapiStream {
     fn open(endpoint: Endpoint, target_rate: u32) -> windows::core::Result<Self> {
-        let (client, src_channels, src_rate) = match &endpoint {
+        let (client, src_channels, src_rate, src_format) = match &endpoint {
             Endpoint::Speakers => open_default_device(eRender, AUDCLNT_STREAMFLAGS_LOOPBACK)?,
             Endpoint::Microphone(device_id) => open_microphone(device_id.as_deref())?,
             Endpoint::Only(pid) | Endpoint::Except(pid) => {
                 let exclude = matches!(endpoint, Endpoint::Except(_));
                 let client = process_loopback::open(*pid, exclude, target_rate, BUFFER_DURATION)?;
-                (client, 2, target_rate)
+                (client, 2, target_rate, SampleFormat::F32)
             }
         };
         unsafe {
@@ -253,6 +359,8 @@ impl WasapiStream {
                 _client: client,
                 capture,
                 src_channels,
+                src_rate,
+                src_format,
                 resampler: (src_rate != target_rate)
                     .then(|| Resampler::new(src_rate, target_rate)),
             })
@@ -263,23 +371,24 @@ impl WasapiStream {
 unsafe fn activate_device(
     device: &IMMDevice,
     flags: u32,
-) -> windows::core::Result<(IAudioClient, u16, u32)> {
+) -> windows::core::Result<(IAudioClient, u16, u32, SampleFormat)> {
     let client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
     let mix_ptr = client.GetMixFormat()?;
     let channels = (*mix_ptr).nChannels.max(1);
     let rate = (*mix_ptr).nSamplesPerSec.max(8000);
+    let format = detect_sample_format(mix_ptr);
     let opened =
         client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, BUFFER_DURATION, 0, mix_ptr, None);
     CoTaskMemFree(Some(mix_ptr.cast()));
     opened?;
-    Ok((client, channels, rate))
+    Ok((client, channels, rate, format))
 }
 
-/// Opens the default device. Returns its channel count and sample rate too.
+/// Opens the default device. Returns its channel count, sample rate, and sample format too.
 fn open_default_device(
     flow: EDataFlow,
     flags: u32,
-) -> windows::core::Result<(IAudioClient, u16, u32)> {
+) -> windows::core::Result<(IAudioClient, u16, u32, SampleFormat)> {
     unsafe {
         let enumerator: IMMDeviceEnumerator =
             CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
@@ -289,7 +398,9 @@ fn open_default_device(
 }
 
 /// Opens either a specific active capture endpoint by ID or the Windows default microphone.
-fn open_microphone(device_id: Option<&str>) -> windows::core::Result<(IAudioClient, u16, u32)> {
+fn open_microphone(
+    device_id: Option<&str>,
+) -> windows::core::Result<(IAudioClient, u16, u32, SampleFormat)> {
     let Some(id) = device_id.map(str::trim).filter(|s| !s.is_empty()) else {
         return open_default_device(eCapture, 0);
     };
@@ -401,7 +512,13 @@ impl WasapiAudioCapture {
         if let Ok(new) = opened {
             // The new stream is already running, so nothing is lost in between.
             self.drain_packets();
-            tracing::info!("Recording sound from {:?}", new.endpoint);
+            tracing::info!(
+                "Recording sound from {:?} ({}ch, {} Hz, {:?})",
+                new.endpoint,
+                new.src_channels,
+                new.src_rate,
+                new.src_format
+            );
             self.stream = Some(new);
         }
     }
@@ -463,14 +580,16 @@ impl WasapiAudioCapture {
                 if silent || data_ptr.is_null() {
                     captured.resize(captured.len() + frames_avail as usize * 2, 0.0);
                 } else {
-                    let samples = std::slice::from_raw_parts(
-                        data_ptr.cast::<f32>(),
-                        frames_avail as usize * src_ch,
+                    let byte_len =
+                        frames_avail as usize * src_ch * stream.src_format.bytes_per_sample();
+                    let raw = std::slice::from_raw_parts(data_ptr, byte_len);
+                    decode_to_stereo_f32(
+                        raw,
+                        frames_avail as usize,
+                        src_ch,
+                        stream.src_format,
+                        &mut captured,
                     );
-                    for frame in samples.chunks_exact(src_ch) {
-                        captured.push(frame[0]);
-                        captured.push(if src_ch > 1 { frame[1] } else { frame[0] });
-                    }
                 }
                 let _ = stream.capture.ReleaseBuffer(frames_avail);
             }
@@ -577,10 +696,97 @@ pub fn enumerate_wasapi_endpoint_counts() -> (u32, u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows::Win32::Media::KernelStreaming::KSDATAFORMAT_SUBTYPE_PCM;
 
     #[test]
     fn opening_missing_microphone_id_returns_error() {
         let _com = ComGuard::new();
         assert!(open_microphone(Some("{0.0.1.00000000}.{00000000-0000-0000-0000-000000000000}")).is_err());
+    }
+
+    #[test]
+    fn decode_to_stereo_f32_handles_f32_i16_i24_i32_mono_and_nan() {
+        let mut out = Vec::new();
+        // F32 mono with NaN/Inf sanitized to 0.0 and duplicated to stereo.
+        let f32_bytes: Vec<u8> = [0.5_f32, f32::NAN, f32::INFINITY]
+            .into_iter()
+            .flat_map(f32::to_le_bytes)
+            .collect();
+        decode_to_stereo_f32(&f32_bytes, 3, 1, SampleFormat::F32, &mut out);
+        assert_eq!(out, vec![0.5, 0.5, 0.0, 0.0, 0.0, 0.0]);
+
+        // I16 stereo
+        out.clear();
+        let i16_bytes: Vec<u8> = [16_384_i16, -16_384_i16]
+            .into_iter()
+            .flat_map(i16::to_le_bytes)
+            .collect();
+        decode_to_stereo_f32(&i16_bytes, 1, 2, SampleFormat::I16, &mut out);
+        assert!((out[0] - 0.5).abs() < 1e-4);
+        assert!((out[1] + 0.5).abs() < 1e-4);
+
+        // I24 mono (+0.5 and -0.5 in 24-bit signed little-endian)
+        out.clear();
+        let i24_bytes: [u8; 6] = [0x00, 0x00, 0x40, 0x00, 0x00, 0xC0];
+        decode_to_stereo_f32(&i24_bytes, 2, 1, SampleFormat::I24, &mut out);
+        assert!((out[0] - 0.5).abs() < 1e-5);
+        assert!((out[1] - 0.5).abs() < 1e-5);
+        assert!((out[2] + 0.5).abs() < 1e-5);
+        assert!((out[3] + 0.5).abs() < 1e-5);
+
+        // I32 stereo
+        out.clear();
+        let i32_bytes: Vec<u8> = [1_073_741_824_i32, -1_073_741_824_i32]
+            .into_iter()
+            .flat_map(i32::to_le_bytes)
+            .collect();
+        decode_to_stereo_f32(&i32_bytes, 1, 2, SampleFormat::I32, &mut out);
+        assert!((out[0] - 0.5).abs() < 1e-5);
+        assert!((out[1] + 0.5).abs() < 1e-5);
+    }
+
+    #[test]
+    fn detect_sample_format_distinguishes_pcm_float_and_extensible() {
+        let pcm16 = WAVEFORMATEX {
+            wFormatTag: WAVE_FORMAT_PCM as u16,
+            wBitsPerSample: 16,
+            ..Default::default()
+        };
+        assert_eq!(unsafe { detect_sample_format(&pcm16) }, SampleFormat::I16);
+
+        let ieee = WAVEFORMATEX {
+            wFormatTag: WAVE_FORMAT_IEEE_FLOAT as u16,
+            wBitsPerSample: 32,
+            ..Default::default()
+        };
+        assert_eq!(unsafe { detect_sample_format(&ieee) }, SampleFormat::F32);
+
+        let ext_pcm24 = WAVEFORMATEXTENSIBLE {
+            Format: WAVEFORMATEX {
+                wFormatTag: WAVE_FORMAT_EXTENSIBLE as u16,
+                wBitsPerSample: 24,
+                ..Default::default()
+            },
+            SubFormat: KSDATAFORMAT_SUBTYPE_PCM,
+            ..Default::default()
+        };
+        assert_eq!(
+            unsafe { detect_sample_format(&ext_pcm24.Format) },
+            SampleFormat::I24
+        );
+
+        let ext_float = WAVEFORMATEXTENSIBLE {
+            Format: WAVEFORMATEX {
+                wFormatTag: WAVE_FORMAT_EXTENSIBLE as u16,
+                wBitsPerSample: 32,
+                ..Default::default()
+            },
+            SubFormat: KSDATAFORMAT_SUBTYPE_IEEE_FLOAT,
+            ..Default::default()
+        };
+        assert_eq!(
+            unsafe { detect_sample_format(&ext_float.Format) },
+            SampleFormat::F32
+        );
     }
 }
