@@ -7,13 +7,15 @@ use metal_ui::jobs::Then;
 use metal_ui::qa_seed::{seed_qa_clips, show_qa_drive};
 use metal_ui::startup::{
     is_already_open, keep_running_while_hidden, show_open_copy, start_hidden, WindowMemory,
-    MIN_SIZE, TRAY_FLAG, USUAL_SIZE,
+    MIN_SIZE, TRAY_FLAG, USUAL_SIZE, WAIT_PID_FLAG,
 };
 use metal_ui::updates::{remove_startup_entry, UpdateStatus};
 use metal_ui::views::rename_modal::Renaming;
 use metal_ui::views::library::{DriveFilter, DRIVE_FILTER_MENU};
 use metal_ui::views::settings::SettingsSection;
+use metal_ui::win_shell::wait_for_process_exit;
 use std::path::PathBuf;
+use std::time::Duration;
 use windows::core::w;
 
 fn main() -> eframe::Result<()> {
@@ -27,14 +29,20 @@ fn main() -> eframe::Result<()> {
     let mut clips_dir: Option<PathBuf> = None;
     let mut qa_screen: Option<String> = None;
     let mut in_tray = false;
+    let mut wait_pid: Option<u32> = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--clips-dir" => clips_dir = args.next().map(PathBuf::from),
             "--qa-screen" => qa_screen = args.next(),
             TRAY_FLAG => in_tray = true,
+            WAIT_PID_FLAG => wait_pid = args.next().and_then(|s| s.parse().ok()),
             _ => {}
         }
+    }
+
+    if let Some(pid) = wait_pid {
+        wait_for_process_exit(pid, Duration::from_secs(10));
     }
 
     // One copy is enough: opening the app again shows the window that's there.

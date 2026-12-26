@@ -409,3 +409,33 @@ fn audio_picker_settings_and_targets_are_backwards_compatible() {
     assert_eq!(voice_app_name("CustomVoip.exe"), "CustomVoip");
     assert_eq!(voice_app_label("brave.exe"), "Brave");
 }
+
+#[test]
+fn capture_status_elevation_fields_are_backwards_compatible() {
+    use metal_core::models::CaptureStatus;
+
+    let older_json = r#"{
+        "state": "buffering",
+        "active_game": "Marvel Rivals",
+        "active_exe": "Marvel-Win64-Shipping.exe",
+        "encoder": "nvenc",
+        "buffer_seconds": 60,
+        "fps": 60,
+        "resolution": "p1080",
+        "recording_elapsed_secs": 0,
+        "last_error": null
+    }"#;
+    let parsed: CaptureStatus = serde_json::from_str(older_json).unwrap();
+    assert!(!parsed.daemon_elevated);
+    assert_eq!(parsed.elevated_target, None);
+
+    let elevated = CaptureStatus {
+        daemon_elevated: false,
+        elevated_target: Some("Marvel Rivals".into()),
+        ..CaptureStatus::default()
+    };
+    let wire = serde_json::to_string(&elevated).unwrap();
+    let decoded: CaptureStatus = serde_json::from_str(&wire).unwrap();
+    assert!(!decoded.daemon_elevated);
+    assert_eq!(decoded.elevated_target.as_deref(), Some("Marvel Rivals"));
+}

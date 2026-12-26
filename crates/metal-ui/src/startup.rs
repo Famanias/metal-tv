@@ -8,7 +8,8 @@ use std::path::Path;
 use std::time::Duration;
 use windows::core::{w, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{
-    GetLastError, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, HWND, LPARAM, RECT, WPARAM,
+    GetLastError, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, HWND, LPARAM,
+    RECT, WPARAM,
 };
 use windows::Win32::System::Registry::{
     RegDeleteKeyValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ,
@@ -20,6 +21,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 /// Starts the app without showing its window.
 pub const TRAY_FLAG: &str = "--tray";
+/// Waits for a previous process ID to exit before taking over the single-instance lock.
+pub const WAIT_PID_FLAG: &str = "--wait-pid";
 
 const RUN_KEY: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
 
@@ -36,7 +39,11 @@ pub fn set_launch_on_startup(on: bool) -> Result<(), String> {
 /// Whether the app is already open, told by a mutex that's held until this process ends.
 pub fn is_already_open(mutex: PCWSTR) -> bool {
     // Left open on purpose. Windows closes it with the process.
-    unsafe { CreateMutexW(None, false, mutex).is_ok() && GetLastError() == ERROR_ALREADY_EXISTS }
+    match unsafe { CreateMutexW(None, false, mutex) } {
+        Ok(_) => (unsafe { GetLastError() }) == ERROR_ALREADY_EXISTS,
+        // An elevated copy owns the mutex with a higher integrity label.
+        Err(e) => e.code() == ERROR_ACCESS_DENIED.to_hresult(),
+    }
 }
 
 /// Shows the window of the copy that's already open. False if it has none, so it may be stuck.

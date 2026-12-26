@@ -5,6 +5,7 @@ pub mod delete_modal;
 pub mod details;
 pub mod drive_card;
 pub mod editor;
+pub mod elevation_bar;
 pub mod empty_state;
 pub mod ingame_settings;
 pub mod jobs;

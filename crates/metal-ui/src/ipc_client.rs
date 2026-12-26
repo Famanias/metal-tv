@@ -1,5 +1,5 @@
 use crate::updates::recorder_running;
-use crate::win_shell::spawn_sibling_daemon;
+use crate::win_shell::{is_current_process_elevated, spawn_sibling_daemon};
 use metal_core::brand::IPC_PIPE_NAME;
 use metal_core::ipc::{send_request, IpcRequest, IpcResponse};
 use metal_core::models::{CaptureState, CaptureStatus, CaptureTargets};
@@ -69,11 +69,32 @@ pub fn replace_other_version(
     client: &DaemonIpcClient,
     start: impl Fn() -> Result<(), String>,
 ) -> bool {
-    let is_ours = |resp: &Result<IpcResponse, String>| match resp {
-        Ok(IpcResponse::Pong { version }) => Some(version == env!("CARGO_PKG_VERSION")),
-        _ => None,
+    replace_mismatched_recorder(client, false, start)
+}
+
+/// Ensures the running recorder matches both this app's version and elevation level (replacing a
+/// standard-user recorder when the app is running as Administrator). Never interrupts a recording.
+pub fn replace_mismatched_recorder(
+    client: &DaemonIpcClient,
+    ui_elevated: bool,
+    start: impl Fn() -> Result<(), String>,
+) -> bool {
+    let matches_ours = || -> Option<bool> {
+        let Ok(IpcResponse::Pong { version }) = client.send(&IpcRequest::Ping) else {
+            return None;
+        };
+        if version != env!("CARGO_PKG_VERSION") {
+            return Some(false);
+        }
+        if !ui_elevated {
+            return Some(true);
+        }
+        match client.send(&IpcRequest::GetStatus) {
+            Ok(IpcResponse::Status { status }) => Some(status.daemon_elevated),
+            _ => None,
+        }
     };
-    match is_ours(&client.send(&IpcRequest::Ping)) {
+    match matches_ours() {
         Some(true) => return true,
         Some(false) => {}
         None => return false,
@@ -83,12 +104,12 @@ pub fn replace_other_version(
         Ok(IpcResponse::Status { status }) if status.state != CaptureState::Recording => {}
         _ => return false,
     }
-    tracing::info!("Replacing a recorder from another version");
+    tracing::info!("Replacing recorder to match app version and elevation");
     let _ = client.send(&IpcRequest::Shutdown);
     // The old one takes a moment to leave. Until it has, a new one just exits.
     for _ in 0..10 {
         std::thread::sleep(Duration::from_secs(1));
-        if is_ours(&client.send(&IpcRequest::Ping)) == Some(true) {
+        if matches_ours() == Some(true) {
             return true;
         }
         let _ = start();
@@ -159,6 +180,7 @@ impl BackgroundDaemonClient {
 
         std::thread::spawn(move || {
             let client = DaemonIpcClient::new(pipe_name);
+            let ui_elevated = is_current_process_elevated();
             let mut need_initial_targets = true;
             let mut version_checked = false;
             // Whether the recorder still has to hear that the Google sign-in changed.
@@ -178,7 +200,7 @@ impl BackgroundDaemonClient {
 
             loop {
                 if !version_checked {
-                    version_checked = replace_other_version(&client, start);
+                    version_checked = replace_mismatched_recorder(&client, ui_elevated, start);
                 }
 
                 // Drain any queued commands (including UpdateConfig and ListTargets)

@@ -10,7 +10,7 @@ use metal_daemon::engine::{recover_recordings, spawn_toast, Engine, SaveJob};
 use metal_daemon::hud::Hud;
 use metal_daemon::ipc_server::run_ipc_server;
 use metal_daemon::recorder::find_unfinished_recordings;
-use metal_daemon::targets::enumerate_targets;
+use metal_daemon::targets::{enumerate_targets, is_current_process_elevated};
 use metal_daemon::uploader::{game_or_full_screen, google_drive, News, Setup, Uploader};
 use metal_daemon::win_events::{DaemonEvent, WinEventLoopHandle};
 use metal_ffmpeg::discovery::discover_ffmpeg;
@@ -20,7 +20,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS};
+use windows::Win32::Foundation::{
+    CloseHandle, GetLastError, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS,
+};
 use windows::Win32::System::Threading::CreateMutexW;
 
 fn init_logging(config_path: &Path) {
@@ -143,18 +145,30 @@ fn main() {
             .chain(std::iter::once(0))
             .collect();
         let h = unsafe { CreateMutexW(None, false, PCWSTR(wide.as_ptr())) };
-        if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
-            tracing::info!("metal-daemon already running; exiting");
-            return;
+        match h {
+            Ok(handle) if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS => {
+                unsafe {
+                    let _ = CloseHandle(handle);
+                }
+                tracing::info!("metal-daemon already running; exiting");
+                return;
+            }
+            Err(e) if e.code() == ERROR_ACCESS_DENIED.to_hresult() => {
+                tracing::info!("metal-daemon already running as Administrator; exiting");
+                return;
+            }
+            Ok(handle) => Some(handle),
+            Err(_) => None,
         }
-        h.ok()
     } else {
         None
     };
 
+    let daemon_elevated = is_current_process_elevated();
     tracing::info!(
-        "metal-daemon v{} starting on pipe {pipe_name}",
-        env!("CARGO_PKG_VERSION")
+        "metal-daemon v{} starting on pipe {pipe_name} ({})",
+        env!("CARGO_PKG_VERSION"),
+        if daemon_elevated { "Administrator" } else { "standard user" }
     );
 
     if let Some(backup) = unreadable {
@@ -178,6 +192,7 @@ fn main() {
         buffer_seconds: config.buffer_seconds,
         fps: config.fps,
         resolution: config.resolution,
+        daemon_elevated,
         ..CaptureStatus::default()
     };
 
@@ -230,8 +245,8 @@ fn main() {
             };
             let mut st = state_ev.lock().unwrap();
             match ev {
-                DaemonEvent::ForegroundChanged { exe } => {
-                    st.foreground_changed(exe);
+                DaemonEvent::ForegroundChanged { exe, pid, elevated } => {
+                    st.foreground_changed_with_elevation(exe, pid, elevated);
                 }
                 DaemonEvent::HotkeyRegistration(errors) => {
                     let error = |action| {

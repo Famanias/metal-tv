@@ -392,6 +392,13 @@ pub struct CaptureStatus {
     pub voice: VoiceStatus,
     #[serde(default)]
     pub drive: DriveStatus,
+    /// Whether the recorder process itself is running as Administrator.
+    #[serde(default)]
+    pub daemon_elevated: bool,
+    /// Active Administrator game or window blocking global hotkeys while the recorder runs as a
+    /// standard user (Windows UIPI). `None` when the recorder is elevated or nothing blocks keys.
+    #[serde(default)]
+    pub elevated_target: Option<String>,
 }
 
 impl Default for CaptureStatus {
@@ -421,6 +428,8 @@ impl Default for CaptureStatus {
             voice_clip_error: None,
             voice: VoiceStatus::default(),
             drive: DriveStatus::default(),
+            daemon_elevated: false,
+            elevated_target: None,
         }
     }
 }
