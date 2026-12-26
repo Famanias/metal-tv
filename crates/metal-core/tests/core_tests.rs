@@ -72,6 +72,16 @@ fn game_detector_loads_embedded_and_custom() {
         detector.lookup_exe(r"C:\Riot Games\VALORANT\VALORANT-Win64-Shipping.exe"),
         Some("VALORANT")
     );
+    assert_eq!(
+        detector.lookup_exe(
+            r"C:\Program Files (x86)\Steam\steamapps\common\MarvelRivals\MarvelGame\Marvel\Binaries\Win64\Marvel-Win64-Shipping.exe"
+        ),
+        Some("Marvel Rivals")
+    );
+    assert_eq!(
+        detector.lookup_exe("  Marvel-Win64-Shipping.exe  "),
+        Some("Marvel Rivals")
+    );
     assert_eq!(detector.lookup_exe("CS2.EXE"), Some("Counter-Strike 2"));
     assert_eq!(detector.lookup_exe("myindie.exe"), Some("My Indie Game"));
     assert_eq!(detector.lookup_exe("notepad.exe"), None);

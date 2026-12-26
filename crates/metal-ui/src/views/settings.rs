@@ -15,13 +15,13 @@ use crate::updates::{UpdateStatus, Updates};
 use crate::views::update_bar::install_button;
 use crate::widgets::{
     combo, fit_text, form_row, hint, paint_text_left, panel_frame, primary_button,
-    secondary_button, section_label, segmented, toggle, toggle_row, CONTROL_H,
+    secondary_button, section_label, segmented, status_pill, toggle, toggle_row, CONTROL_H,
 };
 use egui::{vec2, Align, FontId, Layout, Margin, Pos2, Rect, RichText, Sense, Stroke, Ui};
 use metal_core::brand::APP_NAME;
 use metal_core::config::{voice_app_label, AppConfig, GameAudio, COMMON_VOICE_APPS};
 use metal_core::models::{
-    CaptureSource, CaptureStatus, CaptureTargets, EncoderKind, ResolutionPreset,
+    CaptureSource, CaptureState, CaptureStatus, CaptureTargets, EncoderKind, ResolutionPreset,
     VoiceStatus, WindowTarget,
 };
 
@@ -95,9 +95,28 @@ impl Default for SettingsUiState {
     }
 }
 
+fn detected_game_in_targets(targets: &CaptureTargets) -> Option<&str> {
+    targets
+        .windows
+        .iter()
+        .find(|w| w.is_known_game)
+        .map(|w| w.title.as_str())
+        .filter(|t| !t.is_empty())
+}
+
+fn auto_source_game_name(status: &CaptureStatus) -> Option<&str> {
+    let label = status.active_source_label.as_deref()?;
+    let rest = label.strip_prefix("Auto • ")?;
+    let clean = rest.split(" — ").next().unwrap_or(rest).trim();
+    (!clean.is_empty()).then_some(clean)
+}
+
 pub fn selected_source_label(source: &CaptureSource, targets: &CaptureTargets) -> String {
     match source {
-        CaptureSource::Auto => AUTO_DETECT_LABEL.to_string(),
+        CaptureSource::Auto => match detected_game_in_targets(targets) {
+            Some(game) => format!("Auto-Detect • {game}"),
+            None => AUTO_DETECT_LABEL.to_string(),
+        },
         CaptureSource::Window { hwnd, title, exe } => {
             // The daemon follows the app to a new window after a restart, so show that one.
             let same_app = |w: &&WindowTarget| w.exe.eq_ignore_ascii_case(exe);
@@ -127,6 +146,104 @@ pub fn selected_source_label(source: &CaptureSource, targets: &CaptureTargets) -
                 format!("{friendly_name} ({width}×{height})")
             }
         }
+    }
+}
+
+/// Live detection and capture status shown inside the Capture Source card.
+pub fn capture_source_status(
+    config: &AppConfig,
+    status: &CaptureStatus,
+    targets: &CaptureTargets,
+    daemon_online: bool,
+) -> (egui::Color32, String) {
+    if !daemon_online {
+        return (TEXT_MUTED, "Recorder is offline".to_string());
+    }
+    if config.capture_source == CaptureSource::Auto {
+        if !config.auto_capture_games {
+            return (
+                ACCENT_AMBER,
+                "Auto-capture is off — turn on Auto-Capture Detected Games below".to_string(),
+            );
+        }
+        let live_game = auto_source_game_name(status);
+        let listed_game = detected_game_in_targets(targets);
+        return match status.state {
+            CaptureState::Recording => match (live_game, listed_game) {
+                (Some(game), _) => (STATUS_DANGER, format!("Recording {game}")),
+                (None, Some(game)) => (
+                    STATUS_LIVE,
+                    format!("Detected {game} — save settings to auto-capture"),
+                ),
+                (None, None) => (STATUS_DANGER, "Recording active".to_string()),
+            },
+            CaptureState::Buffering => match (live_game, listed_game) {
+                (Some(game), _) => (STATUS_LIVE, format!("Detected {game} — replay buffer active")),
+                (None, Some(game)) => (
+                    STATUS_LIVE,
+                    format!("Detected {game} — save settings to auto-capture"),
+                ),
+                (None, None) => (
+                    ACCENT_AMBER,
+                    "Save settings to wait for a supported game".to_string(),
+                ),
+            },
+            CaptureState::Error => (
+                STATUS_DANGER,
+                status
+                    .last_error
+                    .clone()
+                    .unwrap_or_else(|| "Capture error".to_string()),
+            ),
+            CaptureState::Idle => match status.waiting_for.as_deref() {
+                Some("Auto-Capture to be turned on") => match listed_game {
+                    Some(game) => (
+                        STATUS_LIVE,
+                        format!("Detected {game} — save settings to auto-capture"),
+                    ),
+                    None => (
+                        ACCENT_AMBER,
+                        "Save settings to enable auto-capture".to_string(),
+                    ),
+                },
+                Some(waiting) => (ACCENT_AMBER, format!("Waiting for {waiting}")),
+                None => match listed_game {
+                    Some(game) => (STATUS_LIVE, format!("Detected {game}")),
+                    None => (
+                        ACCENT_AMBER,
+                        "Waiting for a supported game to open".to_string(),
+                    ),
+                },
+            },
+        };
+    }
+
+    match status.state {
+        CaptureState::Recording => {
+            let src = status
+                .active_source_label
+                .as_deref()
+                .unwrap_or("active target");
+            (STATUS_DANGER, format!("Recording {src}"))
+        }
+        CaptureState::Buffering => {
+            let src = status
+                .active_source_label
+                .as_deref()
+                .unwrap_or("active target");
+            (STATUS_LIVE, format!("Replay active • {src}"))
+        }
+        CaptureState::Error => (
+            STATUS_DANGER,
+            status
+                .last_error
+                .clone()
+                .unwrap_or_else(|| "Capture error".to_string()),
+        ),
+        CaptureState::Idle => match status.waiting_for.as_deref() {
+            Some(waiting) => (ACCENT_AMBER, format!("Waiting for {waiting}")),
+            None => (ACCENT_AMBER, "Replay ready".to_string()),
+        },
     }
 }
 
@@ -282,7 +399,14 @@ pub fn show_settings(
 
             match state.active_section {
                 SettingsSection::CaptureVideo => {
-                    show_capture_source_card(ui, config, state, &mut action);
+                    show_capture_source_card(
+                        ui,
+                        config,
+                        state,
+                        status,
+                        daemon_online,
+                        &mut action,
+                    );
                     ui.add_space(8.0);
                     show_replay_video_card(ui, config);
                     ui.add_space(8.0);
@@ -366,6 +490,8 @@ fn show_capture_source_card(
     ui: &mut Ui,
     config: &mut AppConfig,
     state: &mut SettingsUiState,
+    status: &CaptureStatus,
+    daemon_online: bool,
     action: &mut SettingsAction,
 ) {
     let mode = CaptureSourceMode::from(&config.capture_source);
@@ -414,7 +540,14 @@ fn show_capture_source_card(
         }
 
         form_row(ui, "Target", |ui| {
-            let selected = selected_source_label(&config.capture_source, &state.targets);
+            let live_auto = (config.capture_source == CaptureSource::Auto
+                && daemon_online
+                && matches!(status.state, CaptureState::Buffering | CaptureState::Recording))
+            .then(|| auto_source_game_name(status))
+            .flatten()
+            .map(|game| format!("Auto-Detect • {game}"));
+            let selected = live_auto
+                .unwrap_or_else(|| selected_source_label(&config.capture_source, &state.targets));
             let width = (ui.available_width() - CONTROL_H - 8.0).max(160.0);
             combo("capture_target_combo", width, &selected).show_ui(ui, |ui| {
                 target_menu(ui, &mut config.capture_source, &state.targets);
@@ -427,6 +560,12 @@ fn show_capture_source_card(
                 *action = SettingsAction::RefreshTargets;
             }
         });
+
+        form_row(ui, "Status", |ui| {
+            let (color, text) =
+                capture_source_status(config, status, &state.targets, daemon_online);
+            status_pill(ui, color, &text, ui.available_width(), false);
+        });
     });
 }
 
@@ -434,16 +573,15 @@ fn show_capture_source_card(
 pub fn target_menu(ui: &mut Ui, picked: &mut CaptureSource, targets: &CaptureTargets) {
     section_label(ui, "AUTO-DETECT");
     let auto = matches!(picked, CaptureSource::Auto);
-    if ui.selectable_label(auto, AUTO_DETECT_LABEL).clicked() {
+    let auto_label = selected_source_label(&CaptureSource::Auto, targets);
+    if ui.selectable_label(auto, auto_label).clicked() {
         *picked = CaptureSource::Auto;
     }
 
-    ui.separator();
-    section_label(ui, "OPEN WINDOWS");
-    if targets.windows.is_empty() {
-        hint(ui, "No open windows found.");
-    }
-    for win in &targets.windows {
+    let (detected_games, other_windows): (Vec<&WindowTarget>, Vec<&WindowTarget>) =
+        targets.windows.iter().partition(|w| w.is_known_game);
+
+    let mut window_item = |ui: &mut Ui, win: &WindowTarget| {
         let selected = matches!(
             picked,
             CaptureSource::Window { hwnd, .. } if *hwnd == win.hwnd
@@ -454,6 +592,31 @@ pub fn target_menu(ui: &mut Ui, picked: &mut CaptureSource, targets: &CaptureTar
                 title: win.title.clone(),
                 exe: win.exe.clone(),
             };
+        }
+    };
+
+    if !detected_games.is_empty() {
+        ui.separator();
+        section_label(ui, "DETECTED GAMES");
+        for win in detected_games {
+            window_item(ui, win);
+        }
+        ui.separator();
+        section_label(ui, "OTHER WINDOWS");
+        if other_windows.is_empty() {
+            hint(ui, "No other open windows.");
+        }
+        for win in other_windows {
+            window_item(ui, win);
+        }
+    } else {
+        ui.separator();
+        section_label(ui, "OPEN WINDOWS");
+        if other_windows.is_empty() {
+            hint(ui, "No open windows found.");
+        }
+        for win in other_windows {
+            window_item(ui, win);
         }
     }
 

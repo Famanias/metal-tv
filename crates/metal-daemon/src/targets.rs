@@ -1,4 +1,5 @@
 use crate::monitor_names::monitor_names;
+use crate::voice_app::{running_processes, Process};
 use crate::wgc::CaptureTarget;
 use metal_core::games::GameDetector;
 use metal_core::models::{CaptureSource, CaptureTargets, DisplayTarget, WindowTarget};
@@ -19,9 +20,9 @@ use windows::Win32::System::Threading::{
     QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetClassNameW, GetWindowLongW, GetWindowRect, GetWindowTextLengthW,
-    GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, GWL_EXSTYLE,
-    MONITORINFOF_PRIMARY, WS_EX_TOOLWINDOW,
+    EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowLongW, GetWindowRect,
+    GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+    GWL_EXSTYLE, MONITORINFOF_PRIMARY, WS_EX_TOOLWINDOW,
 };
 
 const EXCLUDED_CLASSES: &[&str] = &[
@@ -107,10 +108,48 @@ fn format_window_label(title: &str, exe: &str) -> String {
     }
 }
 
+/// An open top-level window with layout info needed to pick the active game in Auto-Detect mode.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WindowCandidate {
+    pub target: WindowTarget,
+    pub width: u32,
+    pub height: u32,
+    pub minimized: bool,
+}
+
+impl WindowCandidate {
+    pub fn area(&self) -> u64 {
+        u64::from(self.width) * u64::from(self.height)
+    }
+
+    pub fn has_capturable_size(&self) -> bool {
+        self.width >= 64 && self.height >= 64
+    }
+}
+
+/// Resolves a window's executable basename from `QueryFullProcessImageNameW`, falling back to a
+/// Toolhelp32 process snapshot when an anti-cheat or protected process denies `OpenProcess`.
+pub fn resolve_exe_for_pid(
+    pid: u32,
+    queried_path: Option<String>,
+    processes: &[Process],
+) -> String {
+    if let Some(path) = queried_path.filter(|p| !p.trim().is_empty()) {
+        return exe_basename(&path);
+    }
+    processes
+        .iter()
+        .find(|p| p.pid == pid && !p.exe.trim().is_empty())
+        .map(|p| exe_basename(&p.exe))
+        .unwrap_or_default()
+}
+
 struct EnumWindowsCtx<'a> {
     own_pid: u32,
     detector: &'a GameDetector,
-    out: Vec<WindowTarget>,
+    /// Loaded lazily only if `OpenProcess` is denied for a visible window.
+    processes: Option<Vec<Process>>,
+    out: Vec<WindowCandidate>,
 }
 
 unsafe extern "system" fn enum_windows_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
@@ -135,22 +174,6 @@ unsafe extern "system" fn enum_windows_proc(hwnd: HWND, lparam: LPARAM) -> BOOL 
         return BOOL(1);
     }
 
-    let title_len = GetWindowTextLengthW(hwnd);
-    if title_len <= 0 {
-        return BOOL(1);
-    }
-    let mut title_buf = vec![0u16; (title_len + 1) as usize];
-    let copied = GetWindowTextW(hwnd, &mut title_buf);
-    if copied <= 0 {
-        return BOOL(1);
-    }
-    let title = String::from_utf16_lossy(&title_buf[..copied as usize])
-        .trim()
-        .to_string();
-    if title.is_empty() || title.eq_ignore_ascii_case("Program Manager") {
-        return BOOL(1);
-    }
-
     let mut class_buf = [0u16; 128];
     let class_len = GetClassNameW(hwnd, &mut class_buf);
     let class_name = if class_len > 0 {
@@ -162,33 +185,79 @@ unsafe extern "system" fn enum_windows_proc(hwnd: HWND, lparam: LPARAM) -> BOOL 
         return BOOL(1);
     }
 
-    let exe_path = query_window_exe_path(hwnd).unwrap_or_default();
-    let exe = exe_basename(&exe_path);
-    let is_known_game = ctx.detector.lookup_exe(&exe).is_some();
-
+    let minimized = IsIconic(hwnd).as_bool();
     let mut rect = RECT::default();
-    let has_size = GetWindowRect(hwnd, &mut rect).is_ok()
-        && (rect.right - rect.left) >= 64
-        && (rect.bottom - rect.top) >= 64;
-    if !has_size && !is_known_game && !IsIconic(hwnd).as_bool() {
+    let (width, height) = if GetWindowRect(hwnd, &mut rect).is_ok() {
+        (
+            (rect.right - rect.left).max(0) as u32,
+            (rect.bottom - rect.top).max(0) as u32,
+        )
+    } else {
+        (0, 0)
+    };
+    let has_size = width >= 64 && height >= 64;
+    if !has_size && !minimized {
         return BOOL(1);
     }
 
+    let title_len = GetWindowTextLengthW(hwnd);
+    let mut title = if title_len > 0 {
+        let mut title_buf = vec![0u16; (title_len + 1) as usize];
+        let copied = GetWindowTextW(hwnd, &mut title_buf);
+        if copied > 0 {
+            String::from_utf16_lossy(&title_buf[..copied as usize])
+                .trim()
+                .to_string()
+        } else {
+            String::new()
+        }
+    } else {
+        String::new()
+    };
+    if title.eq_ignore_ascii_case("Program Manager") {
+        return BOOL(1);
+    }
+
+    let queried = query_window_exe_path(hwnd);
+    let exe = if queried.is_some() {
+        resolve_exe_for_pid(pid, queried, &[])
+    } else {
+        let procs = ctx.processes.get_or_insert_with(running_processes);
+        resolve_exe_for_pid(pid, None, procs)
+    };
+    let known_game = ctx.detector.lookup_exe(&exe);
+    let is_known_game = known_game.is_some();
+
+    if title.is_empty() {
+        if let Some(name) = known_game.filter(|_| has_size && !minimized) {
+            title = name.to_string();
+        } else {
+            return BOOL(1);
+        }
+    }
+
     let display_label = format_window_label(&title, &exe);
-    ctx.out.push(WindowTarget {
-        hwnd: hwnd.0 as isize,
-        title,
-        exe,
-        display_label,
-        is_known_game,
+    ctx.out.push(WindowCandidate {
+        target: WindowTarget {
+            hwnd: hwnd.0 as isize,
+            title,
+            exe,
+            display_label,
+            is_known_game,
+        },
+        width,
+        height,
+        minimized,
     });
     BOOL(1)
 }
 
-pub fn enumerate_windows(detector: &GameDetector) -> Vec<WindowTarget> {
+/// Enumerates visible top-level windows in Win32 Z-order (front-most first).
+pub fn enumerate_window_candidates(detector: &GameDetector) -> Vec<WindowCandidate> {
     let mut ctx = EnumWindowsCtx {
         own_pid: std::process::id(),
         detector,
+        processes: None,
         out: Vec::new(),
     };
     unsafe {
@@ -197,12 +266,20 @@ pub fn enumerate_windows(detector: &GameDetector) -> Vec<WindowTarget> {
             LPARAM((&mut ctx as *mut EnumWindowsCtx<'_>) as isize),
         );
     }
-    ctx.out.sort_by(|a, b| {
+    ctx.out
+}
+
+pub fn enumerate_windows(detector: &GameDetector) -> Vec<WindowTarget> {
+    let mut windows: Vec<WindowTarget> = enumerate_window_candidates(detector)
+        .into_iter()
+        .map(|c| c.target)
+        .collect();
+    windows.sort_by(|a, b| {
         b.is_known_game
             .cmp(&a.is_known_game)
             .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
     });
-    ctx.out
+    windows
 }
 
 unsafe extern "system" fn enum_monitors_proc(
@@ -480,14 +557,73 @@ pub fn is_process_alive(pid: u32) -> bool {
 }
 
 fn window_source(w: &WindowTarget, detector: &GameDetector, prefix: &str) -> ResolvedSource {
-    let game = detector
-        .lookup_exe(&w.exe)
-        .map_or_else(|| app_name(&w.exe, &w.title), str::to_string);
+    let known = detector.lookup_exe(&w.exe);
+    let game = known.map_or_else(|| app_name(&w.exe, &w.title), str::to_string);
+    // Auto-detect uses the canonical game title so the status pill stays concise and readable.
+    let label = if !prefix.is_empty() && known.is_some() {
+        format!("{prefix}{game}")
+    } else {
+        format!("{prefix}{}", w.display_label)
+    };
     ResolvedSource {
         target: CaptureTarget::Window(w.hwnd),
-        label: format!("{prefix}{}", w.display_label),
+        label,
         game: Some(game),
     }
+}
+
+fn foreground_window_hwnd() -> Option<isize> {
+    let hwnd = unsafe { GetForegroundWindow() };
+    (!hwnd.0.is_null()).then_some(hwnd.0 as isize)
+}
+
+/// Picks the best running game from Z-ordered candidates (front-most first):
+/// 1. The foreground known game, if usable.
+/// 2. Otherwise the front-most usable known game in Z-order (preferring the largest window when
+///    that game has multiple visible windows, such as a dialog alongside the main viewport).
+/// 3. If a known game is open but minimized (e.g. Alt-Tabbed out of exclusive fullscreen),
+///    reports it as waiting to be restored instead of claiming no game is open.
+pub fn resolve_auto_candidates(
+    candidates: &[WindowCandidate],
+    foreground_hwnd: Option<isize>,
+    detector: &GameDetector,
+) -> Resolution {
+    let usable: Vec<&WindowCandidate> = candidates
+        .iter()
+        .filter(|c| c.target.is_known_game && !c.minimized && c.has_capturable_size())
+        .collect();
+
+    if let Some(fg) = foreground_hwnd {
+        if let Some(active) = usable.iter().find(|c| c.target.hwnd == fg) {
+            return Resolution::Ready(window_source(&active.target, detector, "Auto • "));
+        }
+    }
+
+    if let Some(&top) = usable.first() {
+        let mut best = top;
+        if !top.target.exe.is_empty() {
+            for &cand in &usable[1..] {
+                if cand.target.exe.eq_ignore_ascii_case(&top.target.exe)
+                    && cand.area() > best.area()
+                {
+                    best = cand;
+                }
+            }
+        }
+        return Resolution::Ready(window_source(&best.target, detector, "Auto • "));
+    }
+
+    if let Some(min_game) = candidates
+        .iter()
+        .find(|c| c.target.is_known_game && c.minimized)
+    {
+        let name = detector
+            .lookup_exe(&min_game.target.exe)
+            .map_or_else(|| app_name(&min_game.target.exe, &min_game.target.title), str::to_string);
+        return Resolution::Waiting(format!("{name} to be restored"));
+    }
+
+    Resolution::Waiting("a game to open".into())
 }
 
 /// Finds what to record for a configured `CaptureSource`. A missing window or game is reported as
@@ -532,19 +668,24 @@ pub fn resolve_capture_source(source: &CaptureSource, detector: &GameDetector) -
             })
         }
         // Only ever a game. With none open there's nothing the user asked to record.
-        CaptureSource::Auto => find_running_game(detector).map_or_else(
-            || Resolution::Waiting("a game to open".into()),
-            Resolution::Ready,
+        CaptureSource::Auto => resolve_auto_candidates(
+            &enumerate_window_candidates(detector),
+            foreground_window_hwnd(),
+            detector,
         ),
     }
 }
 
-/// The first known game with a window on screen, if any.
+/// The active known game with a window on screen, if any.
 pub fn find_running_game(detector: &GameDetector) -> Option<ResolvedSource> {
-    enumerate_windows(detector)
-        .iter()
-        .find(|w| w.is_known_game && !is_minimized(w))
-        .map(|w| window_source(w, detector, "Auto • "))
+    match resolve_auto_candidates(
+        &enumerate_window_candidates(detector),
+        foreground_window_hwnd(),
+        detector,
+    ) {
+        Resolution::Ready(source) => Some(source),
+        Resolution::Waiting(_) => None,
+    }
 }
 
 #[cfg(test)]

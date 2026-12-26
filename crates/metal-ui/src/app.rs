@@ -879,8 +879,15 @@ impl MetalApp {
 
     fn poll_daemon(&mut self) {
         let (online, status) = self.ipc.snapshot();
+        let source_changed = self.daemon_online != online
+            || self.status.state != status.state
+            || self.status.active_source_label != status.active_source_label
+            || self.status.waiting_for != status.waiting_for;
         self.daemon_online = online;
         self.status = status;
+        if online && source_changed && self.route == ActiveRoute::Settings {
+            self.ipc.refresh_targets();
+        }
         if online && self.status.library_version != self.library_version {
             self.library_version = self.status.library_version;
             self.reload_library();

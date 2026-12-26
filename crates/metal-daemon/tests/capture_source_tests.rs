@@ -1,8 +1,12 @@
 use metal_core::games::GameDetector;
 use metal_core::models::{CaptureSource, WindowTarget};
-use metal_daemon::targets::{app_name, match_saved_window, resolve_capture_source, Resolution};
+use metal_daemon::targets::{
+    app_name, match_saved_window, resolve_auto_candidates, resolve_capture_source,
+    resolve_exe_for_pid, Resolution, WindowCandidate,
+};
+use metal_daemon::voice_app::Process;
 use metal_daemon::wasapi::AudioPacer;
-use metal_daemon::wgc::{fit_bgra, CaptureTarget, WgcCapture};
+use metal_daemon::wgc::{even_dims, fit_bgra, CaptureTarget, WgcCapture};
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -139,8 +143,150 @@ fn auto_detect_never_offers_the_screen() {
             assert!(matches!(source.target, CaptureTarget::Window(_)));
             assert!(source.game.is_some());
         }
-        Resolution::Waiting(what) => assert_eq!(what, "a game to open"),
+        Resolution::Waiting(what) => {
+            assert!(
+                what == "a game to open" || what.ends_with(" to be restored"),
+                "unexpected wait reason: {what}"
+            );
+        }
     }
+}
+
+fn candidate(
+    hwnd: isize,
+    title: &str,
+    exe: &str,
+    is_known_game: bool,
+    (width, height): (u32, u32),
+    minimized: bool,
+) -> WindowCandidate {
+    WindowCandidate {
+        target: WindowTarget {
+            hwnd,
+            title: title.into(),
+            exe: exe.into(),
+            display_label: format!("{title} — {exe}"),
+            is_known_game,
+        },
+        width,
+        height,
+        minimized,
+    }
+}
+
+#[test]
+fn auto_detect_prefers_foreground_then_z_order_then_largest_window_for_same_game() {
+    let detector = GameDetector::from_embedded(&HashMap::new());
+    let apex = candidate(10, "Apex Legends", "r5apex.exe", true, (1920, 1080), false);
+    let discord = candidate(20, "Discord", "Discord.exe", false, (1280, 720), false);
+    let marvel_dialog = candidate(
+        30,
+        "Marvel Rivals Notice",
+        "Marvel-Win64-Shipping.exe",
+        true,
+        (400, 200),
+        false,
+    );
+    let marvel_main = candidate(
+        31,
+        "Marvel Rivals",
+        "Marvel-Win64-Shipping.exe",
+        true,
+        (1920, 1080),
+        false,
+    );
+
+    // 1. Foreground game beats an alphabetically-earlier background game.
+    let res = resolve_auto_candidates(
+        &[apex.clone(), marvel_main.clone()],
+        Some(marvel_main.target.hwnd),
+        &detector,
+    );
+    match res {
+        Resolution::Ready(src) => {
+            assert_eq!(src.target, CaptureTarget::Window(31));
+            assert_eq!(src.game.as_deref(), Some("Marvel Rivals"));
+            assert_eq!(src.label, "Auto • Marvel Rivals");
+        }
+        other => panic!("expected Marvel Rivals ready, got {other:?}"),
+    }
+
+    // 2. When the user alt-tabs to Discord, Z-order keeps Marvel Rivals (front-most game)
+    //    and picks its 1920x1080 viewport over a smaller dialog of the same executable.
+    let res = resolve_auto_candidates(
+        &[discord, marvel_dialog, marvel_main.clone(), apex],
+        Some(20),
+        &detector,
+    );
+    match res {
+        Resolution::Ready(src) => {
+            assert_eq!(src.target, CaptureTarget::Window(31));
+            assert_eq!(src.label, "Auto • Marvel Rivals");
+        }
+        other => panic!("expected main Marvel Rivals viewport, got {other:?}"),
+    }
+}
+
+#[test]
+fn auto_detect_ignores_tiny_helper_windows_and_reports_minimized_game() {
+    let detector = GameDetector::from_embedded(&HashMap::new());
+
+    // A tiny 1x1 non-minimized helper window must not hijack Auto-Detect.
+    let tiny = candidate(
+        40,
+        "Marvel Helper",
+        "Marvel-Win64-Shipping.exe",
+        true,
+        (1, 1),
+        false,
+    );
+    assert_eq!(
+        resolve_auto_candidates(&[tiny], None, &detector),
+        Resolution::Waiting("a game to open".into())
+    );
+
+    // A minimized game (e.g. Alt-Tabbed out of exclusive fullscreen) is explicitly reported.
+    let minimized = candidate(
+        41,
+        "Marvel Rivals",
+        "Marvel-Win64-Shipping.exe",
+        true,
+        (160, 28),
+        true,
+    );
+    assert_eq!(
+        resolve_auto_candidates(&[minimized], None, &detector),
+        Resolution::Waiting("Marvel Rivals to be restored".into())
+    );
+}
+
+#[test]
+fn exe_lookup_falls_back_to_process_snapshot_when_open_process_is_denied() {
+    let processes = vec![Process {
+        pid: 34832,
+        parent: 18364,
+        exe: "Marvel-Win64-Shipping.exe".into(),
+    }];
+    assert_eq!(
+        resolve_exe_for_pid(34832, None, &processes),
+        "Marvel-Win64-Shipping.exe"
+    );
+    assert_eq!(
+        resolve_exe_for_pid(
+            34832,
+            Some(r"C:\Games\Marvel-Win64-Shipping.exe".into()),
+            &[]
+        ),
+        "Marvel-Win64-Shipping.exe"
+    );
+    assert_eq!(resolve_exe_for_pid(99999, None, &processes), "");
+}
+
+#[test]
+fn even_dims_rounds_odd_dimensions_and_clamps_minimum() {
+    assert_eq!(even_dims(1920, 1079), (1920, 1078));
+    assert_eq!(even_dims(1920, 1080), (1920, 1080));
+    assert_eq!(even_dims(1, 1), (64, 64));
 }
 
 const DRIFT_SECS: u32 = 900;

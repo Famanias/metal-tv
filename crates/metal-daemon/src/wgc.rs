@@ -78,6 +78,14 @@ impl SourceSize {
     }
 }
 
+/// Encoder-safe even dimensions, matching `fit_bgra`'s 1-pixel odd tolerance.
+pub fn even_dims(width: i32, height: i32) -> (u32, u32) {
+    (
+        (width.max(64) as u32) & !1,
+        (height.max(64) as u32) & !1,
+    )
+}
+
 /// Copies a BGRA image into a `dw`×`dh` buffer. Same size (give or take the odd pixel dropped for
 /// the encoder) is a straight copy; anything else is scaled to fit, with black bars.
 pub fn fit_bgra(
@@ -175,10 +183,7 @@ impl WgcCapture {
             }
         };
         let (width, height) = match wgc.as_ref().and_then(|p| p.item.Size().ok()) {
-            Some(sz) => (
-                (sz.Width.max(64) as u32) & !1,
-                (sz.Height.max(64) as u32) & !1,
-            ),
+            Some(sz) => even_dims(sz.Width, sz.Height),
             None => Self::screen_dims(),
         };
         let source_size = SourceSize::default();
@@ -315,8 +320,8 @@ impl WgcCapture {
                     content,
                 )?;
                 wgc.pool_size = content;
-                self.source_size
-                    .set(content.Width as u32, content.Height as u32);
+                let (ew, eh) = even_dims(content.Width, content.Height);
+                self.source_size.set(ew, eh);
             }
             return Ok(());
         }

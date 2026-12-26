@@ -11,7 +11,7 @@ use metal_ui::qa_seed::seed_qa_clips;
 use metal_ui::startup::MIN_SIZE;
 use metal_ui::theme::apply_theme;
 use metal_ui::views::library::ClipTypeFilter;
-use metal_ui::views::settings::{selected_source_label, SettingsSection};
+use metal_ui::views::settings::{capture_source_status, selected_source_label, SettingsSection};
 use metal_ui::views::titlebar::format_status_pill;
 use metal_ui::window_resize::cursor_for;
 use std::path::PathBuf;
@@ -302,6 +302,22 @@ fn source_picker_renders_real_window_and_display_entries_and_status_pill() {
         "VALORANT — VALORANT-Win64-Shipping.exe"
     );
 
+    // Auto-Detect shows the detected game name when a known game is open, and falls back when none is.
+    assert_eq!(
+        selected_source_label(
+            &metal_core::models::CaptureSource::Auto,
+            &app.settings_ui.targets
+        ),
+        "Auto-Detect • VALORANT"
+    );
+    assert_eq!(
+        selected_source_label(
+            &metal_core::models::CaptureSource::Auto,
+            &CaptureTargets::default()
+        ),
+        "Auto-Detect Active Game Window"
+    );
+
     let ctx = egui::Context::default();
     apply_theme(&ctx);
     run_frame(&ctx, &mut app, vec![]);
@@ -328,6 +344,134 @@ fn source_picker_renders_real_window_and_display_entries_and_status_pill() {
     };
     let (_, active_txt) = format_status_pill(&active_status, true, "F8");
     assert!(active_txt.contains("Replay Active • F8"));
+}
+
+#[test]
+fn capture_source_status_and_menu_highlight_detected_games() {
+    use metal_core::config::AppConfig;
+    use metal_core::models::CaptureSource;
+
+    let targets = CaptureTargets {
+        windows: vec![
+            WindowTarget {
+                hwnd: 20710938,
+                title: "Marvel Rivals".into(),
+                exe: "Marvel-Win64-Shipping.exe".into(),
+                display_label: "Marvel Rivals — Marvel-Win64-Shipping.exe".into(),
+                is_known_game: true,
+            },
+            WindowTarget {
+                hwnd: 590810,
+                title: "Brave".into(),
+                exe: "brave.exe".into(),
+                display_label: "Brave — brave.exe".into(),
+                is_known_game: false,
+            },
+        ],
+        displays: vec![DisplayTarget {
+            hmonitor: 1,
+            index: 1,
+            device_name: r"\\.\DISPLAY1".into(),
+            friendly_name: "Primary Monitor".into(),
+            width: 1920,
+            height: 1080,
+            is_primary: true,
+            display_label: "Display 1 — Primary Monitor (1920×1080) • Primary".into(),
+        }],
+        ..CaptureTargets::default()
+    };
+
+    let mut config = AppConfig::default();
+    let buffering_auto = CaptureStatus {
+        state: CaptureState::Buffering,
+        clip_hotkey_ok: true,
+        active_source_label: Some("Auto • Marvel Rivals".into()),
+        ..CaptureStatus::default()
+    };
+    assert_eq!(
+        capture_source_status(&config, &buffering_auto, &targets, false).1,
+        "Recorder is offline"
+    );
+    assert_eq!(
+        capture_source_status(&config, &buffering_auto, &targets, true).1,
+        "Detected Marvel Rivals — replay buffer active"
+    );
+    // Older daemon label with exe suffix still parses cleanly.
+    let legacy_auto = CaptureStatus {
+        active_source_label: Some("Auto • Marvel Rivals — Marvel-Win64-Shipping.exe".into()),
+        ..buffering_auto.clone()
+    };
+    assert_eq!(
+        capture_source_status(&config, &legacy_auto, &targets, true).1,
+        "Detected Marvel Rivals — replay buffer active"
+    );
+    // Minimized fullscreen game waiting to restore.
+    let minimized = CaptureStatus {
+        state: CaptureState::Idle,
+        waiting_for: Some("Marvel Rivals to be restored".into()),
+        ..CaptureStatus::default()
+    };
+    assert_eq!(
+        capture_source_status(&config, &minimized, &targets, true).1,
+        "Waiting for Marvel Rivals to be restored"
+    );
+    // Unsaved switch back to Auto while daemon still buffers another window.
+    let buffering_browser = CaptureStatus {
+        state: CaptureState::Buffering,
+        active_source_label: Some("Brave — brave.exe".into()),
+        ..CaptureStatus::default()
+    };
+    assert_eq!(
+        capture_source_status(&config, &buffering_browser, &targets, true).1,
+        "Detected Marvel Rivals — save settings to auto-capture"
+    );
+    // Auto-capture toggle turned off.
+    config.auto_capture_games = false;
+    assert_eq!(
+        capture_source_status(&config, &CaptureStatus::default(), &targets, true).1,
+        "Auto-capture is off — turn on Auto-Capture Detected Games below"
+    );
+    config.auto_capture_games = true;
+    assert_eq!(
+        capture_source_status(
+            &config,
+            &CaptureStatus::default(),
+            &CaptureTargets::default(),
+            true
+        )
+        .1,
+        "Waiting for a supported game to open"
+    );
+
+    // Render Settings > Capture & Video and verify the live status, combo text, and menu sections.
+    let dir = tempdir().unwrap();
+    let mut app = MetalApp::new(Some(dir.path().to_path_buf()));
+    app.route = ActiveRoute::Settings;
+    app.config.capture_source = CaptureSource::Auto;
+    app.ipc = metal_ui::ipc_client::BackgroundDaemonClient::pretending(buffering_auto);
+    app.settings_ui.targets = targets;
+
+    let ctx = egui::Context::default();
+    apply_theme(&ctx);
+    run_frame(&ctx, &mut app, vec![]);
+
+    let combo_pos = find_text_center(&ctx, &mut app, "Auto-Detect • Marvel Rivals")
+        .expect("Target combo should show the detected game in Auto-Detect mode");
+    assert!(
+        find_text_center(&ctx, &mut app, "Detected Marvel Rivals — replay buffer active").is_some(),
+        "Capture Source card should display live auto-detection status"
+    );
+
+    click_at(&ctx, &mut app, combo_pos);
+    assert!(ctx.memory(|m| m.any_popup_open()), "Target dropdown should open");
+    assert!(
+        find_text_center(&ctx, &mut app, "DETECTED GAMES").is_some(),
+        "Known running games should appear under a dedicated DETECTED GAMES section"
+    );
+    assert!(
+        find_text_center(&ctx, &mut app, "OTHER WINDOWS").is_some(),
+        "Non-game windows should appear under OTHER WINDOWS"
+    );
 }
 
 #[test]
