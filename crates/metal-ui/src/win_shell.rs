@@ -2,10 +2,17 @@ use metal_core::config::ToastCorner;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::Duration;
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{BOOL, ERROR_CANCELLED, HANDLE, HWND, RPC_E_CHANGED_MODE};
+use windows::Win32::Foundation::{
+    CloseHandle, GetLastError, BOOL, ERROR_CANCELLED, HANDLE, HWND, RPC_E_CHANGED_MODE,
+};
 use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_CLOAK, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+};
+use windows::Win32::Security::{
+    GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TokenElevation,
+    TokenIntegrityLevel, TOKEN_ELEVATION, TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
 };
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER,
@@ -16,6 +23,10 @@ use windows::Win32::System::DataExchange::{
 };
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 use windows::Win32::System::Ole::{CF_HDROP, CF_UNICODETEXT};
+use windows::Win32::System::Threading::{
+    GetCurrentProcess, OpenProcess, OpenProcessToken, WaitForSingleObject,
+    PROCESS_SYNCHRONIZE,
+};
 use windows::Win32::UI::Shell::{
     FileOpenDialog, IFileOpenDialog, ILCreateFromPathW, IShellItem, SHCreateItemFromParsingName,
     SHOpenFolderAndSelectItems, ShellExecuteW, DROPFILES, FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR,
@@ -325,4 +336,115 @@ pub fn spawn_sibling_daemon() -> Result<(), String> {
         .map_err(|e| format!("Failed to spawn metal-daemon.exe: {e}"))?;
 
     Ok(())
+}
+
+/// High integrity RID (`SECURITY_MANDATORY_HIGH_RID`, Administrator).
+const HIGH_INTEGRITY_RID: u32 = 0x3000;
+
+fn is_token_elevated(token: HANDLE) -> bool {
+    let mut elevation = TOKEN_ELEVATION::default();
+    let mut ret_len = 0u32;
+    let elevated = unsafe {
+        GetTokenInformation(
+            token,
+            TokenElevation,
+            Some((&mut elevation as *mut TOKEN_ELEVATION).cast()),
+            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+            &mut ret_len,
+        )
+    };
+    if elevated.is_ok() && elevation.TokenIsElevated != 0 {
+        return true;
+    }
+
+    let mut label_len = 0u32;
+    let _ = unsafe { GetTokenInformation(token, TokenIntegrityLevel, None, 0, &mut label_len) };
+    if label_len == 0 {
+        return false;
+    }
+    let mut buf = vec![0u8; label_len as usize];
+    let ok = unsafe {
+        GetTokenInformation(
+            token,
+            TokenIntegrityLevel,
+            Some(buf.as_mut_ptr().cast()),
+            label_len,
+            &mut label_len,
+        )
+    };
+    if ok.is_err() || (label_len as usize) < std::mem::size_of::<TOKEN_MANDATORY_LABEL>() {
+        return false;
+    }
+    unsafe {
+        let label = &*(buf.as_ptr().cast::<TOKEN_MANDATORY_LABEL>());
+        let sid = label.Label.Sid;
+        if sid.0.is_null() {
+            return false;
+        }
+        let count_ptr = GetSidSubAuthorityCount(sid);
+        if count_ptr.is_null() || *count_ptr == 0 {
+            return false;
+        }
+        let rid_ptr = GetSidSubAuthority(sid, u32::from(*count_ptr - 1));
+        !rid_ptr.is_null() && *rid_ptr >= HIGH_INTEGRITY_RID
+    }
+}
+
+/// Whether the current UI process is running elevated as Administrator.
+pub fn is_current_process_elevated() -> bool {
+    let mut token = HANDLE::default();
+    unsafe {
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_err() {
+            return false;
+        }
+        let elevated = is_token_elevated(token);
+        let _ = CloseHandle(token);
+        elevated
+    }
+}
+
+/// Launches a fresh elevated copy of this executable via Windows UAC (`ShellExecuteW` `"runas"`),
+/// instructing it to wait for `wait_pid` to exit before acquiring the single-instance mutex.
+pub fn launch_elevated_self(wait_pid: u32) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| format!("current_exe failed: {e}"))?;
+    let exe_str = exe.to_string_lossy();
+    let exe_clean = exe_str.strip_prefix(r"\\?\").unwrap_or(&exe_str);
+    let exe_wide: Vec<u16> = exe_clean.encode_utf16().chain(std::iter::once(0)).collect();
+    let args = format!("--wait-pid {wait_pid}");
+    let args_wide: Vec<u16> = args.encode_utf16().chain(std::iter::once(0)).collect();
+
+    let res = unsafe {
+        ShellExecuteW(
+            None,
+            w!("runas"),
+            PCWSTR(exe_wide.as_ptr()),
+            PCWSTR(args_wide.as_ptr()),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    let code = res.0 as isize;
+    if code <= 32 {
+        let last_err = unsafe { GetLastError() };
+        if code == 5 || last_err == ERROR_CANCELLED {
+            return Err("Administrator restart was cancelled.".into());
+        }
+        return Err(format!("Couldn't restart as Administrator (code {code})."));
+    }
+    Ok(())
+}
+
+/// Waits up to `timeout` for `pid` to exit, used during an Administrator restart handoff so the
+/// previous copy releases its single-instance mutex and tray icon before the new copy starts.
+pub fn wait_for_process_exit(pid: u32, timeout: Duration) {
+    if pid == 0 || pid == std::process::id() {
+        return;
+    }
+    let ms = timeout.as_millis().min(u32::MAX as u128) as u32;
+    unsafe {
+        if let Ok(handle) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
+            let _ = WaitForSingleObject(handle, ms);
+            let _ = CloseHandle(handle);
+        }
+    }
 }

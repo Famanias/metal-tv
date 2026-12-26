@@ -71,6 +71,10 @@ pub struct SettingsUiState {
     pub secret_saved: bool,
     /// Latest live microphone test snapshot for Audio Tracks.
     pub mic_test: MicTestSnapshot,
+    /// Waiting on UAC / daemon shutdown to restart elevated.
+    pub restarting_as_admin: bool,
+    /// Why the last Administrator restart didn't go ahead.
+    pub elevation_error: Option<String>,
 }
 
 impl Default for SettingsUiState {
@@ -85,6 +89,8 @@ impl Default for SettingsUiState {
             secret_draft: Secret::default(),
             secret_saved: false,
             mic_test: MicTestSnapshot::default(),
+            restarting_as_admin: false,
+            elevation_error: None,
         }
     }
 }
@@ -183,6 +189,7 @@ pub enum SettingsAction {
     DriveFavoritesOnly(bool),
     CheckForUpdates,
     InstallUpdate,
+    RestartAsAdmin,
 }
 
 pub const RAIL_W: f32 = 208.0;
@@ -291,7 +298,19 @@ pub fn show_settings(
                     ui.add_space(8.0);
                     show_hud_card(ui, config);
                 }
-                SettingsSection::Hotkeys => show_hotkeys_card(ui, config, status, daemon_online),
+                SettingsSection::Hotkeys => {
+                    if show_hotkeys_card(
+                        ui,
+                        config,
+                        status,
+                        daemon_online,
+                        state.restarting_as_admin,
+                        state.elevation_error.as_deref(),
+                        update_blocker,
+                    ) {
+                        action = SettingsAction::RestartAsAdmin;
+                    }
+                }
                 SettingsSection::Storage => show_storage_card(ui, config, &mut action),
                 SettingsSection::Share => {
                     show_drive_card(ui, drive, &status.drive, daemon_online, config, &mut action);

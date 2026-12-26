@@ -1,12 +1,15 @@
 //! Settings for what works while playing: hotkeys, the microphone and the status HUD.
 
 use super::settings::{card, text_field};
-use crate::theme::{ACCENT_AMBER, BG_CONTROL, STATUS_DANGER, STATUS_LIVE, TEXT_MUTED, TEXT_PRIMARY};
+use crate::theme::{
+    ACCENT_AMBER, ACCENT_TINT, BG_CONTROL, STATUS_DANGER, STATUS_LIVE, TEXT_MUTED, TEXT_PRIMARY,
+};
+use crate::views::elevation_bar::restart_as_admin_button;
 use crate::views::titlebar::format_status_pill;
 use crate::widgets::{
     fit_text, form_row, hint, paint_text_left, segmented, status_pill, toggle_row, CONTROL_H,
 };
-use egui::{vec2, FontId, Pos2, Rect, RichText, Sense, Stroke, Ui};
+use egui::{vec2, CornerRadius, FontId, Frame, Margin, Pos2, Rect, RichText, Sense, Stroke, Ui};
 use metal_core::config::{AppConfig, ToastCorner};
 use metal_core::hotkeys::{key_problem, HotkeyAction};
 use metal_core::models::{CaptureState, CaptureStatus};
@@ -15,18 +18,57 @@ use metal_core::models::{CaptureState, CaptureStatus};
 const GATE_DB: std::ops::RangeInclusive<i32> = -80..=-20;
 const GATE_W: f32 = 300.0;
 
+#[allow(clippy::too_many_arguments)]
 pub fn show_hotkeys_card(
     ui: &mut Ui,
     config: &mut AppConfig,
     status: &CaptureStatus,
     daemon_online: bool,
-) {
+    restarting_as_admin: bool,
+    elevation_error: Option<&str>,
+    blocker: Option<&str>,
+) -> bool {
+    let mut restart_clicked = false;
     card(ui, "HOTKEYS", |ui| {
         form_row(ui, "Status", |ui| {
             let (color, text) = format_status_pill(status, daemon_online, &config.clip_hotkey);
             let max_w = ui.available_width();
             status_pill(ui, color, &text, max_w, false);
         });
+        if daemon_online && !status.daemon_elevated {
+            if let Some(app) = status.elevated_target.as_deref() {
+                ui.add_space(4.0);
+                Frame::new()
+                    .fill(ACCENT_TINT)
+                    .stroke(Stroke::new(1.0_f32, ACCENT_AMBER))
+                    .corner_radius(CornerRadius::same(6))
+                    .inner_margin(Margin::same(12))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(
+                            RichText::new(format!(
+                                "{app} is running as Administrator. Windows blocks standard apps \
+                                 from seeing global hotkeys while it has focus."
+                            ))
+                            .size(12.5)
+                            .color(TEXT_PRIMARY),
+                        );
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            if restart_as_admin_button(
+                                ui,
+                                restarting_as_admin,
+                                blocker,
+                                elevation_error,
+                                true,
+                            ) {
+                                restart_clicked = true;
+                            }
+                        });
+                    });
+                ui.add_space(4.0);
+            }
+        }
         for action in HotkeyAction::ALL {
             form_row(ui, action.label(), |ui| {
                 text_field(ui, action.key_mut(config), 120.0);
@@ -41,6 +83,34 @@ pub fn show_hotkeys_card(
                 }
             });
         }
+        if daemon_online && status.daemon_elevated {
+            form_row(ui, "Permissions", |ui| {
+                let max_w = ui.available_width();
+                status_pill(
+                    ui,
+                    STATUS_LIVE,
+                    "Administrator • Works in Admin games",
+                    max_w,
+                    false,
+                );
+            });
+        } else if daemon_online && status.elevated_target.is_none() {
+            form_row(ui, "Admin Games", |ui| {
+                if restart_as_admin_button(
+                    ui,
+                    restarting_as_admin,
+                    blocker,
+                    elevation_error,
+                    false,
+                ) {
+                    restart_clicked = true;
+                }
+            });
+            hint(
+                ui,
+                "Needed only for games that run as Administrator (such as Marvel Rivals).",
+            );
+        }
         match key_problem(config) {
             Some(problem) => {
                 ui.label(RichText::new(problem).size(12.0).color(STATUS_DANGER));
@@ -51,6 +121,7 @@ pub fn show_hotkeys_card(
             ),
         }
     });
+    restart_clicked
 }
 
 /// Microphone level, with a mark where the noise gate opens.
@@ -123,6 +194,19 @@ pub fn show_mic_card(
                 "Your voice is recorded only while the key is held. Discord and your game still get \
                  the key. Metal TV can't read Discord's setting, so enter the same key here.",
             );
+            if daemon_online && !status.daemon_elevated {
+                if let Some(app) = status.elevated_target.as_deref() {
+                    ui.label(
+                        RichText::new(format!(
+                            "{app} is running as Administrator — Windows is blocking your \
+                             push-to-talk key while it has focus. Restart Metal TV as Administrator \
+                             under Hotkeys."
+                        ))
+                        .size(12.0)
+                        .color(ACCENT_AMBER),
+                    );
+                }
+            }
             hint(
                 ui,
                 "If a game runs as administrator, Windows may hide the key from Metal TV and your \

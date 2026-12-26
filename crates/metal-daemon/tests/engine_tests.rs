@@ -441,3 +441,79 @@ fn the_uploader_is_told_about_a_recording() {
     assert!(!is_recording.load(Ordering::SeqCst));
     engine.stop_replay();
 }
+
+#[test]
+fn elevated_window_target_keeps_hotkey_warning_after_alt_tab_and_clears_when_closed() {
+    let dir = tempdir().unwrap();
+    let (engine, world) = engine(dir.path(), ffmpeg(), |_| {});
+    let mut engine = engine.with_elevation_checks(
+        Box::new(|hwnd| hwnd == 1),
+        Box::new(|_| true),
+    );
+    *world.open.lock().unwrap() = Some(window("Marvel Rivals"));
+    engine.start_replay();
+    assert_eq!(engine.status.elevated_target.as_deref(), Some("Marvel Rivals"));
+
+    // Alt-tabbing to Metal TV (standard user) keeps the warning visible while capturing the game.
+    engine.foreground_changed_with_elevation("metal-ui.exe".into(), 100, false);
+    assert_eq!(engine.status.elevated_target.as_deref(), Some("Marvel Rivals"));
+
+    // When the elevated window closes, the warning clears.
+    *world.open.lock().unwrap() = None;
+    world.alive.store(false, Ordering::SeqCst);
+    tick_until(&mut engine, 10, |e| e.status.state == CaptureState::Idle);
+    assert_eq!(engine.status.elevated_target, None);
+}
+
+#[test]
+fn elevated_daemon_never_reports_blocked_hotkeys() {
+    let dir = tempdir().unwrap();
+    let (mut engine, world) = engine(dir.path(), ffmpeg(), |_| {});
+    engine.status.daemon_elevated = true;
+    let mut engine = engine.with_elevation_checks(
+        Box::new(|_| true),
+        Box::new(|_| true),
+    );
+    *world.open.lock().unwrap() = Some(window("Marvel Rivals"));
+    engine.start_replay();
+    engine.foreground_changed_with_elevation("Marvel-Win64-Shipping.exe".into(), 34832, true);
+    assert_eq!(engine.status.elevated_target, None);
+    engine.stop_replay();
+}
+
+#[test]
+fn display_capture_remembers_elevated_game_until_it_exits_but_not_admin_utilities() {
+    let dir = tempdir().unwrap();
+    let game_alive = Arc::new(AtomicBool::new(true));
+    let game_alive_check = Arc::clone(&game_alive);
+    let (engine, world) = engine(dir.path(), ffmpeg(), |_| {});
+    let mut engine = engine.with_elevation_checks(
+        Box::new(|_| false),
+        Box::new(move |pid| pid == 42 && game_alive_check.load(Ordering::SeqCst)),
+    );
+    *world.open.lock().unwrap() = Some(ResolvedSource {
+        target: CaptureTarget::PrimaryDisplay,
+        label: "Display 1".into(),
+        game: None,
+    });
+    engine.start_replay();
+    assert_eq!(engine.status.elevated_target, None);
+
+    // An elevated utility (not a known game) warns only while focused.
+    engine.foreground_changed_with_elevation(r"C:\Windows\System32\Taskmgr.exe".into(), 99, true);
+    assert_eq!(engine.status.elevated_target.as_deref(), Some("Taskmgr"));
+    engine.foreground_changed_with_elevation("metal-ui.exe".into(), 100, false);
+    assert_eq!(engine.status.elevated_target, None);
+
+    // An elevated known game keeps the warning after Alt-Tab while its PID is alive.
+    engine.foreground_changed_with_elevation("VALORANT-Win64-Shipping.exe".into(), 42, true);
+    assert_eq!(engine.status.elevated_target.as_deref(), Some("VALORANT"));
+    engine.foreground_changed_with_elevation("metal-ui.exe".into(), 100, false);
+    assert_eq!(engine.status.elevated_target.as_deref(), Some("VALORANT"));
+
+    // Once the elevated game exits, the next tick clears the warning.
+    game_alive.store(false, Ordering::SeqCst);
+    engine.tick();
+    assert_eq!(engine.status.elevated_target, None);
+    engine.stop_replay();
+}

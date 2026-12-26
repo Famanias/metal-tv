@@ -6,7 +6,8 @@ use crate::recorder::{
 use crate::process_loopback;
 use crate::screenshot::{Screenshot, SCREENSHOTS_DIR};
 use crate::targets::{
-    is_window_minimized, resolve_capture_source, window_process, Resolution, ResolvedSource,
+    app_name, is_process_alive, is_window_elevated, is_window_minimized, resolve_capture_source,
+    window_process, Resolution, ResolvedSource,
 };
 use crate::voice_app::{find_voice_app, root_process, running_processes, Process};
 use crate::voice_clip::VoiceClip;
@@ -55,6 +56,7 @@ struct Recording {
     session: CaptureSession,
     dest: PathBuf,
     game: String,
+    source: ResolvedSource,
     started: Instant,
 }
 
@@ -63,6 +65,8 @@ type OpenSession = Box<
     dyn Fn(&Engine, &ResolvedSource, CaptureOutputMode) -> Result<(CaptureSession, SourceSize), String>
         + Send,
 >;
+type CheckHwndElevated = Box<dyn Fn(isize) -> bool + Send>;
+type CheckPidAlive = Box<dyn Fn(u32) -> bool + Send>;
 
 /// Decides what to record and when: follows the chosen source, keeps the replay buffer going, and
 /// starts and ends recordings.
@@ -83,9 +87,16 @@ pub struct Engine {
     saving: bool,
     /// Root process of the voice app, 0 while none is running. Open audio streams follow it.
     voice_pid: Arc<AtomicU32>,
+    /// Current foreground window if it is running elevated as Administrator.
+    foreground_elevated: Option<String>,
+    /// Most recent elevated known game seen in the foreground, kept while its PID stays alive so
+    /// Display/Idle warnings remain visible after the user Alt-Tabs to Metal TV.
+    last_elevated_game: Option<(u32, String)>,
     // Replaced in tests, which have no games to capture.
     resolve: Resolve,
     open: OpenSession,
+    is_hwnd_elevated: CheckHwndElevated,
+    is_pid_alive: CheckPidAlive,
 }
 
 /// Everything needed to save a clip or recording without holding the daemon's lock: writing files
@@ -306,11 +317,26 @@ impl Engine {
             retry_at: None,
             saving: false,
             voice_pid: Arc::default(),
+            foreground_elevated: None,
+            last_elevated_game: None,
             resolve,
             open,
+            is_hwnd_elevated: Box::new(is_window_elevated),
+            is_pid_alive: Box::new(is_process_alive),
         };
         engine.watch_voice_app();
         engine
+    }
+
+    /// Replaces the Win32 elevation and process-liveness checks for deterministic tests.
+    pub fn with_elevation_checks(
+        mut self,
+        is_hwnd_elevated: CheckHwndElevated,
+        is_pid_alive: CheckPidAlive,
+    ) -> Self {
+        self.is_hwnd_elevated = is_hwnd_elevated;
+        self.is_pid_alive = is_pid_alive;
+        self
     }
 
     /// Notices the voice app opening, quitting or restarting.
@@ -512,6 +538,58 @@ impl Engine {
             self.status.recording_elapsed_secs = 0;
             self.status.bookmarks = 0;
         }
+        self.sync_elevated_target();
+    }
+
+    /// Updates `status.elevated_target` when the recorder is running as a standard user and an
+    /// Administrator game/window is active, so Windows UIPI hotkey blocks are surfaced clearly.
+    pub fn sync_elevated_target(&mut self) {
+        if self.status.daemon_elevated {
+            self.last_elevated_game = None;
+            self.status.elevated_target = None;
+            return;
+        }
+        if let Some((pid, _)) = &self.last_elevated_game {
+            if !(self.is_pid_alive)(*pid) {
+                self.last_elevated_game = None;
+            }
+        }
+        let elevated_active_window = |source: &ResolvedSource| match source.target {
+            CaptureTarget::Window(hwnd) if (self.is_hwnd_elevated)(hwnd) => {
+                Some(self.game_for(source))
+            }
+            _ => None,
+        };
+        let target_is_window = self
+            .recording
+            .as_ref()
+            .is_some_and(|r| matches!(r.source.target, CaptureTarget::Window(_)))
+            || self
+                .replay
+                .as_ref()
+                .is_some_and(|r| matches!(r.source.target, CaptureTarget::Window(_)));
+
+        let next = self
+            .recording
+            .as_ref()
+            .and_then(|r| elevated_active_window(&r.source))
+            .or_else(|| self.replay.as_ref().and_then(|r| elevated_active_window(&r.source)))
+            .or_else(|| self.foreground_elevated.clone())
+            .or_else(|| {
+                (!target_is_window)
+                    .then(|| self.last_elevated_game.as_ref().map(|(_, name)| name.clone()))
+                    .flatten()
+            });
+
+        if self.status.elevated_target != next {
+            match &next {
+                Some(app) => tracing::warn!(
+                    "{app} is running as Administrator; Windows UIPI blocks global hotkeys while it has focus unless Metal TV also runs as Administrator"
+                ),
+                None => tracing::info!("No Administrator target blocking global hotkeys"),
+            }
+            self.status.elevated_target = next;
+        }
     }
 
     pub fn restart_replay(&mut self) {
@@ -630,6 +708,7 @@ impl Engine {
     pub fn tick(&mut self) -> Option<SaveJob> {
         self.watch_voice_app();
         self.maintain_replay();
+        self.sync_elevated_target();
         let ended = self.recording.as_ref().is_some_and(|r| {
             r.session.source_closed() || r.session.encoder_failure().is_some()
         });
@@ -663,13 +742,33 @@ impl Engine {
         if let Some(replay) = self.replay.take() {
             replay.session.stop();
         }
+        self.sync_state();
     }
 
     /// The front window changed. Forgets the last game when something else comes forward, or
     /// later clips of the desktop would still be named after it.
     pub fn foreground_changed(&mut self, exe: String) {
-        self.status.active_game = self.detector.lookup_exe(&exe).map(str::to_string);
+        self.foreground_changed_with_elevation(exe, 0, false);
+    }
+
+    /// Updates foreground game identity and Administrator elevation state when focus changes.
+    pub fn foreground_changed_with_elevation(&mut self, exe: String, pid: u32, elevated: bool) {
+        let known_game = self.detector.lookup_exe(&exe).map(str::to_string);
+        self.foreground_elevated = elevated.then(|| {
+            known_game
+                .clone()
+                .unwrap_or_else(|| app_name(&exe, &exe))
+        });
+        if elevated {
+            if let Some(game) = &known_game {
+                if pid != 0 {
+                    self.last_elevated_game = Some((pid, game.clone()));
+                }
+            }
+        }
+        self.status.active_game = known_game;
         self.status.active_exe = Some(exe);
+        self.sync_elevated_target();
     }
 
     pub fn start_recording(&mut self, game_override: Option<String>) -> Result<IpcResponse, String> {
@@ -694,6 +793,7 @@ impl Engine {
             session,
             dest,
             game,
+            source,
             started: Instant::now(),
         });
         self.sync_state();

@@ -62,6 +62,14 @@ pub fn format_status_pill(
 
     match status.state {
         CaptureState::Buffering => {
+            if !status.daemon_elevated {
+                if let Some(app) = status.elevated_target.as_deref() {
+                    return (
+                        ACCENT_AMBER,
+                        format!("Hotkeys Blocked • {app} (Admin)"),
+                    );
+                }
+            }
             let source = status
                 .active_source_label
                 .as_deref()
@@ -87,20 +95,27 @@ pub fn format_status_pill(
             let msg = status.last_error.as_deref().unwrap_or("Capture Error");
             (STATUS_DANGER, msg.to_string())
         }
-        CaptureState::Idle if status.waiting_for.is_some() => (
-            ACCENT_AMBER,
-            format!(
-                "Waiting for {}",
-                status.waiting_for.as_deref().unwrap_or("the app")
-            ),
-        ),
-        CaptureState::Idle => (
-            ACCENT_AMBER,
-            format!(
-                "Replay Ready • {clip_hotkey} ({}s RAM)",
-                status.buffer_seconds
-            ),
-        ),
+        CaptureState::Idle => {
+            if !status.daemon_elevated {
+                if let Some(app) = status.elevated_target.as_deref() {
+                    return (
+                        ACCENT_AMBER,
+                        format!("Hotkeys Blocked • {app} (Admin)"),
+                    );
+                }
+            }
+            if let Some(waiting) = status.waiting_for.as_deref() {
+                (ACCENT_AMBER, format!("Waiting for {waiting}"))
+            } else {
+                (
+                    ACCENT_AMBER,
+                    format!(
+                        "Replay Ready • {clip_hotkey} ({}s RAM)",
+                        status.buffer_seconds
+                    ),
+                )
+            }
+        }
     }
 }
 
@@ -210,7 +225,19 @@ pub fn show_titlebar(
                             }
                         });
                         if !ui.memory(|m| m.is_popup_open(menu)) {
-                            pill.on_hover_text("Choose what to capture");
+                            let tip = if daemon_online && !status.daemon_elevated {
+                                if let Some(app) = status.elevated_target.as_deref() {
+                                    format!(
+                                        "Windows blocks hotkeys while {app} runs as Administrator. \
+                                         Click to change source, or restart Metal TV as Administrator."
+                                    )
+                                } else {
+                                    "Choose what to capture".to_string()
+                                }
+                            } else {
+                                "Choose what to capture".to_string()
+                            };
+                            pill.on_hover_text(tip);
                         }
                     }
                 }

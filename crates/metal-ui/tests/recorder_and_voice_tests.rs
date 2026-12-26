@@ -4,13 +4,17 @@ use metal_core::models::{
     AudioDeviceTarget, CaptureState, CaptureStatus, CaptureTargets, VoiceAppTarget, VoiceStatus,
 };
 use metal_daemon::ipc_server::run_ipc_server;
-use metal_ui::ipc_client::{replace_other_version, shut_down_recorder, DaemonIpcClient};
-use metal_ui::theme::apply_theme;
-use metal_ui::views::ingame_settings::show_mic_card;
+use metal_ui::ipc_client::{
+    replace_mismatched_recorder, replace_other_version, shut_down_recorder, DaemonIpcClient,
+};
+use metal_ui::theme::{apply_theme, ACCENT_AMBER, STATUS_DANGER, STATUS_LIVE};
+use metal_ui::views::elevation_bar::show_elevation_bar;
+use metal_ui::views::ingame_settings::{show_hotkeys_card, show_mic_card};
 use metal_ui::views::settings::{
     selected_mic_label, selected_voice_app_label, voice_state_label, AUTO_DETECT_VOICE_LABEL,
     DEFAULT_MIC_LABEL,
 };
+use metal_ui::views::titlebar::format_status_pill;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -210,4 +214,131 @@ fn voice_command_says_why_it_cannot_listen() {
     let text = shown(&mut config);
     assert!(text.contains("Turn on the Microphone track to use this.") && !text.contains(error));
     assert!(config.voice_clip, "the choice is kept for when the microphone is back on");
+}
+
+#[test]
+fn elevated_ui_replaces_standard_recorder_once_recording_stops() {
+    let pipe = format!(r"\\.\pipe\metal-tv-elev-test-{}", uuid::Uuid::new_v4().simple());
+    let client = DaemonIpcClient::new(pipe.clone());
+    let recording = Arc::new(AtomicBool::new(true));
+    let spawn_fake = |elevated: bool| {
+        let (pipe, recording) = (pipe.clone(), Arc::clone(&recording));
+        std::thread::spawn(move || {
+            run_ipc_server(&pipe, Arc::default(), |req| match req {
+                IpcRequest::Ping => IpcResponse::Pong {
+                    version: env!("CARGO_PKG_VERSION").into(),
+                },
+                IpcRequest::GetStatus => IpcResponse::Status {
+                    status: Box::new(CaptureStatus {
+                        state: if recording.load(Ordering::SeqCst) {
+                            CaptureState::Recording
+                        } else {
+                            CaptureState::Buffering
+                        },
+                        daemon_elevated: elevated,
+                        ..CaptureStatus::default()
+                    }),
+                },
+                _ => IpcResponse::Ok,
+            });
+        });
+    };
+
+    let started = AtomicUsize::new(0);
+    let start_elevated = || {
+        started.fetch_add(1, Ordering::SeqCst);
+        spawn_fake(true);
+        Ok(())
+    };
+    let is_elevated = || match client.send(&IpcRequest::GetStatus) {
+        Ok(IpcResponse::Status { status }) => status.daemon_elevated,
+        other => panic!("{other:?}"),
+    };
+
+    // Start a non-elevated recorder of the SAME version while recording.
+    spawn_fake(false);
+    assert!(!is_elevated());
+    assert!(!replace_mismatched_recorder(&client, true, start_elevated));
+    assert!(!is_elevated(), "never interrupts an active recording");
+
+    // Once recording stops, the elevated UI replaces it with an elevated recorder.
+    recording.store(false, Ordering::SeqCst);
+    assert!(replace_mismatched_recorder(&client, true, start_elevated));
+    assert!(is_elevated());
+
+    // Subsequent check succeeds without restarting again.
+    assert!(replace_mismatched_recorder(&client, true, start_elevated));
+    assert_eq!(started.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn admin_game_warning_appears_in_status_pill_banner_and_hotkeys_card() {
+    let blocked = CaptureStatus {
+        state: CaptureState::Buffering,
+        clip_hotkey_ok: true,
+        daemon_elevated: false,
+        elevated_target: Some("Marvel Rivals".into()),
+        active_source_label: Some("Marvel Rivals".into()),
+        ..CaptureStatus::default()
+    };
+    let (color, text) = format_status_pill(&blocked, true, "F8");
+    assert_eq!(color, ACCENT_AMBER);
+    assert_eq!(text, "Hotkeys Blocked • Marvel Rivals (Admin)");
+
+    // Recording pill still stays red so an active recording is never hidden.
+    let recording_blocked = CaptureStatus {
+        state: CaptureState::Recording,
+        recording_elapsed_secs: 75,
+        ..blocked.clone()
+    };
+    let (rec_color, rec_text) = format_status_pill(&recording_blocked, true, "F8");
+    assert_eq!(rec_color, STATUS_DANGER);
+    assert!(rec_text.contains("Recording • 01:15"));
+
+    // Once elevated, the status pill returns to live green Replay Active.
+    let elevated = CaptureStatus {
+        daemon_elevated: true,
+        elevated_target: None,
+        ..blocked.clone()
+    };
+    let (live_color, live_text) = format_status_pill(&elevated, true, "F8");
+    assert_eq!(live_color, STATUS_LIVE);
+    assert!(live_text.contains("Replay Active • F8"));
+
+    let collect_text = |output: egui::FullOutput| -> String {
+        output
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+
+    // Hotkeys card + elevation bar show actionable Administrator warning when blocked.
+    let mut config = AppConfig::default();
+    let ctx = egui::Context::default();
+    apply_theme(&ctx);
+    let out = ctx.run(egui::RawInput::default(), |ctx| {
+        show_elevation_bar(ctx, &blocked, true, "F8", None, false, None, None);
+        egui::CentralPanel::default().show(ctx, |ui| {
+            show_hotkeys_card(ui, &mut config, &blocked, true, false, None, None);
+        });
+    });
+    let rendered = collect_text(out);
+    assert!(rendered.contains("Marvel Rivals"));
+    assert!(rendered.contains("Restart as Administrator"));
+
+    // When elevated, the banner stays hidden and Hotkeys card shows Administrator badge.
+    let out_elev = ctx.run(egui::RawInput::default(), |ctx| {
+        show_elevation_bar(ctx, &elevated, true, "F8", None, false, None, None);
+        egui::CentralPanel::default().show(ctx, |ui| {
+            show_hotkeys_card(ui, &mut config, &elevated, true, false, None, None);
+        });
+    });
+    let rendered_elev = collect_text(out_elev);
+    assert!(rendered_elev.contains("Administrator • Works in Admin games"));
+    assert!(!rendered_elev.contains("Restart as Administrator"));
 }

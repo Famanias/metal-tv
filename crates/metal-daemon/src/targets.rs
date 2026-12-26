@@ -4,15 +4,19 @@ use metal_core::games::GameDetector;
 use metal_core::models::{CaptureSource, CaptureTargets, DisplayTarget, WindowTarget};
 use std::path::Path;
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{BOOL, CloseHandle, HWND, LPARAM, RECT};
+use windows::Win32::Foundation::{BOOL, CloseHandle, HANDLE, HWND, LPARAM, RECT};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::Graphics::Gdi::{
     EnumDisplayDevicesW, EnumDisplayMonitors, GetMonitorInfoW, DISPLAY_DEVICEW, HDC, HMONITOR,
     MONITORINFOEXW,
 };
+use windows::Win32::Security::{
+    GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TokenElevation,
+    TokenIntegrityLevel, TOKEN_ELEVATION, TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
+};
 use windows::Win32::System::Threading::{
-    OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
-    PROCESS_QUERY_LIMITED_INFORMATION,
+    GetCurrentProcess, GetExitCodeProcess, OpenProcess, OpenProcessToken,
+    QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetClassNameW, GetWindowLongW, GetWindowRect, GetWindowTextLengthW,
@@ -362,6 +366,119 @@ pub fn window_process(hwnd: isize) -> Option<u32> {
     (pid != 0).then_some(pid)
 }
 
+/// High integrity RID (`SECURITY_MANDATORY_HIGH_RID`, Administrator).
+const HIGH_INTEGRITY_RID: u32 = 0x3000;
+/// Win32 `STILL_ACTIVE` exit code for a running process.
+const STILL_ACTIVE: u32 = 259;
+
+/// Checks whether a Win32 access token is elevated (Administrator / High integrity or above).
+fn is_token_elevated(token: HANDLE) -> bool {
+    let mut elevation = TOKEN_ELEVATION::default();
+    let mut ret_len = 0u32;
+    let ok = unsafe {
+        GetTokenInformation(
+            token,
+            TokenElevation,
+            Some((&mut elevation as *mut TOKEN_ELEVATION).cast()),
+            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+            &mut ret_len,
+        )
+    };
+    if ok.is_ok() && elevation.TokenIsElevated != 0 {
+        return true;
+    }
+
+    let mut label_len = 0u32;
+    let _ = unsafe { GetTokenInformation(token, TokenIntegrityLevel, None, 0, &mut label_len) };
+    if label_len == 0 {
+        return false;
+    }
+    let mut buf = vec![0u8; label_len as usize];
+    let ok = unsafe {
+        GetTokenInformation(
+            token,
+            TokenIntegrityLevel,
+            Some(buf.as_mut_ptr().cast()),
+            label_len,
+            &mut label_len,
+        )
+    };
+    if ok.is_err() || (label_len as usize) < std::mem::size_of::<TOKEN_MANDATORY_LABEL>() {
+        return false;
+    }
+    unsafe {
+        let label = &*(buf.as_ptr().cast::<TOKEN_MANDATORY_LABEL>());
+        let sid = label.Label.Sid;
+        if sid.0.is_null() {
+            return false;
+        }
+        let count_ptr = GetSidSubAuthorityCount(sid);
+        if count_ptr.is_null() || *count_ptr == 0 {
+            return false;
+        }
+        let rid_ptr = GetSidSubAuthority(sid, u32::from(*count_ptr - 1));
+        !rid_ptr.is_null() && *rid_ptr >= HIGH_INTEGRITY_RID
+    }
+}
+
+/// Whether the current process is running elevated as Administrator.
+pub fn is_current_process_elevated() -> bool {
+    let mut token = HANDLE::default();
+    unsafe {
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_err() {
+            return false;
+        }
+        let elevated = is_token_elevated(token);
+        let _ = CloseHandle(token);
+        elevated
+    }
+}
+
+/// Whether `pid` is verified to be running elevated as Administrator.
+/// Returns `false` when token access is denied so protected non-admin games never false-positive.
+pub fn is_process_elevated(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    unsafe {
+        let Ok(proc_handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+            return false;
+        };
+        let mut token = HANDLE::default();
+        let elevated = if OpenProcessToken(proc_handle, TOKEN_QUERY, &mut token).is_ok() {
+            let result = is_token_elevated(token);
+            let _ = CloseHandle(token);
+            result
+        } else {
+            false
+        };
+        let _ = CloseHandle(proc_handle);
+        elevated
+    }
+}
+
+/// Whether the process owning `hwnd` is running elevated as Administrator.
+pub fn is_window_elevated(hwnd: isize) -> bool {
+    window_process(hwnd).is_some_and(is_process_elevated)
+}
+
+/// Whether `pid` is still running.
+pub fn is_process_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    unsafe {
+        let Ok(proc_handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+            return false;
+        };
+        let mut exit_code = 0u32;
+        let alive =
+            GetExitCodeProcess(proc_handle, &mut exit_code).is_ok() && exit_code == STILL_ACTIVE;
+        let _ = CloseHandle(proc_handle);
+        alive
+    }
+}
+
 fn window_source(w: &WindowTarget, detector: &GameDetector, prefix: &str) -> ResolvedSource {
     let game = detector
         .lookup_exe(&w.exe)
@@ -428,4 +545,19 @@ pub fn find_running_game(detector: &GameDetector) -> Option<ResolvedSource> {
         .iter()
         .find(|w| w.is_known_game && !is_minimized(w))
         .map(|w| window_source(w, detector, "Auto • "))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn process_elevation_and_liveness_helpers_handle_own_and_invalid_pids() {
+        let own = std::process::id();
+        assert!(is_process_alive(own));
+        assert!(!is_process_alive(0));
+        assert_eq!(is_process_elevated(own), is_current_process_elevated());
+        assert!(!is_process_elevated(0));
+        assert!(!is_window_elevated(0));
+    }
 }

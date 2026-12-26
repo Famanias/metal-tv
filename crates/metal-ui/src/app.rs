@@ -16,6 +16,7 @@ use crate::views::add_clip_modal::{show_add_clip_modal, AddClipAction};
 use crate::views::collection_modal::{show_collection_modal, AddingToCollection, CollectionAction};
 use crate::views::delete_modal::{show_delete_modal, DeleteModalAction};
 use crate::views::details::{add_tag, known_spelling, note_id, show_details, ClipEdit};
+use crate::views::elevation_bar::{show_elevation_bar, ElevationBarAction};
 use crate::views::empty_state::{show_empty_state, EmptyStateAction};
 use crate::views::jobs::{show_jobs_strip, show_quit_modal, JobAction, QuitModalAction};
 use crate::views::library::{
@@ -27,12 +28,12 @@ use crate::views::settings::{
     show_settings, show_settings_rail, SettingsAction, SettingsSection, SettingsUiState, RAIL_W,
 };
 use crate::views::storage_modal::{show_storage_modal, StorageModalAction};
-use crate::updates::{install_blocker, recorder_running, Updates};
+use crate::updates::{install_blocker, recorder_running, stop_recorder, Updates};
 use crate::views::titlebar::{show_titlebar, TitlebarAction, TitlebarPage};
 use crate::views::update_bar::{show_update_bar, UpdateBarAction};
 use crate::views::viewer::{show_viewer, ViewerAction, ViewerState};
 use crate::win_shell::{
-    copy_text_to_clipboard, open_url, pick_folder_dialog,
+    copy_text_to_clipboard, launch_elevated_self, open_url, pick_folder_dialog,
     reveal_in_explorer, spawn_sibling_daemon,
 };
 use crate::window_resize::handle_window_resize;
@@ -152,6 +153,8 @@ pub struct MetalApp {
     pub tray: TrayHandle,
     pub updates: Updates,
     pub window: Option<WindowMemory>,
+    elevation_rx: Option<std::sync::mpsc::Receiver<Result<(), String>>>,
+    dismissed_elevated_target: Option<String>,
 }
 
 impl MetalApp {
@@ -232,6 +235,8 @@ impl MetalApp {
                 Updates::from_release_feed()
             },
             window: None,
+            elevation_rx: None,
+            dismissed_elevated_target: None,
         };
         if let Some(backup) = unreadable {
             app.settings_ui.feedback_message = Some(format!(
@@ -955,6 +960,63 @@ impl MetalApp {
         }
     }
 
+    fn begin_elevated_restart(&mut self) {
+        if self.elevation_rx.is_some() {
+            return;
+        }
+        if let Some(why) = install_blocker(self.status.state, self.jobs.busy()) {
+            self.settings_ui.elevation_error = Some(why.into());
+            return;
+        }
+        self.settings_ui.elevation_error = None;
+        self.settings_ui.restarting_as_admin = true;
+        let stop_daemon = self.ipc.is_enabled();
+        let wait_pid = std::process::id();
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.elevation_rx = Some(rx);
+        std::thread::spawn(move || {
+            let res = if stop_daemon {
+                let client = DaemonIpcClient::default();
+                stop_recorder(|r| client.send(r), recorder_running, Duration::from_secs(30))
+                    .and_then(|()| launch_elevated_self(wait_pid))
+            } else {
+                launch_elevated_self(wait_pid)
+            };
+            let _ = tx.send(res);
+        });
+    }
+
+    fn poll_elevation_restart(&mut self, ctx: &egui::Context) {
+        if self.status.elevated_target.as_deref() != self.dismissed_elevated_target.as_deref()
+            && self.dismissed_elevated_target.is_some()
+        {
+            self.dismissed_elevated_target = None;
+        }
+        self.settings_ui.restarting_as_admin = self.elevation_rx.is_some();
+        let Some(rx) = &self.elevation_rx else {
+            return;
+        };
+        let result = match rx.try_recv() {
+            Ok(res) => res,
+            Err(TryRecvError::Empty) => {
+                ctx.request_repaint_after(Duration::from_millis(100));
+                return;
+            }
+            Err(TryRecvError::Disconnected) => Err("Administrator restart failed.".into()),
+        };
+        self.elevation_rx = None;
+        self.settings_ui.restarting_as_admin = false;
+        match result {
+            Ok(()) => self.quit(ctx),
+            Err(e) => {
+                self.settings_ui.elevation_error = Some(e);
+                if self.ipc.is_enabled() {
+                    let _ = spawn_sibling_daemon();
+                }
+            }
+        }
+    }
+
     pub fn render_ui(&mut self, ctx: &egui::Context) {
         self.poll_daemon();
         self.guard_quit(ctx);
@@ -985,6 +1047,7 @@ impl MetalApp {
             }
         }
         self.poll_updates(ctx);
+        self.poll_elevation_restart(ctx);
         self.sync_mic_test(ctx);
 
         let open_clip = match &self.route {
@@ -1057,6 +1120,24 @@ impl MetalApp {
         }
 
         let blocker = install_blocker(self.status.state, self.jobs.busy());
+        match show_elevation_bar(
+            ctx,
+            &self.status,
+            self.daemon_online,
+            &self.config.clip_hotkey,
+            self.dismissed_elevated_target.as_deref(),
+            self.settings_ui.restarting_as_admin,
+            blocker,
+            self.settings_ui.elevation_error.as_deref(),
+        ) {
+            ElevationBarAction::RestartAsAdmin => self.begin_elevated_restart(),
+            ElevationBarAction::Dismiss => {
+                self.dismissed_elevated_target = self.status.elevated_target.clone();
+                self.settings_ui.elevation_error = None;
+            }
+            ElevationBarAction::None => {}
+        }
+
         match show_update_bar(ctx, &self.updates, blocker) {
             UpdateBarAction::Install => self.updates.begin_install(),
             UpdateBarAction::Later => self.updates.dismissed = true,
@@ -1266,6 +1347,7 @@ impl MetalApp {
                         }
                         SettingsAction::CheckForUpdates => self.updates.check_now(),
                         SettingsAction::InstallUpdate => self.updates.begin_install(),
+                        SettingsAction::RestartAsAdmin => self.begin_elevated_restart(),
                         SettingsAction::SaveAndSync => {
                             let mut save_res = self
                                 .config
