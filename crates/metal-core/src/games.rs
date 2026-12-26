@@ -24,10 +24,14 @@ impl GameDetector {
     }
 
     pub fn lookup_exe(&self, exe_or_path: &str) -> Option<&str> {
-        let file_name = Path::new(exe_or_path)
+        let trimmed = exe_or_path.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let file_name = Path::new(trimmed)
             .file_name()
             .and_then(|s| s.to_str())
-            .unwrap_or(exe_or_path)
+            .unwrap_or(trimmed)
             .to_ascii_lowercase();
         self.by_exe.get(&file_name).map(String::as_str)
     }

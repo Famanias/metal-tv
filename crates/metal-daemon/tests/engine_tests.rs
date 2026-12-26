@@ -441,3 +441,67 @@ fn the_uploader_is_told_about_a_recording() {
     assert!(!is_recording.load(Ordering::SeqCst));
     engine.stop_replay();
 }
+
+#[test]
+fn auto_detect_switches_replay_when_another_game_becomes_active() {
+    let dir = tempdir().unwrap();
+    let (mut engine, world) = engine(dir.path(), ffmpeg(), |c| {
+        c.capture_source = CaptureSource::Auto;
+        c.auto_capture_games = true;
+    });
+    *world.open.lock().unwrap() = Some(ResolvedSource {
+        target: CaptureTarget::Window(101),
+        label: "Auto • Minecraft".into(),
+        game: Some("Minecraft".into()),
+    });
+    engine.start_replay();
+    assert_eq!(engine.status.state, CaptureState::Buffering);
+    assert_eq!(
+        engine.status.active_source_label.as_deref(),
+        Some("Auto • Minecraft")
+    );
+    assert_eq!(world.captures_started.load(Ordering::SeqCst), 1);
+
+    // Another game launches or takes foreground while the first window stays open.
+    *world.open.lock().unwrap() = Some(ResolvedSource {
+        target: CaptureTarget::Window(202),
+        label: "Auto • Marvel Rivals".into(),
+        game: Some("Marvel Rivals".into()),
+    });
+    engine.tick();
+    assert_eq!(world.captures_started.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        engine.status.active_source_label.as_deref(),
+        Some("Auto • Marvel Rivals")
+    );
+
+    // Briefly minimizing the only open game (resolve returns Waiting) keeps the buffer alive.
+    *world.open.lock().unwrap() = None;
+    engine.tick();
+    assert_eq!(engine.status.state, CaptureState::Buffering);
+    assert_eq!(world.captures_started.load(Ordering::SeqCst), 2);
+    engine.stop_replay();
+}
+
+#[test]
+fn one_pixel_odd_size_jitter_does_not_restart_replay() {
+    let dir = tempdir().unwrap();
+    let (mut engine, world) = engine(dir.path(), ffmpeg(), |_| {});
+    *world.open.lock().unwrap() = Some(window("Marvel Rivals"));
+    engine.start_replay();
+    assert_eq!(world.captures_started.load(Ordering::SeqCst), 1);
+
+    // Mirrors DWM reporting 1920x1079 vs 1920x1080 even-rounded encoder dims.
+    world.size.set(160, 89);
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_millis(3400) {
+        engine.tick();
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(
+        world.captures_started.load(Ordering::SeqCst),
+        1,
+        "1px odd rounding difference must not restart and wipe the replay buffer"
+    );
+    engine.stop_replay();
+}

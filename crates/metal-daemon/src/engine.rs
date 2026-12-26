@@ -605,9 +605,34 @@ impl Engine {
             return;
         }
 
+        // In Auto-Detect mode, switch cleanly if another game opens or takes the foreground.
+        // Keep the current replay alive when resolve returns Waiting (e.g. sole game minimized).
+        let current_target = replay.source.target;
+        if self.config.capture_source == CaptureSource::Auto
+            && self.config.auto_capture_games
+            && !self.saving
+        {
+            if let Resolution::Ready(next) =
+                (self.resolve)(&self.config.capture_source, &self.detector)
+            {
+                if next.target != current_target {
+                    tracing::info!(
+                        "Switching auto-capture from {} to {}",
+                        replay.source.label,
+                        next.label
+                    );
+                    self.restart_replay();
+                    return;
+                }
+            }
+        }
+
         // A resized source is scaled to fit. If it stays that way, start over at its real size.
+        // Ignore 1-pixel differences caused by odd-dimension rounding for even-sized H.264 frames.
         let size = replay.size.get();
-        if size == replay.started_size {
+        let same_size = size.0.abs_diff(replay.started_size.0) <= 1
+            && size.1.abs_diff(replay.started_size.1) <= 1;
+        if same_size {
             replay.resized = None;
         } else {
             match replay.resized {
