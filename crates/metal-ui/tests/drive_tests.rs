@@ -126,7 +126,13 @@ impl Setup {
                 IpcRequest::Ping => IpcResponse::Pong { version: env!("CARGO_PKG_VERSION").into() },
                 IpcRequest::GetStatus => {
                     let drive = status.lock().unwrap().clone();
-                    IpcResponse::Status { status: Box::new(CaptureStatus { drive, ..Default::default() }) }
+                    IpcResponse::Status {
+                        status: Box::new(CaptureStatus {
+                            drive,
+                            daemon_elevated: metal_ui::win_shell::is_current_process_elevated(),
+                            ..Default::default()
+                        }),
+                    }
                 }
                 IpcRequest::DriveChanged
                 | IpcRequest::UploadClip { .. }

@@ -662,24 +662,35 @@ fn hears_natural_and_accented_variants_with_zero_false_alarms() {
     feed(&noise_bg(&paused, 0.316), |s| voice.hear(s, 2));
     assert_eq!(count(&heard), 1, "should hear command with pause after Metal");
 
-    // Near-miss negatives (including "a metal clip" and "clip it"/"clip dot") must never trigger.
-    for phrase in [
-        "clip that",
-        "clip it",
-        "clip dot",
-        "a metal clip",
-        "the metal clip",
-        "bro clip that",
-        "bro clip it",
-        "little clip hat",
-        "the metal door",
-        "metal click that",
-        "we need metal for the wall",
-    ] {
-        for gain in [0.316_f32, 6.0] {
-            let spoken = say(0, 2, phrase).unwrap();
-            feed(&noise_bg(&spoken, gain), |s| voice.hear(s, 2));
-            assert_eq!(count(&heard), 0, "false alarm on '{phrase}' at gain {gain}");
+    // Near-miss negatives (including "a metal clip" and "clip it"/"clip dot") must never trigger
+    // across either installed English voice (voice ordering differs between Win 11 and Server 2025).
+    for speaker in 0..2 {
+        if say(speaker, 2, "clip that").is_err() {
+            continue;
+        }
+        for phrase in [
+            "clip that",
+            "clip it",
+            "clip dot",
+            "click that",
+            "a metal clip",
+            "the metal clip",
+            "bro clip that",
+            "bro clip it",
+            "little clip hat",
+            "the metal door",
+            "metal hit that",
+            "we need metal for the wall",
+        ] {
+            for gain in [0.316_f32, 6.0] {
+                let spoken = say(speaker, 2, phrase).unwrap();
+                feed(&noise_bg(&spoken, gain), |s| voice.hear(s, 2));
+                assert_eq!(
+                    count(&heard),
+                    0,
+                    "false alarm on voice {speaker} '{phrase}' at gain {gain}"
+                );
+            }
         }
     }
 }

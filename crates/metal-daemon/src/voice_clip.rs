@@ -55,26 +55,27 @@ const MIN_AFTER_TALK_WORD: f32 = 0.25;
 ///
 /// "little clip that" is left out on purpose: SAPI frequently prefers it over real fast or loud
 /// "metal clip that" utterances.
-const DECOYS: [&str; 7] = [
-    "little|middle|mental|medical|better slip|chip|click|grip|kit|hit|get|look that|back|at|it|dot",
-    "metal slip|chip|click|grip|kit|hit|get|look that|back|at|it|dot",
+const DECOYS: [&str; 8] = [
+    "little|middle|mental|medical|better slip|chip|click|grip|kit|hit|get|look that|back|at|it|dat|dot",
+    "metal slip|chip|click|grip|kit|hit|get|look that|back|at|it|dat|dot",
     "little clip hat",
     "metal clip|clips",
     "a|the|my metal clip|clips",
     "a|the|my metal clip|pipe|door on|and|is hit|that|it",
-    "clip that|it|dot",
+    "clip that|it|dat|dot",
+    "you|bro|yo|dude|please|can|just|go|hey clip that|it|dat|dot",
 ];
 
 /// After-talk decoys (`* <phrase>`). Uses specific lead-in words before "clip that" instead of a
 /// bare `* clip that|it`, because a bare wildcard swallows shouted or noisy "metal, clip that".
 const DECOYS_AFTER_TALK: [&str; 7] = [
-    "little|middle|mental|medical|better slip|chip|click|grip|kit|hit|get|look that|back|at|it|dot",
-    "metal slip|chip|click|grip|kit|hit|get|look that|back|at|it|dot",
+    "little|middle|mental|medical|better slip|chip|click|grip|kit|hit|get|look that|back|at|it|dat|dot",
+    "metal slip|chip|click|grip|kit|hit|get|look that|back|at|it|dat|dot",
     "little clip hat",
     "metal clip|clips",
     "a|the|my metal clip|clips",
     "a|the|my metal clip|pipe|door on|and|is hit|that|it",
-    "you|bro|yo|dude|please|can|just|go|hey clip that|it|dot",
+    "you|bro|yo|dude|please|can|just|go|hey clip that|it|dat|dot",
 ];
 
 /// Conditions raw 48 kHz microphone blocks into clean 16 kHz mono PCM in SAPI's optimal loudness
@@ -491,6 +492,9 @@ fn recognize(
                     let after_talk =
                         rule == COMMAND_AFTER_TALK && accept_after_talk(confidence, &word_confs);
                     if rule == COMMAND || after_talk {
+                        tracing::debug!(
+                            "Voice command accepted (rule {rule}, conf {confidence:.2}, words {word_confs:?})"
+                        );
                         heard(confidence);
                     } else if rule == COMMAND_AFTER_TALK {
                         // Never log recognized words (privacy rule); numeric stats only.
