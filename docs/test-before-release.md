@@ -57,7 +57,7 @@ Use clips you can miss for tests that delete or rename.
 
 - [ ] **B1. Choose what to capture**
   1. In the library, click the status next to the logo.
-  - **Expect:** a menu with **Auto-Detect Active Game Window**, your open windows and your displays.
+  - **Expect:** a menu with **Auto-Detect Active Game Window**, a **DETECTED GAMES** section when a game is open, your other open windows, and your displays. Settings > **Capture & Video** also shows a live **Status** row and **Auto-Detect • `<Game>`**.
   2. Pick another open window.
   - **Expect:** within a few seconds the status names that window.
   3. Wait ten seconds, press F8, and open the new clip.
@@ -95,8 +95,8 @@ Use clips you can miss for tests that delete or rename.
 Set the capture target to **Auto-Detect Active Game Window** first (see B1).
 
 - [ ] **C1. The four keys**
-  1. Start a game and play for a minute. Press F8.
-  - **Expect:** a "Clip Saved" message in the game.
+  1. Start a game and play for a minute. If the game runs as Administrator (e.g. Marvel Rivals), check for the amber **Hotkeys Blocked • `<Game>` (Admin)** pill and top banner, click **Restart as Administrator**, and approve UAC first. Press F8.
+  - **Expect:** after restarting as Administrator (if needed), Settings > **Hotkeys** shows **Administrator** and F8 shows a "Clip Saved" message in the game.
   2. Press F7.
   - **Expect:** "Screenshot Saved", with the picture in the **Screenshots** folder inside your save folder.
   3. Press F9, play for 30 seconds, press F10, play on for 10 seconds, and press F9 again.
@@ -144,7 +144,7 @@ Set the capture target to **Auto-Detect Active Game Window** first (see B1).
 
 - [ ] **C7. "Metal, clip that"**
   1. In Settings > **Audio Tracks**, turn on **Say "Metal, clip that" to Save a Clip**, and click **Save Settings**.
-  2. While replay is active in a game, say it ten times with 15 seconds in between—calmly, quietly, and shouted—including with **Noise Gate** turned on. Do it once with sound on speakers and once with a headset.
+  2. While replay is active in a game, let the mic sit through normal room noise and mouse/keyboard clicks for 30 seconds, then say `"Metal, clip that"` or `"Metal, clip it"` ten times with 15 seconds in between—calmly, quietly, and shouted—including with **Noise Gate** turned on. Do it once with sound on speakers and once with a headset.
   - **Expect:** "Clip Saved" each time. Write down how many of the ten worked.
   3. Play and talk for an hour without saying it.
   - **Expect:** no clips by themselves.

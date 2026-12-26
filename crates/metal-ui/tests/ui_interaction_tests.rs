@@ -912,11 +912,22 @@ fn audio_tracks_mic_test_records_plays_back_replays_and_auto_stops() {
     run_frame(&ctx, &mut app, vec![]);
     assert_eq!(app.mic_test.phase(), MicTestPhase::Idle);
 
+    let wait_until = |ctx: &egui::Context, app: &mut MetalApp, cond: fn(&MetalApp) -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            run_frame(ctx, app, vec![]);
+            if cond(app) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        run_frame(ctx, app, vec![]);
+    };
+
     // 1. Clicking "Test Mic" starts recording on the selected input (default = None).
     let test_btn = find_text_center(&ctx, &mut app, "Test Mic").expect("Test Mic should render");
     click_at(&ctx, &mut app, test_btn);
-    std::thread::sleep(Duration::from_millis(40));
-    run_frame(&ctx, &mut app, vec![]);
+    wait_until(&ctx, &mut app, |a| a.settings_ui.mic_test.heard_signal);
     assert_eq!(app.mic_test.phase(), MicTestPhase::Recording);
     assert_eq!(app.mic_test.device_id(), None);
     assert!(app.settings_ui.mic_test.heard_signal);
@@ -936,8 +947,7 @@ fn audio_tracks_mic_test_records_plays_back_replays_and_auto_stops() {
     assert!(find_text_center(&ctx, &mut app, "Playing back your microphone test...").is_some());
 
     // 3. When playback completes, Play Again appears so the user can listen again.
-    std::thread::sleep(Duration::from_millis(110));
-    run_frame(&ctx, &mut app, vec![]);
+    wait_until(&ctx, &mut app, |a| a.mic_test.phase() == MicTestPhase::Idle);
     assert_eq!(app.mic_test.phase(), MicTestPhase::Idle);
     assert!(app.mic_test.has_recording());
     let replay_btn =
@@ -975,8 +985,7 @@ fn audio_tracks_mic_test_records_plays_back_replays_and_auto_stops() {
     run_frame(&ctx, &mut app, vec![]);
     let test_btn = find_text_center(&ctx, &mut app, "Test Mic").expect("Test Mic should render");
     click_at(&ctx, &mut app, test_btn);
-    std::thread::sleep(Duration::from_millis(40));
-    run_frame(&ctx, &mut app, vec![]);
+    wait_until(&ctx, &mut app, |a| a.settings_ui.mic_test.error.is_some());
     assert_eq!(app.mic_test.phase(), MicTestPhase::Idle);
     assert!(
         find_text_center(&ctx, &mut app, "Selected microphone is disconnected.").is_some(),
