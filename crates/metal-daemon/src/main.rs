@@ -203,6 +203,7 @@ fn main() {
     let mut engine = Engine::new(config.clone(), status, ffmpeg.clone());
     engine.cloud_state = Some(state_path.clone());
     let is_recording = Arc::clone(&engine.is_recording);
+    let webcam = Arc::clone(&engine.webcam);
     let state = Arc::new(Mutex::new(engine));
 
     // Start the replay buffer immediately so F8 works as soon as the daemon launches.
@@ -329,7 +330,17 @@ fn main() {
                         spawn_toast(&st.config, "Recording Didn't Start", &e, key, true);
                     }
                 }
-                DaemonEvent::Hotkey(HotkeyAction::ToggleWebcam) => {}
+                DaemonEvent::Hotkey(HotkeyAction::ToggleWebcam) => {
+                    let on = st.webcam.toggle_pause();
+                    let (title, detail) = match on {
+                        Some(true) => ("Webcam On", "Your webcam is recorded again"),
+                        Some(false) => ("Webcam Off", "Your webcam isn't recorded"),
+                        None => ("Webcam Is Off", "Turn it on in Settings first"),
+                    };
+                    tracing::info!("{title}");
+                    let key = &st.config.webcam_hotkey;
+                    spawn_toast(&st.config, title, detail, key, on.is_none());
+                }
                 DaemonEvent::SaveFinished { replay, error } => {
                     st.finish_save(replay, error);
                     st.sync_state();
@@ -438,6 +449,7 @@ fn main() {
                 st.status.resolution = config.resolution;
                 st.config = *config;
                 st.mic.configure(&st.config);
+                st.webcam.configure(&st.config);
                 listen_for_command(&st, &ev_tx_ipc);
                 hud.sync(&st.config);
                 uploads.tell(News::Settings(Box::new(st.config.clone())));
@@ -487,6 +499,7 @@ fn main() {
         }
     });
 
+    webcam.shut_down();
     uploader.finish();
     if let Ok(mut el) = event_loop.lock() {
         el.stop();

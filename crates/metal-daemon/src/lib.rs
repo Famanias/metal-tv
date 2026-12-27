@@ -15,5 +15,6 @@ pub mod uploader;
 pub mod voice_app;
 pub mod voice_clip;
 pub mod wasapi;
+pub mod webcam;
 pub mod wgc;
 pub mod win_events;
