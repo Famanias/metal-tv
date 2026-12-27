@@ -17,7 +17,9 @@ fn a_recycled_file_is_whole_and_can_be_restored() {
 
     let in_bin = recycle(&video).unwrap();
     assert!(!video.exists());
-    assert!(in_bin.to_string_lossy().contains("$Recycle.Bin"), "{in_bin:?}");
+    // Older drives have it in capitals.
+    let place = in_bin.to_string_lossy().to_lowercase();
+    assert!(place.contains("$recycle.bin"), "{in_bin:?}");
     assert_eq!(std::fs::read(&in_bin).unwrap(), b"clip");
 
     // `$R…` is the file, `$I…` the note of where it came from.
