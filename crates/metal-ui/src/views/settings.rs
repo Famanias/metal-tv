@@ -72,6 +72,8 @@ pub struct SettingsUiState {
     pub secret_saved: bool,
     /// Latest live microphone test snapshot for Audio Tracks.
     pub mic_test: MicTestSnapshot,
+    /// The voice command knows the player's own voice.
+    pub voice_taught: bool,
     /// Waiting on UAC / daemon shutdown to restart elevated.
     pub restarting_as_admin: bool,
     /// Why the last Administrator restart didn't go ahead.
@@ -90,6 +92,7 @@ impl Default for SettingsUiState {
             secret_draft: Secret::default(),
             secret_saved: false,
             mic_test: MicTestSnapshot::default(),
+            voice_taught: false,
             restarting_as_admin: false,
             elevation_error: None,
         }
@@ -299,6 +302,9 @@ pub enum SettingsAction {
     RefreshTargets,
     ToggleMicTest,
     ReplayMicTest,
+    TeachVoice,
+    StopTeaching,
+    ForgetVoice,
     RemoveShareSecret,
     ConnectDrive,
     CancelDrive,
@@ -421,7 +427,7 @@ pub fn show_settings(
                 SettingsSection::AudioTracks => {
                     show_audio_tracks_card(ui, config, state, status, daemon_online, &mut action);
                     ui.add_space(8.0);
-                    show_mic_card(ui, config, status, daemon_online);
+                    show_mic_card(ui, config, state, status, daemon_online, &mut action);
                     ui.add_space(8.0);
                     show_hud_card(ui, config);
                 }
@@ -869,6 +875,10 @@ fn show_mic_test_row(
             MicTestPhase::Idle => "Test Mic",
             MicTestPhase::Recording => "Stop & Play",
             MicTestPhase::Playing => "Stop Playback",
+            MicTestPhase::Teaching => {
+                hint(ui, "In use for teaching your voice.");
+                return;
+            }
         };
         if secondary_button(ui, button_label).clicked() {
             *action = SettingsAction::ToggleMicTest;
@@ -896,6 +906,7 @@ fn show_mic_test_row(
                 );
                 ui.label(RichText::new(time_text).font(mono(11.5)).color(TEXT_SECONDARY));
             }
+            MicTestPhase::Teaching => {}
             MicTestPhase::Idle => {
                 if mic_test.has_recording {
                     if secondary_button(ui, "Play Again").clicked() {
@@ -978,7 +989,7 @@ fn show_mic_test_row(
                     );
                 }
             }
-            MicTestPhase::Idle => {}
+            MicTestPhase::Idle | MicTestPhase::Teaching => {}
         }
     }
 }

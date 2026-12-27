@@ -694,3 +694,56 @@ fn hears_natural_and_accented_variants_with_zero_false_alarms() {
         }
     }
 }
+
+#[test]
+fn a_taught_voice_is_used_as_soon_as_it_is_saved() {
+    use metal_core::voice_match::{print_path, Lesson, Teacher};
+    let Ok(_) = say(0, 0, COMMAND) else {
+        println!("SKIPPED: no English computer voice");
+        return;
+    };
+    let mut teacher = Teacher::default();
+    for (speed, text) in
+        [(0, COMMAND), (1, COMMAND), (-2, COMMAND), (2, "Metal clip that"), (0, "Metal clip that!")]
+    {
+        teacher.hear(&say(0, speed, text).unwrap(), 2);
+    }
+    for sentence in ORDINARY {
+        teacher.hear(&say(0, 0, sentence).unwrap(), 2);
+    }
+    assert_eq!(teacher.lesson(), Lesson::Done);
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = print_path(&dir.path().join("config.toml"));
+    let voice = Arc::new(VoiceClip::default());
+    voice.set_print_path(path.clone());
+    let (tx, heard) = channel();
+    let start = || {
+        let tx = tx.clone();
+        voice.configure(&config(|_| {}), move || {
+            let _ = tx.send(Instant::now());
+        });
+    };
+    start();
+    teacher.take().unwrap().save(&path).unwrap();
+    assert!(voice.needs_restart(), "a voice was taught");
+    start();
+    assert!(!voice.needs_restart());
+
+    for text in [COMMAND, "Nice shot! Metal, clip that", "oh my god, metal, clip that"] {
+        for speed in [-1, 0, 2] {
+            feed(&say(0, speed, text).unwrap(), |s| voice.hear(s, 2));
+            assert_eq!(count(&heard), 1, "{text} at speed {speed}");
+        }
+    }
+    let close = ["better get that", "bro clip that", "a metal clip", "the metal door", "let me get that"];
+    for texts in [&ORDINARY[..], &close] {
+        for text in texts {
+            feed(&say(0, 1, text).unwrap(), |s| voice.hear(s, 2));
+        }
+        assert_eq!(count(&heard), 0, "one of {texts:?}");
+    }
+
+    std::fs::remove_file(&path).unwrap();
+    assert!(voice.needs_restart(), "back to Windows' speech recognition");
+}

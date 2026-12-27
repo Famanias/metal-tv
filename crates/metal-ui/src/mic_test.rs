@@ -6,6 +6,7 @@
 //! logged, or sent, and the buffer is wiped when switching devices or leaving Audio Tracks.
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use metal_core::voice_match::{Lesson, Teacher, VoicePrint};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Once};
 use std::thread::{self, JoinHandle};
@@ -48,6 +49,8 @@ pub enum MicTestPhase {
     Idle,
     Recording,
     Playing,
+    /// Learning the voice command. Nothing is kept to play back.
+    Teaching,
 }
 
 /// Short mono recording kept only in RAM while the user stays on Audio Tracks.
@@ -78,6 +81,8 @@ pub struct MicTestSnapshot {
     pub playback_secs: f32,
     pub has_recording: bool,
     pub error: Option<String>,
+    /// How far teaching the voice command is, also once it's over.
+    pub lesson: Option<Lesson>,
 }
 
 impl Default for MicTestSnapshot {
@@ -91,6 +96,7 @@ impl Default for MicTestSnapshot {
             playback_secs: 0.0,
             has_recording: false,
             error: None,
+            lesson: None,
         }
     }
 }
@@ -102,7 +108,6 @@ impl MicTestSnapshot {
 }
 
 /// Smoothed meter levels and captured audio shared between worker threads and the UI thread.
-#[derive(Debug)]
 pub struct MeterState {
     level_db: f32,
     peak_db: f32,
@@ -114,6 +119,7 @@ pub struct MeterState {
     finished: bool,
     error: Option<String>,
     last_tick: Instant,
+    teacher: Option<Teacher>,
 }
 
 impl MeterState {
@@ -129,6 +135,7 @@ impl MeterState {
             finished: false,
             error: None,
             last_tick: now,
+            teacher: None,
         }
     }
 
@@ -166,6 +173,12 @@ impl MeterState {
     pub fn push_recorded(&mut self, sample_rate: u32, mono: &[f32], now: Instant) -> bool {
         let rate = sample_rate.max(8_000);
         self.sample_rate = rate;
+        if let Some(teacher) = &mut self.teacher {
+            teacher.hear(&resample_mono(mono, rate, 48_000), 1);
+            let over = matches!(teacher.lesson(), Lesson::Done | Lesson::Failed);
+            self.push_db(peak_to_db(mono.iter().fold(0.0, |m, s| m.max(s.abs()))), now);
+            return over;
+        }
         let max_samples = (rate as f32 * MAX_RECORD_SECS) as usize;
         let room = max_samples.saturating_sub(self.samples.len());
         let take = mono.len().min(room);
@@ -773,6 +786,9 @@ pub struct MicTester {
     active: Option<ActiveWorker>,
     recorded: Option<RecordedAudio>,
     last_error: Option<String>,
+    /// How the last lesson ended, and what came of it.
+    lesson: Option<Lesson>,
+    learned: Option<VoicePrint>,
 }
 
 impl Default for MicTester {
@@ -802,12 +818,30 @@ impl MicTester {
             active: None,
             recorded: None,
             last_error: None,
+            lesson: None,
+            learned: None,
         }
     }
 
     /// Starts recording a new test on `device_id` (`None` = Windows Default Input).
     pub fn start_recording(&mut self, device_id: Option<String>) {
+        self.start(device_id, MicTestPhase::Recording, None);
+    }
+
+    /// Starts teaching the voice command on `device_id`.
+    pub fn start_teaching(&mut self, device_id: Option<String>) {
+        self.start(device_id, MicTestPhase::Teaching, Some(Teacher::default()));
+    }
+
+    /// The voice that was just learned, once.
+    pub fn take_learned(&mut self) -> Option<VoicePrint> {
+        self.learned.take()
+    }
+
+    fn start(&mut self, device_id: Option<String>, phase: MicTestPhase, teacher: Option<Teacher>) {
         self.stop_worker_only();
+        self.lesson = None;
+        self.learned = None;
         self.recorded = None;
         self.last_error = None;
         let normalized = device_id
@@ -815,10 +849,12 @@ impl MicTester {
             .filter(|id| !id.is_empty());
         self.device_id = normalized.clone();
         let stop = Arc::new(AtomicBool::new(false));
-        let state = Arc::new(Mutex::new(MeterState::new(Instant::now())));
+        let mut meter = MeterState::new(Instant::now());
+        meter.teacher = teacher;
+        let state = Arc::new(Mutex::new(meter));
         let handle = (self.capture)(normalized, Arc::clone(&stop), Arc::clone(&state));
         self.active = Some(ActiveWorker {
-            phase: MicTestPhase::Recording,
+            phase,
             stop,
             state,
             handle: Some(handle),
@@ -883,6 +919,8 @@ impl MicTester {
         self.recorded = None;
         self.last_error = None;
         self.device_id = None;
+        self.lesson = None;
+        self.learned = None;
     }
 
     fn stop_worker_only(&mut self) {
@@ -905,6 +943,19 @@ impl MicTester {
         match completed_phase {
             Some(MicTestPhase::Recording) => {
                 self.stop_recording_and_play();
+            }
+            Some(MicTestPhase::Teaching) => {
+                if let Some(mut worker) = self.active.take() {
+                    if let Some(handle) = worker.handle.take() {
+                        let _ = handle.join();
+                    }
+                    let mut st = worker.state.lock().unwrap();
+                    self.last_error = st.error.take();
+                    if let Some(teacher) = st.teacher.as_mut() {
+                        self.lesson = self.last_error.is_none().then(|| teacher.lesson());
+                        self.learned = teacher.take();
+                    }
+                }
             }
             Some(MicTestPhase::Playing) => {
                 if let Some(mut worker) = self.active.take() {
@@ -932,6 +983,15 @@ impl MicTester {
                     playback_secs: 0.0,
                     has_recording: false,
                     error: None,
+                    lesson: None,
+                },
+                MicTestPhase::Teaching => MicTestSnapshot {
+                    phase: MicTestPhase::Teaching,
+                    level_db: st.level_db,
+                    peak_db: st.peak_db,
+                    heard_signal: st.heard_signal,
+                    lesson: st.teacher.as_ref().map(Teacher::lesson),
+                    ..MicTestSnapshot::default()
                 },
                 MicTestPhase::Playing => {
                     let total = self.recorded.as_ref().map_or(0.0, RecordedAudio::duration_secs);
@@ -945,6 +1005,7 @@ impl MicTester {
                         playback_secs: st.playback_secs.min(total),
                         has_recording: true,
                         error: None,
+                        lesson: None,
                     }
                 }
                 MicTestPhase::Idle => MicTestSnapshot::default(),
@@ -960,6 +1021,7 @@ impl MicTester {
             playback_secs: 0.0,
             has_recording: self.recorded.is_some(),
             error: self.last_error.clone(),
+            lesson: self.lesson,
         }
     }
 
@@ -980,7 +1042,10 @@ impl MicTester {
     }
 
     pub fn has_state(&self) -> bool {
-        self.active.is_some() || self.recorded.is_some() || self.last_error.is_some()
+        self.active.is_some()
+            || self.recorded.is_some()
+            || self.last_error.is_some()
+            || self.lesson.is_some()
     }
 }
 

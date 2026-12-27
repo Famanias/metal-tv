@@ -39,6 +39,7 @@ use crate::win_shell::{
 use crate::window_resize::handle_window_resize;
 use metal_cloud::state::{state_path, CloudState};
 use metal_core::config::{default_config_path, AppConfig};
+use metal_core::voice_match::print_path;
 use metal_core::edit::{
     blur_presets_path, load_blur_presets, original_is_shareable, save_blur_presets, BlurPreset,
     EditList,
@@ -245,6 +246,7 @@ impl MetalApp {
             ));
             app.route = ActiveRoute::Settings;
         }
+        app.settings_ui.voice_taught = print_path(&app.config_path).exists();
         match load_blur_presets(&blur_presets_path(&app.config_path)) {
             Ok(presets) => app.blur_presets = presets,
             Err(_) => {
@@ -1421,10 +1423,23 @@ impl MetalApp {
                             MicTestPhase::Recording => {
                                 self.mic_test.stop_recording_and_play();
                             }
-                            MicTestPhase::Playing => {
+                            MicTestPhase::Playing | MicTestPhase::Teaching => {
                                 self.mic_test.stop_playback();
                             }
                         },
+                        SettingsAction::TeachVoice => {
+                            self.mic_test.start_teaching(self.config.mic_device_id.clone());
+                        }
+                        SettingsAction::StopTeaching => self.mic_test.reset(),
+                        SettingsAction::ForgetVoice => {
+                            self.mic_test.reset();
+                            let forgotten = std::fs::remove_file(print_path(&self.config_path));
+                            if let Err(e) = forgotten {
+                                self.settings_ui.feedback_message =
+                                    Some(format!("Couldn't forget your voice: {e}"));
+                            }
+                            self.settings_ui.voice_taught = print_path(&self.config_path).exists();
+                        }
                         SettingsAction::ReplayMicTest => {
                             self.mic_test.start_playback();
                         }
@@ -1633,6 +1648,13 @@ impl MetalApp {
         }
 
         self.settings_ui.mic_test = self.mic_test.poll_snapshot();
+        // The recorder notices the new file by itself.
+        if let Some(voice) = self.mic_test.take_learned() {
+            if let Err(e) = voice.save(&print_path(&self.config_path)) {
+                self.settings_ui.feedback_message = Some(format!("Couldn't save your voice: {e}"));
+            }
+            self.settings_ui.voice_taught = print_path(&self.config_path).exists();
+        }
         if self.settings_ui.mic_test.is_busy() {
             ctx.request_repaint_after(Duration::from_millis(33));
         }

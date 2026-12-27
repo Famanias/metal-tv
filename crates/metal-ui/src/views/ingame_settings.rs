@@ -1,18 +1,21 @@
 //! Settings for what works while playing: hotkeys, the microphone and the status HUD.
 
-use super::settings::{card, text_field};
+use super::settings::{card, text_field, SettingsAction, SettingsUiState};
+use crate::mic_test::{MicTestPhase, MicTestSnapshot};
 use crate::theme::{
     ACCENT_AMBER, ACCENT_TINT, BG_CONTROL, STATUS_DANGER, STATUS_LIVE, TEXT_MUTED, TEXT_PRIMARY,
 };
 use crate::views::elevation_bar::restart_as_admin_button;
 use crate::views::titlebar::format_status_pill;
 use crate::widgets::{
-    fit_text, form_row, hint, paint_text_left, segmented, status_pill, toggle_row, CONTROL_H,
+    fit_text, form_row, hint, paint_text_left, secondary_button, segmented, status_pill, toggle_row,
+    CONTROL_H,
 };
 use egui::{vec2, CornerRadius, FontId, Frame, Margin, Pos2, Rect, RichText, Sense, Stroke, Ui};
 use metal_core::config::{AppConfig, ToastCorner};
 use metal_core::hotkeys::{key_problem, HotkeyAction};
 use metal_core::models::{CaptureState, CaptureStatus};
+use metal_core::voice_match::{Lesson, Teacher};
 
 /// Range of the noise gate and of the meter under it, so the two line up.
 const GATE_DB: std::ops::RangeInclusive<i32> = -80..=-20;
@@ -152,8 +155,10 @@ fn level_bar(ui: &mut Ui, db: Option<i32>, threshold: i32) {
 pub fn show_mic_card(
     ui: &mut Ui,
     config: &mut AppConfig,
+    state: &SettingsUiState,
     status: &CaptureStatus,
     daemon_online: bool,
+    action: &mut SettingsAction,
 ) {
     card(ui, "MICROPHONE", |ui| {
         toggle_row(ui, "Noise Gate", &mut config.noise_gate);
@@ -238,11 +243,77 @@ pub fn show_mic_card(
             ),
             _ => hint(
                 ui,
-                "Listens while a replay is running, on this PC and in English only. With \
-                 push-to-talk, hold the key while you say it.",
+                "Listens while a replay is running, only on this PC. With push-to-talk, hold the \
+                 key while you say it.",
             ),
         }
+        if listening {
+            show_teaching(ui, &state.mic_test, state.voice_taught, action);
+        }
     });
+}
+
+/// Teaching the voice command how the player says it.
+fn show_teaching(
+    ui: &mut Ui,
+    mic: &MicTestSnapshot,
+    taught: bool,
+    action: &mut SettingsAction,
+) {
+    let teaching = mic.phase == MicTestPhase::Teaching;
+    form_row(ui, "Your Voice", |ui| {
+        let label = match (teaching, taught) {
+            (true, _) => "Cancel",
+            (false, true) => "Teach Again",
+            (false, false) => "Teach It Your Voice",
+        };
+        if secondary_button(ui, label).clicked() {
+            *action =
+                if teaching { SettingsAction::StopTeaching } else { SettingsAction::TeachVoice };
+        }
+        if taught && !teaching && secondary_button(ui, "Forget My Voice").clicked() {
+            *action = SettingsAction::ForgetVoice;
+        }
+    });
+    let (color, text) = match mic.lesson {
+        Some(Lesson::Phrase(heard)) => (
+            ACCENT_AMBER,
+            format!(
+                "Say \"Metal, clip that\" the way you would in a game, then wait a moment. \
+                 {} of {}",
+                heard + 1,
+                Teacher::PHRASES
+            ),
+        ),
+        Some(Lesson::OtherTalk(seconds)) => (
+            ACCENT_AMBER,
+            format!(
+                "Good. Now talk about anything else, such as your last match, so it learns what \
+                 to ignore. {seconds} seconds left"
+            ),
+        ),
+        Some(Lesson::Done) => {
+            (STATUS_LIVE, "It knows your voice now. Start a replay and try it.".into())
+        }
+        Some(Lesson::Failed) => (
+            STATUS_DANGER,
+            "That didn't work. Say it the same way each time, and don't say it while talking \
+             about something else."
+                .into(),
+        ),
+        None if taught => (
+            TEXT_MUTED,
+            "Listens for your voice. Only a description of how it sounds is saved, on this PC."
+                .into(),
+        ),
+        None => (
+            TEXT_MUTED,
+            "If it doesn't hear you well, teach it how you say it. Works with any accent and \
+             takes half a minute."
+                .into(),
+        ),
+    };
+    ui.label(RichText::new(text).size(12.0).color(color));
 }
 
 pub fn show_hud_card(ui: &mut Ui, config: &mut AppConfig) {
