@@ -122,7 +122,7 @@ Set the capture target to **Auto-Detect Active Game Window** first (see B1).
   1. In Settings > **Sound**, turn on **Voice Chat** and **Microphone**, pick your **Voice App** (or leave **Auto-Detect**), pick your **Input Device** from your available microphones, click **Test Mic**, speak into your mic, and click **Stop & Play**, then click **Save Settings**.
   - **Expect:** the **Mic Test** meter moves as you speak, plays your recorded voice back through your speakers/headphones when you click **Stop & Play**, and lets you click **Play Again**.
   2. Play during a voice call (Discord, TeamSpeak, Zoom, or another app you chose). Talk, let a friend talk, and press F8.
-  3. Open the clip. Under **AUDIO TRACKS**, mute all but one track, and play. Do that for each track.
+  3. Open the clip. With the sounds at the bottom, mute all but one track, and play. Do that for each track.
   - **Expect:** **Game Audio** has only the game, **Voice Chat** only your friend, and **Microphone** only the microphone you picked.
 
 - [ ] **C4. A long recording**
@@ -237,7 +237,7 @@ Set the capture target to **Auto-Detect Active Game Window** first (see B1).
   - **Expect:** the same frame, with that part covered.
 
 - [ ] **D6. Everything is remembered**
-  1. Open a clip. Under **AUDIO TRACKS**, mute the microphone and turn the game down. Drag a trim handle, and type something at "Add a note".
+  1. Open a clip. With the sounds at the bottom, mute the microphone and turn the game down. Drag a trim handle, and type something at "Add a note".
   2. Straight away click the X, then **Confirm**.
   3. Open Metal TV and the same clip.
   - **Expect:** mute, volume, trim and note are as you left them.
