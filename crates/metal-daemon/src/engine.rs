@@ -1,3 +1,4 @@
+use crate::camera::open_camera;
 use crate::events;
 use crate::mic::{GatedMic, MicControl};
 use crate::recorder::{
@@ -12,6 +13,7 @@ use crate::targets::{
 use crate::voice_app::{find_voice_app, root_process, running_processes, Process};
 use crate::voice_clip::VoiceClip;
 use crate::wasapi::{AudioSource, WasapiAudioCapture};
+use crate::webcam::{Webcam, WithWebcam};
 use crate::wgc::{CaptureTarget, SourceSize, WgcCapture};
 use chrono::Utc;
 use metal_cloud::state::CloudState;
@@ -76,6 +78,7 @@ pub struct Engine {
     pub ffmpeg: Option<FfmpegPaths>,
     pub detector: GameDetector,
     pub mic: Arc<MicControl>,
+    pub webcam: Arc<Webcam>,
     pub voice_clip: Arc<VoiceClip>,
     /// For the uploader, which must not hold the engine up by asking it.
     pub is_recording: Arc<AtomicBool>,
@@ -306,6 +309,7 @@ impl Engine {
         let mut engine = Self {
             detector: GameDetector::from_embedded(&config.custom_game_exes),
             mic: MicControl::new(&config),
+            webcam: Webcam::new(&config, Box::new(open_camera)),
             voice_clip: Arc::default(),
             is_recording: Arc::default(),
             cloud_state: None,
@@ -746,7 +750,7 @@ impl Engine {
         None
     }
 
-    /// Current status, with the buffer's fill level and the microphone up to date.
+    /// Current status, with the buffer's fill level, the microphone and the webcam up to date.
     pub fn current_status(&mut self) -> CaptureStatus {
         let mic_on =
             self.config.mic_enabled && (self.replay.is_some() || self.recording.is_some());
@@ -756,6 +760,7 @@ impl Engine {
             (true, false) => MicState::Muted,
             (true, true) => MicState::Live,
         };
+        self.status.webcam = self.webcam.status();
         self.status.voice_clip_error = self.voice_clip.error();
         if let Some(replay) = &self.replay {
             self.status.buffer_fragments = replay.session.fragment_count();
@@ -869,7 +874,7 @@ fn open_real_session(
         .collect();
     let session = CaptureSession::start(
         paths,
-        Box::new(video),
+        Box::new(WithWebcam::new(video, Arc::clone(&engine.webcam))),
         audio,
         engine.status.encoder,
         engine.config.resolution,

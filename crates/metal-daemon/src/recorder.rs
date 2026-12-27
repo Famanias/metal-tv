@@ -2,7 +2,7 @@ use crate::pipe_feeder::{DropOldestQueue, OutboundNamedPipe};
 use crate::ring_buffer::{FragmentRingBuffer, RingError};
 use crate::screenshot::Frame;
 use metal_core::models::{EncoderKind, ResolutionPreset, SessionEvent, TrackKind};
-use metal_core::traits::{AudioBackend, CaptureBackend};
+use metal_core::traits::{AudioBackend, CaptureBackend, Patch};
 use metal_ffmpeg::discovery::FfmpegPaths;
 use metal_ffmpeg::fmp4::{Fmp4Event, Fmp4Parser};
 use metal_ffmpeg::job_object::JobObject;
@@ -142,6 +142,9 @@ impl ReplayHandle {
     }
 }
 
+/// The newest frame, together with what the webcam covers in it.
+type Latest = Arc<Mutex<Option<(Arc<Vec<u8>>, Option<Arc<Patch>>)>>>;
+
 pub struct CaptureSession {
     stop: Arc<AtomicBool>,
     /// Set when the video source is gone (its window closed).
@@ -152,7 +155,7 @@ pub struct CaptureSession {
     last_log: Arc<Mutex<String>>,
     epoch: Arc<OnceLock<Instant>>,
     size: (u32, u32),
-    latest: Arc<Mutex<Option<Arc<Vec<u8>>>>>,
+    latest: Latest,
     _job: JobObject,
     child: Mutex<Option<Child>>,
     handles: Vec<JoinHandle<()>>,
@@ -222,7 +225,7 @@ impl CaptureSession {
         // Time zero for every track: the moment FFmpeg starts reading video.
         let epoch: Arc<OnceLock<Instant>> = Arc::new(OnceLock::new());
         let size = (pipe_cfg.width, pipe_cfg.height);
-        let latest: Arc<Mutex<Option<Arc<Vec<u8>>>>> = Arc::default();
+        let latest = Latest::default();
         let mut handles = Vec::new();
 
         let log = Arc::clone(&last_log);
@@ -260,7 +263,8 @@ impl CaptureSession {
                     break;
                 }
                 let frame = Arc::new(frame);
-                *latest_vcap.lock().unwrap() = Some(Arc::clone(&frame));
+                let covered = video.take_covered().map(Arc::new);
+                *latest_vcap.lock().unwrap() = Some((Arc::clone(&frame), covered));
                 if vq_prod.push(Arc::clone(&frame)) {
                     owed += 1;
                 } else if owed > 0 && vq_prod.try_push(frame) {
@@ -340,10 +344,14 @@ impl CaptureSession {
         self.epoch.get().map_or(Duration::ZERO, Instant::elapsed)
     }
 
-    /// The newest captured picture.
+    /// The newest captured picture, as a screenshot shows it.
     pub fn latest_frame(&self) -> Option<Frame> {
-        let bgra = self.latest.lock().unwrap().clone()?;
+        let (mut bgra, covered) = self.latest.lock().unwrap().clone()?;
         let (width, height) = self.size;
+        if let Some(covered) = covered {
+            let picture = Arc::make_mut(&mut bgra);
+            covered.restore(picture, width);
+        }
         Some(Frame { width, height, bgra })
     }
 
