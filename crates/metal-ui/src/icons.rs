@@ -35,6 +35,7 @@ pub enum VectorIcon {
     ExternalLink,
     Refresh,
     VideoCam,
+    Webcam,
     Sliders,
     Keyboard,
     HardDrive,
@@ -179,6 +180,13 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: VectorIcon, color: 
         VectorIcon::VideoCam => {
             boxed(2.5, 6.0, 15.5, 18.0, 2.0);
             closed(&[(15.5, 11.0), (21.5, 7.5), (21.5, 16.5), (15.5, 13.0)]);
+        }
+        // A lens on a stand, unlike `VideoCam`, which stands for recording.
+        VectorIcon::Webcam => {
+            painter.circle_stroke(at(12.0, 9.5), 7.0 * unit, stroke);
+            painter.circle_stroke(at(12.0, 9.5), 2.5 * unit, stroke);
+            path(&[(12.0, 16.5), (12.0, 21.0)]);
+            path(&[(7.0, 21.0), (17.0, 21.0)]);
         }
         VectorIcon::Play => solid(&[(7.0, 4.0), (20.0, 12.0), (7.0, 20.0)]),
         VectorIcon::Pause => {

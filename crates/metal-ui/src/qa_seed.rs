@@ -4,7 +4,8 @@ use chrono::{Duration, Utc};
 use metal_cloud::state::{AccountState, CloudClip, CloudState};
 use metal_core::library::FsLibraryStore;
 use metal_core::models::{
-    AudioTrack, CaptureStatus, ClipMetadata, DriveActivity, DriveStatus, SessionEvent,
+    AudioTrack, CaptureState, CaptureStatus, ClipMetadata, DriveActivity, DriveStatus,
+    SessionEvent, WebcamStatus, WebcamTarget,
 };
 use metal_core::traits::LibraryStore;
 use std::path::Path;
@@ -137,6 +138,22 @@ pub fn show_qa_drive(app: &mut MetalApp, state: &str, ctx: &egui::Context) {
         };
         app.drive.connect(&app.secrets, ctx);
     }
+}
+
+/// Shows the webcam in use, with cameras that don't exist. Opens none.
+pub fn show_qa_webcam(app: &mut MetalApp) {
+    app.settings_ui.targets.webcams = ["Example HD Webcam", "Example Virtual Camera"]
+        .map(|name| WebcamTarget { id: name.into(), name: name.into() })
+        .into();
+    app.config.webcam_enabled = true;
+    app.ipc = BackgroundDaemonClient::pretending(CaptureStatus {
+        state: CaptureState::Buffering,
+        active_source_label: Some("Auto • VALORANT".into()),
+        clip_hotkey_ok: true,
+        record_hotkey_ok: true,
+        webcam: WebcamStatus::On,
+        ..Default::default()
+    });
 }
 
 fn write_placeholder_thumb(path: &Path, accent: [u8; 3]) -> Result<(), String> {

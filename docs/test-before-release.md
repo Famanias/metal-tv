@@ -155,6 +155,49 @@ Set the capture target to **Auto-Detect Active Game Window** first (see B1).
   1. Note the game's frame rate at the same spot three times: with Metal TV closed, with it open, and with **Show Status While Playing** on.
   - **Expect:** hardly any difference. Write down the three numbers.
 
+- [ ] **C9. Webcam in a clip and a recording**
+  1. Go to Settings > **Capture & Video** and find the **WEBCAM** box. Turn on **Record Webcam**, pick your **Camera**, drag the box to the top left, and click **Save Settings**.
+  2. Start a game.
+  - **Expect:** the camera's light is on, a small webcam icon shows next to the gear at the top right, and **Status** in the **WEBCAM** box says "On, and part of your clips".
+  3. Wait a minute while you move and talk, and press F8. Then record for 30 seconds with F9.
+  4. Open the clip and the recording.
+  - **Expect:** you're at the top left in both, the size you chose, not stretched, and your lips match your voice.
+
+- [ ] **C10. Move the webcam while the replay runs**
+  1. While a game is open, drag the box to another corner in Settings, drag one of its corners to make it bigger, and click **Save Settings**. Wait 10 seconds and press F8.
+  - **Expect:** in the clip, the webcam goes from the old place to the new one. The part from before you moved it is still there.
+
+- [ ] **C11. Webcam hotkey**
+  1. In Settings > **Hotkeys**, enter a key at **Turn Webcam Off / On**, such as F6, and click **Save Settings**.
+  2. In the game, press it, wait 10 seconds, and press it again. Wait 10 seconds and press F8.
+  - **Expect:** the camera's light and the webcam icon go off and on again. In the clip, you're gone for those 10 seconds and the game goes on.
+
+- [ ] **C12. Webcam in screenshots**
+  1. With **Show in Screenshots** off, press F7 in the game.
+  - **Expect:** the screenshot shows the game without you, also where the webcam is in clips.
+  2. Turn **Show in Screenshots** on, click **Save Settings**, and press F7 again.
+  - **Expect:** you're in the screenshot.
+
+- [ ] **C13. Webcam unplugged.** Only with a camera on a cable.
+  1. During a recording, unplug the camera, wait 10 seconds, and plug it in again. Wait another 20 seconds and stop with F9.
+  - **Expect:** while it's unplugged, the **WEBCAM** box says "Not working" and why. The recording goes on without a pause, and you're in it again after plugging in.
+  2. Unplug it, and click the refresh button next to **Camera**.
+  - **Expect:** if you picked that camera, it shows as "(Disconnected)". If it was the only one, the box says that no camera was found, and once **Record Webcam** is off you can't turn it on.
+
+- [ ] **C14. Webcam used by another app**
+  1. With Metal TV closed, open the Windows Camera app or a video call with your camera on. Then open Metal TV and start a game.
+  - **Expect:** either both show you, or the **WEBCAM** box says why it isn't working. Clips are saved either way.
+  2. Close the other app and wait a minute.
+  - **Expect:** the webcam works in Metal TV by itself.
+
+- [ ] **C15. The camera's light goes out**
+  1. Set the capture target to **Auto-Detect Active Game Window**, with **Record Webcam** on, and close the game.
+  - **Expect:** the light and the webcam icon go off within a few seconds.
+  2. Start the game again, turn **Record Webcam** off, and click **Save Settings**.
+  - **Expect:** the light goes off, and new clips don't show you.
+  3. Turn it on again and save. Then click the X and **Confirm**.
+  - **Expect:** the light goes off.
+
 ## D. Editing
 
 - [ ] **D1. Simple trim**

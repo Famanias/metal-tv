@@ -1,4 +1,4 @@
-use crate::icons::{ghost_icon_button, icon_button, paint_brand_mark, VectorIcon};
+use crate::icons::{ghost_icon_button, icon_button, paint_brand_mark, paint_icon, VectorIcon};
 use crate::theme::{
     mono, semibold, ACCENT_AMBER, BG_HOVER, BG_TITLEBAR, BORDER_ACTIVE, STATUS_DANGER, STATUS_LIVE,
     TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
@@ -7,7 +7,7 @@ use crate::views::settings::target_menu;
 use crate::widgets::{fit_text, paint_text_left, status_pill, Button, ButtonKind};
 use egui::{popup_below_widget, Frame, Margin, PopupCloseBehavior, RichText, ScrollArea, Stroke, TextWrapMode, Ui};
 use metal_core::brand::APP_NAME;
-use metal_core::models::{CaptureSource, CaptureState, CaptureStatus, CaptureTargets};
+use metal_core::models::{CaptureSource, CaptureState, CaptureStatus, CaptureTargets, WebcamStatus};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TitlebarAction {
@@ -120,6 +120,7 @@ pub fn format_status_pill(
 }
 
 const CAPTURE_MENU_W: f32 = 380.0;
+const WEBCAM_ON: &str = "Webcam is on";
 
 /// What the titlebar shows to the left of its drag area.
 pub enum TitlebarPage<'a> {
@@ -141,7 +142,8 @@ pub fn show_titlebar(
 ) -> TitlebarAction {
     let mut action = TitlebarAction::None;
     // Gear, optional trash, window controls and a little room to drag.
-    let reserved_right = 230.0;
+    let webcam_on = daemon_online && status.webcam == WebcamStatus::On;
+    let reserved_right = if webcam_on { 256.0 } else { 230.0 };
 
     Frame::new()
         .fill(BG_TITLEBAR)
@@ -296,7 +298,7 @@ pub fn show_titlebar(
                     // Only the empty space between left and right items moves the window.
                     let drag_w = ui.available_width().max(0.0);
                     if drag_w > 4.0 {
-                        let (_, drag) = ui.allocate_exact_size(
+                        let (area, drag) = ui.allocate_exact_size(
                             egui::vec2(drag_w, 28.0),
                             egui::Sense::click_and_drag(),
                         );
@@ -304,6 +306,19 @@ pub fn show_titlebar(
                             action = TitlebarAction::ToggleMaximize;
                         } else if drag.drag_started() {
                             ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                        }
+                        if webcam_on {
+                            // On top of the drag area, which still gets clicks and drags here.
+                            let rect = egui::Rect::from_center_size(
+                                area.right_center() - egui::vec2(11.0, 0.0),
+                                egui::vec2(18.0, 18.0),
+                            );
+                            let icon = ui.interact(rect, ui.id().with("webcam"), egui::Sense::hover());
+                            icon.widget_info(|| {
+                                egui::WidgetInfo::labeled(egui::WidgetType::Label, true, WEBCAM_ON)
+                            });
+                            paint_icon(ui.painter(), rect, VectorIcon::Webcam, TEXT_PRIMARY);
+                            icon.on_hover_text(WEBCAM_ON);
                         }
                     }
                 });
