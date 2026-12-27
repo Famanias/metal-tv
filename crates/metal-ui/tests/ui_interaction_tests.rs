@@ -1240,6 +1240,48 @@ fn all_views_render_cleanly_at_min_size_and_ultrawide() {
     }
 }
 
+/// Rows that measure themselves ask egui to draw a frame again. Doing that all the time would double
+/// the work.
+#[test]
+fn every_screen_settles_after_its_first_frames() {
+    let dir = tempdir().unwrap();
+    seed_qa_clips(dir.path()).unwrap();
+    let mut app = MetalApp::new(Some(dir.path().to_path_buf()));
+    metal_ui::qa_seed::show_qa_webcam(&mut app);
+    let first = app.clips[0].id.clone();
+    let ctx = egui::Context::default();
+    apply_theme(&ctx);
+    for size in [MIN_SIZE, [1280.0, 760.0], [1921.0, 1081.0]] {
+        let settles = |app: &mut MetalApp, screen: &str| {
+            for _ in 0..4 {
+                run_frame_sized(&ctx, app, size, false, vec![]);
+            }
+            let out = run_frame_sized(&ctx, app, size, false, vec![]).platform_output;
+            assert_eq!(out.num_completed_passes, 1, "{screen} {size:?}: {:?}", out.request_discard_reasons);
+        };
+        app.route = ActiveRoute::Library;
+        settles(&mut app, "library");
+        app.open_clip_viewer(&first);
+        app.viewer.as_mut().unwrap().playing = false;
+        settles(&mut app, "viewer");
+        app.show_prep_share = true;
+        settles(&mut app, "share");
+        app.show_prep_share = false;
+        app.route = ActiveRoute::Settings;
+        for section in [
+            SettingsSection::CaptureVideo,
+            SettingsSection::AudioTracks,
+            SettingsSection::Hotkeys,
+            SettingsSection::Storage,
+            SettingsSection::Share,
+            SettingsSection::Updates,
+        ] {
+            app.settings_ui.active_section = section;
+            settles(&mut app, &format!("{section:?}"));
+        }
+    }
+}
+
 /// The webcam's settings, scrolled into view.
 fn open_webcam_settings(dir: &std::path::Path, cameras: bool) -> (egui::Context, MetalApp) {
     let mut app = MetalApp::new(Some(dir.to_path_buf()));

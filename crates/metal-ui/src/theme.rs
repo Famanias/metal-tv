@@ -49,9 +49,11 @@ pub fn mono(size: f32) -> FontId {
     FontId::monospace(size)
 }
 
+type ScriptFont = (&'static str, fn(char) -> bool);
+
 /// Windows' own fonts for scripts that ours don't have, each with a letter only it is needed for.
 /// They take 9 to 20 MB, so one is loaded only once a clip has such a title.
-const SCRIPT_FONTS: [(&str, fn(char) -> bool); 3] = [
+const SCRIPT_FONTS: [ScriptFont; 3] = [
     ("YuGothB.ttc", |c| matches!(c, '\u{3040}'..='\u{30FF}')),
     ("malgunbd.ttf", |c| matches!(c, '\u{AC00}'..='\u{D7AF}')),
     ("msyhbd.ttc", |c| matches!(c, '\u{4E00}'..='\u{9FFF}')),

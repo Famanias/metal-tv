@@ -7,7 +7,7 @@ use crate::theme::{
     TEXT_PRIMARY, TEXT_SECONDARY,
 };
 use crate::views::viewer::ViewerState;
-use crate::widgets::{fit_text, flush_left, paint_focus, paint_text_left, poster_job, poster_size};
+use crate::widgets::{fit_text, flush_left, paint_focus, paint_text_left, poster_job, poster_size, POSTER_LINE};
 use egui::{
     vec2, Align, FontId, Galley, Key, Layout, Margin, Rect, RichText, Sense, TextEdit, Ui, UiBuilder,
     WidgetInfo, WidgetType,
@@ -78,7 +78,7 @@ pub fn favorite_look(favorite: bool) -> (VectorIcon, &'static str) {
 
 /// The title of the open clip, as large as its place allows. Returns the new one once the user has
 /// finished with Enter or by leaving the field.
-fn title_field(ui: &mut Ui, clip: &ClipMetadata, draft: &mut String) -> Option<String> {
+fn title_field(ui: &mut Ui, clip: &ClipMetadata, draft: &mut String, room: f32) -> Option<String> {
     let id = egui::Id::new(CLIP_TITLE);
     let focused = ui.memory(|m| m.has_focus(id));
     let unnamed = FsLibraryStore::is_auto_title(&clip.title);
@@ -87,7 +87,11 @@ fn title_field(ui: &mut Ui, clip: &ClipMetadata, draft: &mut String) -> Option<S
         draft.clone_from(if unnamed { &clip.game } else { &clip.title });
     }
     let width = ui.available_width();
-    let size = poster_size(ui, draft, &[62.0, 52.0, 43.0, 36.0, 30.0, 25.0], width, 3);
+    // Two lines and everything below them fit without scrolling.
+    let largest = ((room - 150.0) / (2.0 * POSTER_LINE)).max(25.0);
+    let sizes = [62.0, 52.0, 43.0, 36.0, 30.0, 25.0];
+    let from = sizes.iter().position(|size| *size <= largest).unwrap_or(0);
+    let size = poster_size(ui, draft, &sizes[from..], width, 3);
     let rows = if focused { usize::MAX } else { 4 };
     let mut lay = |ui: &Ui, text: &str, width: f32| {
         let job = poster_job(text, size, TEXT_PRIMARY, width, rows);
@@ -173,8 +177,12 @@ pub fn show_details(
     let layout = Layout::top_down(Align::Min);
     let mut inner = ui.new_child(UiBuilder::new().id_salt(id).max_rect(place).layout(layout));
     inner.set_clip_rect(area.expand(4.0).intersect(ui.clip_rect()));
-    let action = details(&mut inner, clip, state, area.height());
-    let height = inner.min_rect().height();
+    // A long note and many tags can be too much for a small window.
+    let shown = egui::ScrollArea::vertical()
+        .id_salt("clip_details")
+        .auto_shrink([false, true])
+        .show(&mut inner, |ui| details(ui, clip, state, area.height()));
+    let (action, height) = (shown.inner, shown.content_size.y);
     if (height.min(area.height()) - known).abs() > 0.5 {
         ui.data_mut(|d| d.insert_temp(id, height));
         ui.ctx().request_discard("the clip's details changed their height");
@@ -191,7 +199,7 @@ fn details(
     let mut action = None;
     ui.spacing_mut().item_spacing = vec2(12.0, 6.0);
     ui.spacing_mut().interact_size.y = 18.0;
-    if let Some(title) = title_field(ui, clip, &mut state.title_draft) {
+    if let Some(title) = title_field(ui, clip, &mut state.title_draft, height) {
         action = Some(DetailsAction::Edit(ClipEdit::Title(title)));
     }
 

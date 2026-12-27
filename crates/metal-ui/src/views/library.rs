@@ -932,15 +932,16 @@ pub fn show_library(
             cards.set_clip_rect(ui.clip_rect().with_min_y(line.bottom()));
             // Only clips on screen are laid out, so their pictures load as they scroll into view.
             let row_at = |y: f32| ((y - hero_h - FILTER_H) / (row_h + gap)).max(0.0) as usize;
-            for i in row_at(view.top()) * cols..((row_at(view.top() + area.height()) + 1) * cols).min(rest.len()) {
+            let (from, to) = (row_at(view.top()), row_at(view.top() + area.height()) + 1);
+            for (i, clip) in rest.iter().enumerate().take(to * cols).skip(from * cols) {
                 let min = Pos2::new(
                     area.left() + margin + (i % cols) as f32 * (card_w + gap),
                     top + hero_h + FILTER_H + (i / cols) as f32 * (row_h + gap),
                 );
                 let rect = Rect::from_min_size(min, vec2(card_w, row_h));
-                on_screen.extend(&rest[i].thumbnail_path);
+                on_screen.extend(&clip.thumbnail_path);
                 let show = if filter.grid_mode { clip_card } else { clip_row };
-                take(show(&mut cards, rest[i], rect, filter, &mut pictures, drive));
+                take(show(&mut cards, clip, rect, filter, &mut pictures, drive));
             }
             if clips.is_empty() {
                 let below = Rect::from_min_max(line.left_bottom(), area.max);
