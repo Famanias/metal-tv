@@ -572,7 +572,7 @@ fn deleting_a_clip_requires_confirmation() {
         }
         click_at(&ctx, &mut app, Pos2::new(775.0, y as f32));
     }
-    assert!(!file.exists(), "Confirming should delete the file");
+    assert!(!file.exists(), "Confirming should delete the file: {:?}", app.notice);
     assert_eq!(app.clips.len(), count - 1);
     assert_eq!(app.route, ActiveRoute::Library);
 }
