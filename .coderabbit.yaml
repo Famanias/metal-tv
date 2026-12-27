@@ -1,0 +1,14 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+reviews:
+  profile: "chill"
+  auto_review:
+    enabled: true
+    drafts: false
+    # Lists branches to review *in addition to* the default branch (main).
+    # Empty means only PRs targeting main are auto-reviewed.
+    base_branches: []
+  path_filters:
+    - "!**/Cargo.lock"
+    - "!**/target/**"
+    - "!mobile/**/build/**"
+    - "!mobile/.gradle/**"
