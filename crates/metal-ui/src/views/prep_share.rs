@@ -306,7 +306,7 @@ fn actions(
         }
     });
     if !sharing {
-        hint(ui, "Copied and ready to paste. It stays on this PC until you upload it.");
+        hint(ui, "Then it's ready to paste. It stays on this PC until you upload it.");
     }
     action
 }

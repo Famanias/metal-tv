@@ -202,6 +202,7 @@ fn main() {
     let state_path = metal_cloud::state::state_path(&cfg_path);
     let mut engine = Engine::new(config.clone(), status, ffmpeg.clone());
     engine.cloud_state = Some(state_path.clone());
+    engine.voice_clip.set_print_path(metal_core::voice_match::print_path(&cfg_path));
     let is_recording = Arc::clone(&engine.is_recording);
     let webcam = Arc::clone(&engine.webcam);
     let state = Arc::new(Mutex::new(engine));
@@ -348,6 +349,9 @@ fn main() {
                 DaemonEvent::Tick => {
                     if let Some(job) = st.tick() {
                         save_in_background(job, &ev_tx_jobs);
+                    }
+                    if st.voice_clip.needs_restart() {
+                        listen_for_command(&st, &ev_tx_jobs);
                     }
                 }
             }

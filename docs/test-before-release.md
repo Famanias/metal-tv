@@ -157,6 +157,16 @@ Set the capture target to **Auto-Detect Active Game Window** first (see B1).
   4. Turn on **Push-to-Talk** and say it with the key held, then without.
   - **Expect:** it works only while the key is held.
 
+- [ ] **C7b. Teach it your voice**
+  1. In Settings > **Audio Tracks**, turn on **Say "Metal, clip that" to Save a Clip**, click **Save Settings**, and then **Teach It Your Voice**. Say it five times the way you would in a game, and then talk about something else until it's done.
+  - **Expect:** it counts each time you say it, and ends with "It knows your voice now".
+  2. In a game, say it ten times with 15 seconds in between, some calmly and some excitedly.
+  - **Expect:** "Clip Saved" each time. Write down how many of the ten worked.
+  3. Play and talk with friends for an hour without saying it.
+  - **Expect:** no clips by themselves. Write down how many there were.
+  4. Click **Forget My Voice**.
+  - **Expect:** the button is **Teach It Your Voice** again.
+
 - [ ] **C8. Frame rate**
   1. Note the game's frame rate at the same spot three times: with Metal TV closed, with it open, and with **Show Status While Playing** on.
   - **Expect:** hardly any difference. Write down the three numbers.
