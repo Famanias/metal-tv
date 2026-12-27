@@ -11,7 +11,7 @@ fn best(formats: &[(u32, u32, f64)]) -> Option<(u32, u32, f64)> {
 }
 
 #[test]
-fn picks_the_format_nearest_720p_at_30_fps() {
+fn picks_a_small_smooth_widescreen_format() {
     let full = [
         (3840, 2160, 30.0),
         (1920, 1080, 30.0),
@@ -20,7 +20,8 @@ fn picks_the_format_nearest_720p_at_30_fps() {
         (1280, 720, 29.97),
         (640, 480, 30.0),
     ];
-    assert_eq!(best(&full), Some((1280, 720, 29.97)));
+    assert_eq!(best(&full), Some((1280, 720, 29.97)), "widescreen, like the box in Settings");
+    assert_eq!(best(&[full[4], (640, 360, 30.0), full[5]]), Some((640, 360, 30.0)));
     // Smooth and smaller wins over large and slow.
     assert_eq!(best(&[(1280, 720, 10.0), (640, 480, 25.0)]), Some((640, 480, 25.0)));
     assert_eq!(best(&[(1920, 1080, 30.0), (640, 480, 15.0)]), Some((640, 480, 15.0)));

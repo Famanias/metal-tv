@@ -95,7 +95,8 @@ pub struct CameraFormat {
     pub fps: f64,
 }
 
-/// The usable formats' places in the list, best first: nearest to 1280x720 at 30 fps.
+/// The usable formats' places in the list, best first: widescreen, nearest to 640x360 at 30 fps.
+/// That's sharp enough for a corner of the picture, and 720p takes more than twice the processor time.
 pub fn rank_formats(formats: &[CameraFormat]) -> Vec<usize> {
     let mut usable: Vec<usize> = (0..formats.len())
         .filter(|&i| is_sensible(formats[i].width, formats[i].height))
@@ -105,7 +106,8 @@ pub fn rank_formats(formats: &[CameraFormat]) -> Vec<usize> {
         (
             f.height > 720,
             f.fps < 24.9,
-            f.width.abs_diff(1280) + f.height.abs_diff(720),
+            f.width * 3 < f.height * 5,
+            f.width.abs_diff(640) + f.height.abs_diff(360),
             ((f.fps - 30.0).abs() * 100.0) as u32,
         )
     };
