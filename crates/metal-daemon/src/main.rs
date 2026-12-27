@@ -349,6 +349,9 @@ fn main() {
                     if let Some(job) = st.tick() {
                         save_in_background(job, &ev_tx_jobs);
                     }
+                    if st.voice_clip.needs_restart() {
+                        listen_for_command(&st, &ev_tx_jobs);
+                    }
                 }
             }
         }

@@ -7,6 +7,7 @@ use metal_core::config::AppConfig;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 use windows::core::{implement, w, Error, Interface, Result, GUID, HRESULT, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{E_NOTIMPL, E_OUTOFMEMORY, S_OK};
 use windows::Win32::Media::Audio::{WAVEFORMATEX, WAVE_FORMAT_PCM};
@@ -29,6 +30,9 @@ const RECOGNIZER_SAMPLE_RATE: u32 = 16_000;
 const CONDITIONER_FRAME_16K: usize = (RECOGNIZER_SAMPLE_RATE / 50) as usize;
 /// Reads of 20 ms that may wait while the engine loads or CPU spikes. Later ones are dropped.
 const MAX_WAITING: usize = 250;
+
+/// How long after starting it a listener that stopped is started again.
+const RETRY_AFTER: Duration = Duration::from_secs(15);
 
 const COMMAND: u32 = 1;
 /// The command straight after other words, as in "nice shot, metal, clip that".
@@ -296,6 +300,13 @@ struct Listener {
     sound: SyncSender<AudioChunk>,
     error: Arc<OnceLock<String>>,
     alive: Arc<AtomicBool>,
+    started: Instant,
+}
+
+impl Listener {
+    fn has_stopped(&self) -> bool {
+        self.error.get().is_some() || !self.alive.load(Ordering::Acquire)
+    }
 }
 
 struct AliveGuard(Arc<AtomicBool>);
@@ -314,8 +325,9 @@ impl VoiceClip {
             *listener = None;
         } else if listener
             .as_ref()
-            .is_none_or(|l| l.error.get().is_some() || !l.alive.load(Ordering::Acquire))
+            .is_none_or(Listener::has_stopped)
         {
+            let last_error = listener.as_ref().and_then(|l| l.error.get().cloned());
             let (sound, incoming) = sync_channel(MAX_WAITING);
             let error = Arc::new(OnceLock::new());
             let alive = Arc::new(AtomicBool::new(true));
@@ -328,7 +340,10 @@ impl VoiceClip {
                     heard();
                 });
                 if let Err(e) = result {
-                    tracing::warn!("Voice command is off: {e}");
+                    // Not on every try, or a PC without speech recognition fills the log.
+                    if last_error.as_ref() != Some(&e) {
+                        tracing::warn!("Voice command is off: {e}");
+                    }
                     let _ = failed.set(e);
                 }
             });
@@ -336,8 +351,16 @@ impl VoiceClip {
                 sound,
                 error,
                 alive,
+                started: Instant::now(),
             });
         }
+    }
+
+    /// Whether it should be listening but stopped a while ago. Windows' speech recognition can fail
+    /// once and work a moment later, so `configure` is then worth another try.
+    pub fn needs_restart(&self) -> bool {
+        let listener = self.0.lock().unwrap();
+        listener.as_ref().is_some_and(|l| l.has_stopped() && l.started.elapsed() >= RETRY_AFTER)
     }
 
     /// Why it can't listen, if it can't.
@@ -370,7 +393,11 @@ fn listen(
         "English speech recognition isn't installed in Windows"
     })?;
     recognize(&engine, sound, heard)
-        .map_err(|e| format!("Windows speech recognition isn't working: {}", e.message()))
+        .map_err(|e| {
+            // Speech errors often have a number and no text.
+            let (text, code) = (e.message(), e.code().0);
+            format!("Windows speech recognition isn't working ({code:#010X}) {text}").trim_end().into()
+        })
 }
 
 fn find_english() -> Result<ISpObjectToken> {
@@ -749,6 +776,29 @@ mod tests {
         let pcm = cond.process(&tone, 2);
         assert!(pcm.iter().any(|&s| s.unsigned_abs() > 1_000));
         assert!(cond.gain.is_finite() && cond.noise_floor.is_finite());
+    }
+
+    #[test]
+    fn a_listener_that_stopped_is_started_again_after_a_while() {
+        let voice = VoiceClip::default();
+        assert!(!voice.needs_restart(), "off");
+        let stopped = |error: Option<&str>, alive, seconds_ago| {
+            let failed = OnceLock::new();
+            if let Some(e) = error {
+                failed.set(e.to_string()).unwrap();
+            }
+            *voice.0.lock().unwrap() = Some(Listener {
+                sound: sync_channel(1).0,
+                error: Arc::new(failed),
+                alive: Arc::new(AtomicBool::new(alive)),
+                started: Instant::now() - Duration::from_secs(seconds_ago),
+            });
+            voice.needs_restart()
+        };
+        assert!(!stopped(None, true, 60), "listening");
+        assert!(!stopped(Some("failed"), false, 1), "not straight away");
+        assert!(stopped(Some("failed"), false, 60));
+        assert!(stopped(None, false, 60), "ended without an error");
     }
 
     #[test]
