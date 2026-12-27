@@ -494,8 +494,8 @@ fn viewer_timeline_hover_and_click_to_seek_work() {
         "Hovering timeline must NOT mutate playhead_secs"
     );
 
-    // Click at 50% across the timeline (x=640) -> playhead seeks to ~60s (50% of 120s clip)
-    click_at(&ctx, &mut app, Pos2::new(640.0, timeline_y));
+    // Click at 50% across the timeline (x=488) -> playhead seeks to ~60s (50% of 120s clip)
+    click_at(&ctx, &mut app, Pos2::new(488.0, timeline_y));
     let ph = app.viewer.as_ref().unwrap().playhead_secs;
     assert!(
         ph > 45.0 && ph < 75.0,
@@ -536,7 +536,7 @@ fn deleting_a_clip_requires_confirmation() {
     let (ctx, mut app) = open_first_clip(dir.path());
     let file = app.clips[0].file_path.clone();
     let count = app.clips.len();
-    let trash = Pos2::new(73.0, 541.0);
+    let trash = Pos2::new(1241.0, 256.0);
 
     click_at(&ctx, &mut app, trash);
     assert!(app.pending_delete.is_some(), "Trash should ask first");
@@ -569,7 +569,7 @@ fn trim_handle_stays_grabbed_through_a_fast_drag() {
     drag(
         &ctx,
         &mut app,
-        &[Pos2::new(38.0, y), Pos2::new(300.0, y), Pos2::new(640.0, y)],
+        &[Pos2::new(38.0, y), Pos2::new(300.0, y), Pos2::new(488.0, y)],
     );
     let v = app.viewer.as_ref().unwrap();
     assert!(
@@ -584,7 +584,7 @@ fn trim_handle_stays_grabbed_through_a_fast_drag() {
     drag(
         &ctx,
         &mut app,
-        &[Pos2::new(900.0, y), Pos2::new(636.0, y), Pos2::new(800.0, y)],
+        &[Pos2::new(800.0, y), Pos2::new(484.0, y), Pos2::new(700.0, y)],
     );
     let v = app.viewer.as_ref().unwrap();
     assert!((v.trim_start_secs - start).abs() < 1e-6);
@@ -597,9 +597,9 @@ fn clicking_the_timeline_seeks_and_exports_keep_only_their_own_bookmarks() {
     use metal_ui::editing::events_in;
     let dir = tempdir().unwrap();
     let (ctx, mut app) = open_first_clip(dir.path());
-    // The first clip is 120 s with a bookmark at 30 s. The strip runs from x=32 to x=1248.
-    let x = 32.0 + (1248.0 - 32.0) * 0.25;
-    click_at(&ctx, &mut app, Pos2::new(x + 5.0, 590.0));
+    // The first clip is 120 s with a bookmark at 30 s. The strip runs from x=32 to x=944.
+    let x = 32.0 + (944.0 - 32.0) * 0.25;
+    click_at(&ctx, &mut app, Pos2::new(x + 4.0, 600.0));
     assert!((app.viewer.as_ref().unwrap().playhead_secs - 30.5).abs() < 0.3);
 
     let clip = &app.clips[0];
@@ -608,6 +608,24 @@ fn clicking_the_timeline_seeks_and_exports_keep_only_their_own_bookmarks() {
     let kept = events_in(&[part(0.0, 5.0), part(20.0, 60.0), Segment::new("other.mp4", 0.0, 60.0)], clip);
     assert_eq!(kept.len(), 1);
     assert_eq!(kept[0].at_ms, 15_000);
+}
+
+#[test]
+fn a_moment_in_the_column_is_jumped_to() {
+    let dir = tempdir().unwrap();
+    let (ctx, mut app) = open_first_clip(dir.path());
+    let input = RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1280.0, 760.0))),
+        ..Default::default()
+    };
+    let drawn = ctx.run(input, |ctx| app.render_ui(ctx));
+    let row = drawn.shapes.iter().find_map(|s| match &s.shape {
+        egui::Shape::Text(t) if t.galley.text().starts_with("0:30 ") => Some(t.pos),
+        _ => None,
+    });
+    let row = row.expect("the bookmark at 30 s is listed");
+    click_at(&ctx, &mut app, row + egui::vec2(4.0, 4.0));
+    assert!((app.viewer.as_ref().unwrap().playhead_secs - 30.0).abs() < 0.1);
 }
 
 #[test]

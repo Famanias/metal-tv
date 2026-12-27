@@ -256,8 +256,7 @@ pub fn show_titlebar(
     let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), TITLEBAR_H), Sense::hover());
     let dark = match &page {
         TitlebarPage::Library(filter) => filter.bar_shade,
-        TitlebarPage::Clip => 0.0,
-        TitlebarPage::Empty | TitlebarPage::Settings => 1.0,
+        TitlebarPage::Clip | TitlebarPage::Empty | TitlebarPage::Settings => 1.0,
     };
     let on_picture = dark < 1.0;
     ui.painter().rect_filled(bar, 0.0, BG_CANVAS.gamma_multiply(dark));

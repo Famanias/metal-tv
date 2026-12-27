@@ -7,7 +7,7 @@ A manual QA checklist for the owner, to go through before the first public relea
 **Finding your way around**
 
 - **Library:** the first screen, with all your clips. The newest one is the big picture. From an open clip or Settings, click **Clips** at the top left to go back.
-- **Clip screen:** click a clip in the library. The video is at the right, its title, tags and note are beside it, and the timeline, the play controls and the sounds are below. The size of the file is picked in the list left of **GIF**.
+- **Clip screen:** click a clip in the library. The video is at the left, with the timeline and the play controls below it. At the right are its title, tags and note, then **Sound**, **Moments** (your bookmarks: click one to go there) and **Export**, where you pick the size of the file.
 - **Settings:** the gear at the top right. Its pages are listed on the left. Click **Save Settings** after every change.
 - **Status:** the text at the lower left, such as "Replay on". It shows in the library and in Settings.
 - **Icons without a name:** hold the mouse over one to see what it's called.
@@ -122,7 +122,7 @@ Set the capture target to **Auto-Detect Active Game Window** first (see B1).
   1. In Settings > **Sound**, turn on **Voice Chat** and **Microphone**, pick your **Voice App** (or leave **Auto-Detect**), pick your **Input Device** from your available microphones, click **Test Mic**, speak into your mic, and click **Stop & Play**, then click **Save Settings**.
   - **Expect:** the **Mic Test** meter moves as you speak, plays your recorded voice back through your speakers/headphones when you click **Stop & Play**, and lets you click **Play Again**.
   2. Play during a voice call (Discord, TeamSpeak, Zoom, or another app you chose). Talk, let a friend talk, and press F8.
-  3. Open the clip. With the sounds at the bottom, mute all but one track, and play. Do that for each track.
+  3. Open the clip. Under **Sound**, mute all but one track, and play. Do that for each track.
   - **Expect:** **Game Audio** has only the game, **Voice Chat** only your friend, and **Microphone** only the microphone you picked.
 
 - [ ] **C4. A long recording**
@@ -247,7 +247,7 @@ Set the capture target to **Auto-Detect Active Game Window** first (see B1).
   - **Expect:** the same frame, with that part covered.
 
 - [ ] **D6. Everything is remembered**
-  1. Open a clip. With the sounds at the bottom, mute the microphone and turn the game down. Drag a trim handle, and type something at "Add a note".
+  1. Open a clip. Under **Sound**, mute the microphone and turn the game down. Drag a trim handle, and type something at "Add a note".
   2. Straight away click the X, then **Confirm**.
   3. Open Metal TV and the same clip.
   - **Expect:** mute, volume, trim and note are as you left them.

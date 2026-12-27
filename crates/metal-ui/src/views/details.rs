@@ -1,4 +1,4 @@
-//! Beside the video: title, tags, notes and favorite. Every change is saved straight away,
+//! At the top of the clip's column: title, tags, notes and favorite. Every change is saved straight away,
 //! notes once the box is left.
 
 use crate::icons::{ghost_icon_button, paint_icon, VectorIcon};
@@ -7,10 +7,10 @@ use crate::theme::{
     TEXT_PRIMARY, TEXT_SECONDARY,
 };
 use crate::views::viewer::ViewerState;
-use crate::widgets::{fit_text, flush_left, paint_focus, paint_text_left, poster_job, poster_size, POSTER_LINE};
+use crate::widgets::{fit_text, paint_focus, paint_text_left, poster_job, poster_size, POSTER_LINE};
 use egui::{
-    vec2, Align, FontId, Galley, Key, Layout, Margin, Rect, RichText, Sense, TextEdit, Ui, UiBuilder,
-    WidgetInfo, WidgetType,
+    vec2, Align, FontId, Galley, Key, Layout, Margin, Rect, RichText, Sense, TextEdit, Ui, WidgetInfo,
+    WidgetType,
 };
 use metal_core::library::FsLibraryStore;
 use metal_core::models::ClipMetadata;
@@ -163,43 +163,17 @@ pub enum DetailsAction {
     Delete,
 }
 
-/// Everything about the clip that isn't its picture or sound, in the lower left of `area`.
+/// Everything about the clip that isn't its picture or sound. `room` is about how high it may get.
 pub fn show_details(
     ui: &mut Ui,
     clip: &ClipMetadata,
     state: &mut ViewerState,
-    area: Rect,
-) -> Option<DetailsAction> {
-    let id = egui::Id::new("clip_details");
-    // It stands on the bottom, so where it begins depends on how high it was.
-    let known = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(area.height()).min(area.height());
-    let place = area.with_min_y(area.bottom() - known);
-    let layout = Layout::top_down(Align::Min);
-    let mut inner = ui.new_child(UiBuilder::new().id_salt(id).max_rect(place).layout(layout));
-    inner.set_clip_rect(area.expand(4.0).intersect(ui.clip_rect()));
-    // A long note and many tags can be too much for a small window.
-    let shown = egui::ScrollArea::vertical()
-        .id_salt("clip_details")
-        .auto_shrink([false, true])
-        .show(&mut inner, |ui| details(ui, clip, state, area.height()));
-    let (action, height) = (shown.inner, shown.content_size.y);
-    if (height.min(area.height()) - known).abs() > 0.5 {
-        ui.data_mut(|d| d.insert_temp(id, height));
-        ui.ctx().request_discard("the clip's details changed their height");
-    }
-    action
-}
-
-fn details(
-    ui: &mut Ui,
-    clip: &ClipMetadata,
-    state: &mut ViewerState,
-    height: f32,
+    room: f32,
 ) -> Option<DetailsAction> {
     let mut action = None;
     ui.spacing_mut().item_spacing = vec2(12.0, 6.0);
     ui.spacing_mut().interact_size.y = 18.0;
-    if let Some(title) = title_field(ui, clip, &mut state.title_draft, height) {
+    if let Some(title) = title_field(ui, clip, &mut state.title_draft, room) {
         action = Some(DetailsAction::Edit(ClipEdit::Title(title)));
     }
 
@@ -217,12 +191,41 @@ fn details(
             }
         }
     });
+    ui.horizontal_top(|ui| {
+        let width = ui.available_width();
+        ui.scope(|ui| {
+            ui.set_width(width - 64.0);
+            tags(ui, clip, state, &mut action);
+        });
+        ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            // Their pictures end where the column does.
+            ui.add_space(-6.0);
+            if ghost_icon_button(ui, VectorIcon::Trash, 26.0, TEXT_SECONDARY, BG_HOVER, "Delete clip").clicked() {
+                action = Some(DetailsAction::Delete);
+            }
+            let (icon, tip) = favorite_look(clip.favorite);
+            let color = if clip.favorite { ACCENT_AMBER } else { TEXT_SECONDARY };
+            if ghost_icon_button(ui, icon, 26.0, color, BG_HOVER, tip).clicked() {
+                action = Some(DetailsAction::Edit(ClipEdit::Favorite(!clip.favorite)));
+            }
+        });
+    });
+    note_box(ui, clip, state, room);
+
+    if let Some(message) = &state.status_message {
+        ui.label(RichText::new(message).color(ACCENT_AMBER));
+    }
+    action
+}
+
+fn tags(ui: &mut Ui, clip: &ClipMetadata, state: &mut ViewerState, action: &mut Option<DetailsAction>) {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(10.0, 2.0);
         // Many tags mustn't push the title out of the window.
         for tag in clip.tags.iter().take(MOST_TAGS_SHOWN) {
             if tag_chip(ui, tag) {
-                action = Some(DetailsAction::Edit(ClipEdit::RemoveTag(tag.clone())));
+                *action = Some(DetailsAction::Edit(ClipEdit::RemoveTag(tag.clone())));
             }
         }
         if clip.tags.len() > MOST_TAGS_SHOWN {
@@ -233,7 +236,7 @@ fn details(
             .id(egui::Id::new(ADD_TAG))
             .frame(false)
             .margin(Margin::symmetric(0, 3))
-            .desired_width(90.0)
+            .desired_width(70.0)
             .char_limit(MAX_TAG_CHARS + 1)
             .hint_text(RichText::new("Add tag").color(TEXT_MUTED));
         let field = ui.add(field);
@@ -241,26 +244,9 @@ fn details(
         let done = field.lost_focus() && !ui.input(|i| i.key_pressed(Key::Escape));
         if done && !state.tag_draft.trim().is_empty() {
             let tag = std::mem::take(&mut state.tag_draft);
-            action = Some(DetailsAction::Edit(ClipEdit::AddTag(tag)));
+            *action = Some(DetailsAction::Edit(ClipEdit::AddTag(tag)));
         }
     });
-    note_box(ui, clip, state, height);
-
-    if let Some(message) = &state.status_message {
-        ui.label(RichText::new(message).color(ACCENT_AMBER));
-    }
-    flush_left(ui, 6.0, |ui| {
-        ui.spacing_mut().item_spacing.x = 2.0;
-        let (icon, tip) = favorite_look(clip.favorite);
-        let color = if clip.favorite { ACCENT_AMBER } else { TEXT_SECONDARY };
-        if ghost_icon_button(ui, icon, 30.0, color, BG_HOVER, tip).clicked() {
-            action = Some(DetailsAction::Edit(ClipEdit::Favorite(!clip.favorite)));
-        }
-        if ghost_icon_button(ui, VectorIcon::Trash, 30.0, TEXT_SECONDARY, BG_HOVER, "Delete clip").clicked() {
-            action = Some(DetailsAction::Delete);
-        }
-    });
-    action
 }
 
 /// Shows that plain text can be edited, and when it is.

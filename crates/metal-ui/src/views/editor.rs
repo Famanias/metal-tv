@@ -13,7 +13,7 @@ use egui::{
     StrokeKind, Ui, UiBuilder,
 };
 use metal_core::edit::{locate, BlurBox, Segment};
-use metal_core::models::{ClipMetadata, TrackKind};
+use metal_core::models::{ClipMetadata, TrackKind, SessionEvent};
 
 #[derive(Debug, Clone, Default)]
 pub struct EditorUi {
@@ -156,6 +156,14 @@ pub fn paint_playhead(ui: &Ui, x: f32, top: f32, bottom: f32) {
 }
 
 /// Marked moments, each a diamond with a menu. It stands on `top`.
+pub fn marker_name(event: &SessionEvent) -> &str {
+    match event.label.as_str() {
+        "" if event.kind == "bookmark" => "Bookmark",
+        "" => &event.kind,
+        label => label,
+    }
+}
+
 pub fn show_markers(
     ui: &mut Ui,
     scale: Scale,
@@ -172,11 +180,7 @@ pub fn show_markers(
         }
         let hit = Rect::from_center_size(Pos2::new(x, top - 6.0), vec2(14.0, 14.0));
         let resp = ui.interact(hit, ui.id().with(("marker", i)), Sense::click());
-        let name = match event.label.as_str() {
-            "" if event.kind == "bookmark" => "Bookmark",
-            "" => &event.kind,
-            label => label,
-        };
+        let name = marker_name(event);
         let title = format!("{name} at {}", format_timestamp_precise(moment));
         resp.widget_info(|| {
             egui::WidgetInfo::labeled(egui::WidgetType::Button, true, title.as_str())

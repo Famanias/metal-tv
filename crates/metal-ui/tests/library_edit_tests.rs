@@ -33,8 +33,8 @@ fn click(ctx: &egui::Context, app: &mut MetalApp, pos: Pos2) {
 }
 
 /// Below the open clip's title, beside the video.
-const STAR: Pos2 = Pos2::new(41.0, 541.0);
-const TRASH: Pos2 = Pos2::new(73.0, 541.0);
+const STAR: Pos2 = Pos2::new(1213.0, 256.0);
+const TRASH: Pos2 = Pos2::new(1241.0, 256.0);
 
 fn click_widget(ctx: &egui::Context, app: &mut MetalApp, id: egui::Id) {
     frame(ctx, app, vec![]);
