@@ -1242,3 +1242,157 @@ fn all_views_render_cleanly_at_min_size_and_ultrawide() {
         }
     }
 }
+
+/// The webcam's settings, scrolled into view.
+fn open_webcam_settings(dir: &std::path::Path, cameras: bool) -> (egui::Context, MetalApp) {
+    let mut app = MetalApp::new(Some(dir.to_path_buf()));
+    metal_ui::qa_seed::show_qa_webcam(&mut app);
+    if !cameras {
+        app.settings_ui.targets.webcams.clear();
+    }
+    app.route = ActiveRoute::Settings;
+    let ctx = egui::Context::default();
+    apply_theme(&ctx);
+    run_frame(&ctx, &mut app, vec![]);
+    scroll_at(&ctx, &mut app, Pos2::new(700.0, 500.0), -5000.0);
+    (ctx, app)
+}
+
+/// The webcam's box in the small picture, without the part of the handles that sticks out.
+fn webcam_box(ctx: &egui::Context) -> Rect {
+    let id = egui::Id::new(metal_ui::views::webcam_card::WEBCAM_BOX);
+    ctx.read_response(id).expect("the webcam's box isn't there").rect.shrink(3.5)
+}
+
+#[test]
+fn the_webcam_is_placed_by_dragging_and_with_the_arrow_keys() {
+    use metal_core::webcam::WebcamSpot;
+    let dir = tempdir().unwrap();
+    let (ctx, mut app) = open_webcam_settings(dir.path(), true);
+    assert_eq!(app.config.webcam_spot, WebcamSpot::default());
+
+    // Taking hold of it changes nothing, wherever the pointer is on it.
+    let start = webcam_box(&ctx);
+    let grab = start.center() + egui::vec2(9.0, 5.0);
+    drag(&ctx, &mut app, &[grab, grab]);
+    assert_eq!(app.config.webcam_spot, WebcamSpot::default());
+
+    let by = egui::vec2(-60.0, -40.0);
+    drag(&ctx, &mut app, &[grab, grab + by * 0.5, grab + by]);
+    run_frame(&ctx, &mut app, vec![]);
+    let now = webcam_box(&ctx);
+    assert!((now.min - start.min - by).length() < 1.0, "{start:?} {now:?}");
+    let placed = app.config.webcam_spot;
+    assert!(placed.x < 1.0 && placed.y < 1.0 && placed.width == 0.25);
+
+    // The top left corner is dragged, so the bottom right one stays.
+    drag(&ctx, &mut app, &[now.left_top(), now.left_top() - egui::vec2(32.0, 18.0)]);
+    run_frame(&ctx, &mut app, vec![]);
+    let bigger = webcam_box(&ctx);
+    assert!((bigger.width() - now.width() - 32.0).abs() < 1.0);
+    assert!(bigger.right_bottom().distance(now.right_bottom()) < 1.0);
+
+    // It was just dragged, so it has the focus.
+    let before = app.config.webcam_spot;
+    let key = Event::Key {
+        key: egui::Key::ArrowRight,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    };
+    run_frame(&ctx, &mut app, vec![key]);
+    assert!(app.config.webcam_spot.x > before.x);
+    assert!((app.config.webcam_spot.y - before.y).abs() < 0.01);
+}
+
+#[test]
+fn the_webcam_switch_needs_a_camera_only_to_turn_on() {
+    let dir = tempdir().unwrap();
+    let (ctx, mut app) = open_webcam_settings(dir.path(), false);
+    let switch = |ctx: &egui::Context, app: &mut MetalApp| {
+        // Turning it off made the page shorter, which takes a frame to settle.
+        run_frame(ctx, app, vec![]);
+        let row = find_text_center(ctx, app, "Record Webcam").expect("no switch");
+        // Right-aligned in the card, which ends 820 points into the page.
+        let x = (900..1100).step_by(8).map(|x| x as f32);
+        let was = app.config.webcam_enabled;
+        for x in x {
+            click_at(ctx, app, Pos2::new(x, row.y));
+            if app.config.webcam_enabled != was {
+                break;
+            }
+        }
+    };
+    assert!(find_text_center(&ctx, &mut app, "No camera found.").is_some());
+    switch(&ctx, &mut app);
+    assert!(!app.config.webcam_enabled, "it can always be turned off");
+    run_frame(&ctx, &mut app, vec![]);
+    switch(&ctx, &mut app);
+    assert!(!app.config.webcam_enabled, "there's nothing to turn on");
+
+    metal_ui::qa_seed::show_qa_webcam(&mut app);
+    app.config.webcam_enabled = false;
+    switch(&ctx, &mut app);
+    assert!(app.config.webcam_enabled);
+}
+
+#[test]
+fn a_disconnected_webcam_keeps_its_name() {
+    use metal_core::{config::AppConfig, models::WebcamTarget};
+    use metal_ui::views::webcam_card::selected_webcam_label;
+    let mut config = AppConfig::default();
+    let mut targets = CaptureTargets::default();
+    assert_eq!(selected_webcam_label(&config, &targets), "First Camera Found");
+    config.webcam_device_id = Some("a".into());
+    config.webcam_device_name = Some("Desk Cam".into());
+    assert_eq!(selected_webcam_label(&config, &targets), "Desk Cam (Disconnected)");
+    targets.webcams = vec![WebcamTarget { id: "a".into(), name: "Desk Cam".into() }];
+    assert_eq!(selected_webcam_label(&config, &targets), "Desk Cam");
+}
+
+#[test]
+fn the_webcam_icon_shows_only_while_it_is_on_and_still_moves_the_window() {
+    use metal_core::models::WebcamStatus;
+    use metal_ui::ipc_client::BackgroundDaemonClient;
+    let dir = tempdir().unwrap();
+    let mut app = MetalApp::new(Some(dir.path().to_path_buf()));
+    let ctx = egui::Context::default();
+    apply_theme(&ctx);
+    ctx.style_mut(|s| s.interaction.tooltip_delay = 0.0);
+    // Just left of the settings button.
+    let icon = Pos2::new(1115.0, 24.0);
+    for (webcam, shown) in [
+        (WebcamStatus::Off, false),
+        (WebcamStatus::Paused, false),
+        (WebcamStatus::Starting, false),
+        (WebcamStatus::Problem("It's in use".into()), false),
+        (WebcamStatus::On, true),
+    ] {
+        app.ipc = BackgroundDaemonClient::pretending(CaptureStatus {
+            webcam: webcam.clone(),
+            ..Default::default()
+        });
+        run_frame(&ctx, &mut app, vec![Event::PointerMoved(Pos2::new(700.0, 400.0))]);
+        run_frame(&ctx, &mut app, vec![Event::PointerMoved(icon)]);
+        for _ in 0..3 {
+            run_frame(&ctx, &mut app, vec![]);
+        }
+        let tip = find_text_center(&ctx, &mut app, "Webcam is on");
+        assert_eq!(tip.is_some(), shown, "{webcam:?}");
+    }
+
+    let size = [1280.0, 760.0];
+    let press = Event::PointerButton {
+        pos: icon,
+        button: PointerButton::Primary,
+        pressed: true,
+        modifiers: Modifiers::NONE,
+    };
+    let mut sent = vec![];
+    for events in [vec![press], vec![Event::PointerMoved(icon + egui::vec2(20.0, 0.0))]] {
+        let out = run_frame_sized(&ctx, &mut app, size, false, events);
+        sent.extend(viewport_commands(&out).to_vec());
+    }
+    assert!(sent.contains(&ViewportCommand::StartDrag), "{sent:?}");
+}

@@ -413,13 +413,18 @@ pub fn combo(id: &str, width: f32, selected: &str) -> egui::ComboBox {
 pub fn form_row<R>(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
     ui.horizontal(|ui| {
         ui.set_min_height(CONTROL_H);
-        let label_w = if ui.available_width() < 520.0 { 150.0 } else { 190.0 };
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(label_w, CONTROL_H), Sense::hover());
-        let g = fit_text(ui, label, FontId::proportional(13.0), TEXT_PRIMARY, rect.width());
-        paint_text_left(ui, g, rect.left(), rect.center().y);
+        row_label(ui, label);
         add(ui)
     })
     .inner
+}
+
+/// The label column of [`form_row`], for rows that are taller than a control.
+pub fn row_label(ui: &mut Ui, label: &str) {
+    let label_w = if ui.available_width() < 520.0 { 150.0 } else { 190.0 };
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(label_w, CONTROL_H), Sense::hover());
+    let g = fit_text(ui, label, FontId::proportional(13.0), TEXT_PRIMARY, rect.width());
+    paint_text_left(ui, g, rect.left(), rect.center().y);
 }
 
 /// A settings row whose only control is a right-aligned switch.

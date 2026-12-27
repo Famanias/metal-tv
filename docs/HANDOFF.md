@@ -40,6 +40,10 @@ Never commit to `main`; it's merged only when the owner says so. The owner runs 
 
 - **Recorder** (`metal-daemon`): decisions are in `engine.rs`, tested with a pretend window. `main.rs` only connects hotkeys, IPC and threads.
 - **Audio**: files hold mix, game, voice, mic. `Engine::audio_sources` picks the sources; the mic is wrapped in `GatedMic`, which applies the noise gate and push-to-talk. `AudioPacer` corrects clock drift.
+- **Webcam** (off by default): drawn onto each frame before encoding, so it's part of the clip and can't be moved or removed afterwards. The replay and a recording share one reader, because many cameras allow only one user. It opens with the first of them and closes with the last, and never opens while the switch is off.
+  - `metal-daemon/src/camera.rs` lists and reads cameras through Media Foundation. `WebcamSpot::place` in `metal-core/webcam.rs` decides where the picture goes, for the recorder and for the settings (`metal-ui/views/webcam_card.rs`) alike. `x` and `y` are parts of the room left over, not of the picture.
+  - A camera problem never stops or delays capture: the clip has no webcam in it, `CaptureStatus::webcam` says why, and it's tried again. The hotkey only pauses it, and doesn't change the settings.
+  - Screenshots leave it out unless `webcam_in_screenshots` is on. Webcam pictures are never logged, or saved outside a clip, recording or screenshot.
 - **Voice command** (`voice_clip.rs`, off by default): Windows' own speech recognition (SAPI) listens to the replay's `GatedMic` for "Metal, clip that", then does what the clip hotkey does. The `measure` test shows what changing its decoy phrases does.
 - **Recording**: writes `<clip>.recording`, remuxed to `.mp4` on stop. Leftovers are recovered when the recorder starts.
 - **Markers**: F10 goes to the recording and to the replay. The replay keeps its marks in `FragmentRingBuffer`, so they leave with their fragment and when the replay restarts. A clip's markers are counted back from when its newest fragment arrived.
@@ -88,7 +92,7 @@ metal-daemon.exe --pipe \\.\pipe\metal-tv-test --config C:\temp\test\config.toml
 metal-ui.exe --clips-dir C:\temp\clips --qa-screen viewer
 ```
 
-Screens: `empty`, `library`, `library-list`, `viewer`, `viewer-edit`, `viewer-blur`, `add-clip`, `prep-share`, `jobs`, `storage`, `delete`, `rename`, `quit`, `settings`, `settings-audio`, `settings-hotkeys`, `settings-storage`, `settings-share`, `settings-updates`. The Google Drive card: `drive-none` (this build can't connect), `drive-off`, `drive-browser`, `drive-connecting`, `drive-idle`, `drive-uploading`, `drive-waiting`, `drive-stopped`, `drive-signed-out`, `drive-offline`, `drive-favorites` (only favorites upload), `drive-low` (almost full), `drive-no-limit`. While connected: `library-drive`, `library-list-drive`, `library-filter-drive`, `delete-drive`, `quit-drive`.
+Screens: `empty`, `library`, `library-list`, `viewer`, `viewer-edit`, `viewer-blur`, `add-clip`, `prep-share`, `jobs`, `storage`, `delete`, `rename`, `quit`, `settings`, `settings-audio`, `settings-hotkeys`, `settings-storage`, `settings-share`, `settings-updates`, `settings-webcam` (made-up cameras, opens none; scroll down to its box). The Google Drive card: `drive-none` (this build can't connect), `drive-off`, `drive-browser`, `drive-connecting`, `drive-idle`, `drive-uploading`, `drive-waiting`, `drive-stopped`, `drive-signed-out`, `drive-offline`, `drive-favorites` (only favorites upload), `drive-low` (almost full), `drive-no-limit`. While connected: `library-drive`, `library-list-drive`, `library-filter-drive`, `delete-drive`, `quit-drive`.
 
 Also run for real on this PC with everything merged: the recorder with a pretend game and voice app, all five hotkeys by real key presses, voice and game separated, and an 80-second export through the app with cuts, a joined clip and blur.
 

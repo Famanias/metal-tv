@@ -18,3 +18,4 @@ pub mod storage_modal;
 pub mod titlebar;
 pub mod update_bar;
 pub mod viewer;
+pub mod webcam_card;

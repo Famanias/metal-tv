@@ -13,6 +13,7 @@ use crate::views::ingame_settings::{show_hotkeys_card, show_hud_card, show_mic_c
 use crate::views::share_settings::show_share_card;
 use crate::updates::{UpdateStatus, Updates};
 use crate::views::update_bar::install_button;
+use crate::views::webcam_card::show_webcam_card;
 use crate::widgets::{
     combo, fit_text, form_row, hint, paint_text_left, panel_frame, primary_button,
     secondary_button, section_label, segmented, status_pill, toggle, toggle_row, CONTROL_H,
@@ -409,6 +410,8 @@ pub fn show_settings(
                     );
                     ui.add_space(8.0);
                     show_replay_video_card(ui, config);
+                    ui.add_space(8.0);
+                    show_webcam_card(ui, config, state, status, daemon_online, &mut action);
                     ui.add_space(8.0);
                     card(ui, "STARTUP", |ui| {
                         toggle_row(ui, "Start With Windows", &mut config.launch_on_startup);

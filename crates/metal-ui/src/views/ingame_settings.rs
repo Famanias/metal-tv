@@ -71,7 +71,11 @@ pub fn show_hotkeys_card(
         }
         for action in HotkeyAction::ALL {
             form_row(ui, action.label(), |ui| {
-                text_field(ui, action.key_mut(config), 120.0);
+                let field = text_field(ui, action.key_mut(config), 120.0);
+                if action.key(config).is_empty() && !field.has_focus() {
+                    let g = fit_text(ui, "Off", FontId::proportional(12.0), TEXT_MUTED, 100.0);
+                    paint_text_left(ui, g, field.rect.left(), field.rect.center().y);
+                }
                 let failed = status.hotkey_errors.iter().find(|(a, _)| *a == action);
                 if let (true, Some((_, error))) = (daemon_online, failed) {
                     let size = vec2(ui.available_width(), CONTROL_H);
