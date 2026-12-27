@@ -73,7 +73,9 @@ impl Setup {
 
     fn shows(&mut self, text: &str) -> bool {
         self.frame(vec![]);
-        self.frame(vec![]).iter().any(|(t, _)| t.contains(text))
+        // Titles are in capitals.
+        let text = text.to_uppercase();
+        self.frame(vec![]).iter().any(|(t, _)| t.to_uppercase().contains(&text))
     }
 
     fn expect(&mut self, text: &str) {
@@ -240,7 +242,7 @@ fn right_click_asks_the_recorder_to_upload() {
     let (id, path) = (s.app.clips[0].id.clone(), s.app.clips[0].file_path.clone());
     s.open_menu();
     assert!(!s.shows("Upload to Google Drive"), "not connected");
-    s.click_at(Pos2::new(700.0, 220.0), PointerButton::Primary);
+    s.click_at(Pos2::new(700.0, 560.0), PointerButton::Primary);
 
     // No recorder.
     s.app.drive.connected = true;

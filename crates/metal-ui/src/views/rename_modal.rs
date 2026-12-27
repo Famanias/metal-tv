@@ -1,7 +1,6 @@
-use crate::theme::{semibold, TEXT_PRIMARY};
-use crate::widgets::{modal, secondary_button, Button, ButtonKind, CONTROL_H};
+use crate::widgets::{dialog_title, modal, secondary_button, Button, ButtonKind, CONTROL_H};
 use egui::text::{CCursor, CCursorRange};
-use egui::{vec2, Align, Key, Layout, Margin, RichText, TextEdit};
+use egui::{vec2, Align, Key, Layout, Margin, TextEdit};
 
 /// A clip being renamed from the library.
 pub struct Renaming {
@@ -25,7 +24,7 @@ pub enum RenameModalAction {
 
 pub fn show_rename_modal(ctx: &egui::Context, renaming: &mut Renaming) -> RenameModalAction {
     let (action, dismissed) = modal(ctx, "rename_modal", 380.0, |ui| {
-        ui.label(RichText::new("Rename clip").font(semibold(18.0)).color(TEXT_PRIMARY));
+        dialog_title(ui, "Rename clip");
         ui.add_space(6.0);
         let mut field = TextEdit::singleline(&mut renaming.title)
             .margin(Margin::symmetric(10, 4))

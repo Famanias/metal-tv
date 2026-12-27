@@ -4,9 +4,12 @@
 
 use crate::wasapi::ComGuard;
 use metal_core::config::AppConfig;
+use metal_core::voice_match::{self, VoicePrint};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime};
 use windows::core::{implement, w, Error, Interface, Result, GUID, HRESULT, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{E_NOTIMPL, E_OUTOFMEMORY, S_OK};
 use windows::Win32::Media::Audio::{WAVEFORMATEX, WAVE_FORMAT_PCM};
@@ -29,6 +32,9 @@ const RECOGNIZER_SAMPLE_RATE: u32 = 16_000;
 const CONDITIONER_FRAME_16K: usize = (RECOGNIZER_SAMPLE_RATE / 50) as usize;
 /// Reads of 20 ms that may wait while the engine loads or CPU spikes. Later ones are dropped.
 const MAX_WAITING: usize = 250;
+
+/// How long after starting it a listener that stopped is started again.
+const RETRY_AFTER: Duration = Duration::from_secs(15);
 
 const COMMAND: u32 = 1;
 /// The command straight after other words, as in "nice shot, metal, clip that".
@@ -284,7 +290,11 @@ impl AudioConditioner {
 
 /// The voice command, shared with the running replay so turning it on or off doesn't restart it.
 #[derive(Default)]
-pub struct VoiceClip(Mutex<Option<Listener>>);
+pub struct VoiceClip {
+    listener: Mutex<Option<Listener>>,
+    /// Where the player's own voice is saved once they've taught it.
+    print: OnceLock<PathBuf>,
+}
 
 struct AudioChunk {
     samples: Vec<f32>,
@@ -296,6 +306,15 @@ struct Listener {
     sound: SyncSender<AudioChunk>,
     error: Arc<OnceLock<String>>,
     alive: Arc<AtomicBool>,
+    started: Instant,
+    /// When the voice it listens for was taught.
+    taught: Option<SystemTime>,
+}
+
+impl Listener {
+    fn has_stopped(&self) -> bool {
+        self.error.get().is_some() || !self.alive.load(Ordering::Acquire)
+    }
 }
 
 struct AliveGuard(Arc<AtomicBool>);
@@ -307,28 +326,48 @@ impl Drop for AliveGuard {
 }
 
 impl VoiceClip {
+    pub fn set_print_path(&self, path: PathBuf) {
+        let _ = self.print.set(path);
+    }
+
+    fn taught(&self) -> Option<SystemTime> {
+        std::fs::metadata(self.print.get()?).and_then(|m| m.modified()).ok()
+    }
+
     /// Starts or stops listening. `heard` is called on the speech thread, once per command.
     pub fn configure(&self, config: &AppConfig, heard: impl Fn() + Send + 'static) {
-        let mut listener = self.0.lock().unwrap();
+        let taught = self.taught();
+        let mut listener = self.listener.lock().unwrap();
         if !(config.voice_clip && config.mic_enabled) {
             *listener = None;
         } else if listener
             .as_ref()
-            .is_none_or(|l| l.error.get().is_some() || !l.alive.load(Ordering::Acquire))
+            .is_none_or(|l| l.has_stopped() || l.taught != taught)
         {
+            let last_error = listener.as_ref().and_then(|l| l.error.get().cloned());
             let (sound, incoming) = sync_channel(MAX_WAITING);
             let error = Arc::new(OnceLock::new());
             let alive = Arc::new(AtomicBool::new(true));
             let failed = Arc::clone(&error);
             let alive_flag = Arc::clone(&alive);
+            let print = self.print.get().and_then(|path| load(path));
             std::thread::spawn(move || {
                 let _alive = AliveGuard(alive_flag);
-                let result = listen(incoming, |confidence| {
-                    tracing::info!("Heard the voice command (confidence {confidence:.2})");
-                    heard();
-                });
+                let result = match print {
+                    Some(print) => {
+                        listen_for(&print, incoming, heard);
+                        Ok(())
+                    }
+                    None => listen(incoming, |confidence| {
+                        tracing::info!("Heard the voice command (confidence {confidence:.2})");
+                        heard();
+                    }),
+                };
                 if let Err(e) = result {
-                    tracing::warn!("Voice command is off: {e}");
+                    // Not on every try, or a PC without speech recognition fills the log.
+                    if last_error.as_ref() != Some(&e) {
+                        tracing::warn!("Voice command is off: {e}");
+                    }
                     let _ = failed.set(e);
                 }
             });
@@ -336,18 +375,30 @@ impl VoiceClip {
                 sound,
                 error,
                 alive,
+                started: Instant::now(),
+                taught,
             });
         }
     }
 
+    /// Whether `configure` is worth another try: a new voice was taught, or it stopped a while ago.
+    /// Windows' speech recognition can fail once and work a moment later.
+    pub fn needs_restart(&self) -> bool {
+        let taught = self.taught();
+        let listener = self.listener.lock().unwrap();
+        listener.as_ref().is_some_and(|l| {
+            l.taught != taught || l.has_stopped() && l.started.elapsed() >= RETRY_AFTER
+        })
+    }
+
     /// Why it can't listen, if it can't.
     pub fn error(&self) -> Option<String> {
-        self.0.lock().unwrap().as_ref()?.error.get().cloned()
+        self.listener.lock().unwrap().as_ref()?.error.get().cloned()
     }
 
     /// Passes on sound from the microphone. Never waits: this is called by the thread recording it.
     pub fn hear(&self, samples: &[f32], channels: usize) {
-        let Ok(listener) = self.0.try_lock() else {
+        let Ok(listener) = self.listener.try_lock() else {
             return;
         };
         if let Some(listener) = listener.as_ref() {
@@ -355,6 +406,25 @@ impl VoiceClip {
                 samples: samples.to_vec(),
                 channels,
             });
+        }
+    }
+}
+
+fn load(path: &Path) -> Option<VoicePrint> {
+    VoicePrint::load(path).unwrap_or_else(|e| {
+        tracing::warn!("The taught voice can't be read, so Windows' speech recognition is used: {e}");
+        None
+    })
+}
+
+/// Listens for the player's own voice instead. Runs until the sender of `sound` is dropped.
+fn listen_for(print: &VoicePrint, sound: Receiver<AudioChunk>, heard: impl Fn()) {
+    tracing::info!("Listening for the voice command in the taught voice");
+    let mut listener = voice_match::Listener::new(print);
+    for chunk in sound {
+        for _ in 0..listener.hear(&chunk.samples, chunk.channels) {
+            tracing::info!("Heard the voice command in the taught voice");
+            heard();
         }
     }
 }
@@ -370,7 +440,11 @@ fn listen(
         "English speech recognition isn't installed in Windows"
     })?;
     recognize(&engine, sound, heard)
-        .map_err(|e| format!("Windows speech recognition isn't working: {}", e.message()))
+        .map_err(|e| {
+            // Speech errors often have a number and no text.
+            let (text, code) = (e.message(), e.code().0);
+            format!("Windows speech recognition isn't working ({code:#010X}) {text}").trim_end().into()
+        })
 }
 
 fn find_english() -> Result<ISpObjectToken> {
@@ -749,6 +823,30 @@ mod tests {
         let pcm = cond.process(&tone, 2);
         assert!(pcm.iter().any(|&s| s.unsigned_abs() > 1_000));
         assert!(cond.gain.is_finite() && cond.noise_floor.is_finite());
+    }
+
+    #[test]
+    fn a_listener_that_stopped_is_started_again_after_a_while() {
+        let voice = VoiceClip::default();
+        assert!(!voice.needs_restart(), "off");
+        let stopped = |error: Option<&str>, alive, seconds_ago| {
+            let failed = OnceLock::new();
+            if let Some(e) = error {
+                failed.set(e.to_string()).unwrap();
+            }
+            *voice.listener.lock().unwrap() = Some(Listener {
+                sound: sync_channel(1).0,
+                error: Arc::new(failed),
+                alive: Arc::new(AtomicBool::new(alive)),
+                started: Instant::now() - Duration::from_secs(seconds_ago),
+                taught: None,
+            });
+            voice.needs_restart()
+        };
+        assert!(!stopped(None, true, 60), "listening");
+        assert!(!stopped(Some("failed"), false, 1), "not straight away");
+        assert!(stopped(Some("failed"), false, 60));
+        assert!(stopped(None, false, 60), "ended without an error");
     }
 
     #[test]

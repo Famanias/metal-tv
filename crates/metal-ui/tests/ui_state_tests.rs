@@ -52,7 +52,7 @@ fn library_filter_by_type_game_and_search() {
 
 #[test]
 fn format_helpers_display_cleanly() {
-    assert_eq!(format_duration(125.0), "02:05");
+    assert_eq!(format_duration(125.0), "2:05");
     assert_eq!(format_bytes(512), "512 B");
     assert_eq!(format_bytes(1024 * 1024 * 15), "15.0 MB");
 }
@@ -76,8 +76,8 @@ fn long_paths_keep_their_drive_and_file_name() {
     assert!(short.starts_with(r"C:\Users"));
     assert!(short.ends_with("clip_01.mp4"));
     assert_eq!(elide_middle("clip.mp4", 40), "clip.mp4");
-    assert_eq!(format_buffer_length(30), "30-second");
-    assert_eq!(format_buffer_length(120), "2-minute");
+    assert_eq!(format_buffer_length(30), "last 30 seconds");
+    assert_eq!(format_buffer_length(120), "last 2 minutes");
 }
 
 #[test]

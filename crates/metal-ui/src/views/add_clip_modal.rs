@@ -1,6 +1,6 @@
-use crate::theme::{format_duration, mono, semibold, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY};
+use crate::theme::{format_duration, mono, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY};
 use crate::views::library::get_or_load_thumbnail;
-use crate::widgets::{fit_text, modal, paint_image_cover, paint_text_left, secondary_button};
+use crate::widgets::{dialog_title, fit_text, modal, paint_image_cover, paint_text_left, secondary_button};
 use crate::theme::BG_HOVER;
 use egui::{vec2, Align, CornerRadius, FontId, Layout, Rect, RichText, Sense, TextureHandle};
 use metal_core::models::ClipMetadata;
@@ -27,7 +27,7 @@ pub fn show_add_clip_modal(
 
     let (mut action, dismissed) = modal(ctx, "add_clip_modal", WIDTH, |ui| {
         let mut action = AddClipAction::None;
-        ui.label(RichText::new("Add a clip").font(semibold(18.0)).color(TEXT_PRIMARY));
+        dialog_title(ui, "Add a clip");
         ui.label(RichText::new("It goes after the selected part.").color(TEXT_SECONDARY));
         ui.add_space(6.0);
         let list_h = (ctx.screen_rect().height() - 200.0).clamp(ROW_H * 3.0, ROW_H * 6.5);
@@ -40,12 +40,12 @@ pub fn show_add_clip_modal(
                     egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &clip.title)
                 });
                 if resp.hovered() || resp.has_focus() {
-                    ui.painter().rect_filled(r, 6.0, BG_HOVER);
+                    ui.painter().rect_filled(r, 0.0, BG_HOVER);
                 }
                 let picture = Rect::from_min_size(r.min + vec2(6.0, 5.0), vec2(75.0, 42.0));
                 if let Some(path) = &clip.thumbnail_path {
                     if let Some(tex) = get_or_load_thumbnail(ctx, thumbs, path) {
-                        paint_image_cover(ui, tex, picture, CornerRadius::same(4));
+                        paint_image_cover(ui, tex, picture, CornerRadius::ZERO);
                     }
                 }
                 let x = picture.right() + 12.0;
@@ -65,6 +65,7 @@ pub fn show_add_clip_modal(
                 }
             }
         });
+        ui.add_space(10.0);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if secondary_button(ui, "Cancel").clicked() {
                 action = AddClipAction::Close;

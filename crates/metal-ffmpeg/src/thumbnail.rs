@@ -70,7 +70,7 @@ fn make(
     loop {
         let edited = modified(&edit_path);
         let edit = EditList::load(video_path).map_err(ThumbnailError::Edit)?;
-        let jpeg = render(paths, job, video_path, &edit, seek_secs)?;
+        let jpeg = render(paths, job, video_path, &edit, seek_secs, (640, 360))?;
 
         let _writing = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
         if modified(&edit_path) != edited {
@@ -86,6 +86,26 @@ fn make(
     }
 }
 
+/// The same moment as the thumbnail in another size, as a JPEG that isn't kept on disk. The hidden
+/// parts are covered, also if some were hidden while it was made.
+pub fn large_picture(
+    paths: &FfmpegPaths,
+    job: &JobObject,
+    video_path: &Path,
+    seek_secs: f64,
+    size: (u32, u32),
+) -> Result<Vec<u8>, ThumbnailError> {
+    let edit_path = EditList::path_for(video_path);
+    loop {
+        let edited = modified(&edit_path);
+        let edit = EditList::load(video_path).map_err(ThumbnailError::Edit)?;
+        let jpeg = render(paths, job, video_path, &edit, seek_secs, size)?;
+        if modified(&edit_path) == edited {
+            return Ok(jpeg);
+        }
+    }
+}
+
 fn write_dated(path: &Path, bytes: &[u8], date: Option<SystemTime>) -> std::io::Result<()> {
     let mut file = std::fs::File::create(path)?;
     file.write_all(bytes)?;
@@ -98,6 +118,7 @@ fn render(
     video_path: &Path,
     edit: &EditList,
     seek_secs: f64,
+    (w, h): (u32, u32),
 ) -> Result<Vec<u8>, ThumbnailError> {
     let (mut covered, mut input) = (String::new(), "0:v:0");
     if !edit.blur.is_empty() {
@@ -113,8 +134,8 @@ fn render(
         input = "covered";
     }
     let filter = format!(
-        "{covered}[{input}]scale=640:360:force_original_aspect_ratio=decrease,\
-         pad=640:360:(ow-iw)/2:(oh-ih)/2:color=#0E0F12,format=yuvj420p[v]"
+        "{covered}[{input}]scale={w}:{h}:force_original_aspect_ratio=decrease,\
+         pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=#0A0A0B,format=yuvj420p[v]"
     );
     let at = edit.thumbnail_at.unwrap_or(seek_secs);
     // The sound can run on after the last picture, so there may be nothing at the very end.

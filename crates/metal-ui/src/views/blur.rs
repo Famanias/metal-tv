@@ -5,11 +5,12 @@ use crate::theme::{
     ACCENT_AMBER, BG_CANVAS, BG_HOVER, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
 use crate::views::viewer::ViewerState;
-use crate::widgets::{combo, primary_button, secondary_button, section_label, segmented};
+use crate::widgets::{combo, combo_width, primary_button, secondary_button, segmented};
 use egui::{
     pos2, vec2, Color32, CursorIcon, Key, Modifiers, Pos2, Rect, RichText, Sense, Stroke,
     StrokeKind, Ui,
 };
+use crate::window_resize::EDGE_CLEARANCE;
 use metal_core::edit::{BlurBox, BlurPreset, BlurStyle};
 
 #[derive(Debug, Clone, Default)]
@@ -71,7 +72,9 @@ pub fn show_blur_overlay(ui: &mut Ui, picture: Rect, state: &mut ViewerState) {
         let v = (p - picture.min) / picture.size();
         pos2(v.x.clamp(0.0, 1.0), v.y.clamp(0.0, 1.0))
     };
-    let resp = ui.interact(picture, ui.id().with("blur_boxes"), Sense::click_and_drag());
+    // Not where the window is resized: the picture touches its right edge.
+    let reach = picture.intersect(ui.ctx().screen_rect().shrink2(vec2(EDGE_CLEARANCE, 0.0)));
+    let resp = ui.interact(reach, ui.id().with("blur_boxes"), Sense::click_and_drag());
 
     // What the pointer would take hold of: a corner of the selected box, or a whole box.
     let boxes = state.edit.blur.clone();
@@ -194,7 +197,6 @@ pub fn blur_card(
     presets: &mut Vec<BlurPreset>,
 ) -> bool {
     let mut changed = false;
-    section_label(ui, "HIDE PARTS OF THE PICTURE");
     ui.spacing_mut().item_spacing.y = 6.0;
 
     ui.horizontal(|ui| {
@@ -262,7 +264,7 @@ pub fn blur_card(
             _ if offered.is_empty() => "No presets yet".to_owned(),
             _ => "Use a preset".to_owned(),
         };
-        let combo_w = (ui.available_width() - 220.0).clamp(96.0, 170.0);
+        let combo_w = combo_width(ui, &shown, 170.0);
         ui.add_enabled_ui(!offered.is_empty(), |ui| {
             combo("blur_preset", combo_w, &shown).show_ui(ui, |ui| {
                 for preset in &offered {

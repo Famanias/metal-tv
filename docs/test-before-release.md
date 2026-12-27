@@ -6,10 +6,10 @@ A manual QA checklist for the owner, to go through before the first public relea
 
 **Finding your way around**
 
-- **Library:** the first screen, with all your clips. From an open clip or Settings, click **Library** at the top left to go back.
-- **Clip screen:** click a clip in the library. The video is in the middle, the play controls and timeline are under it, and **AUDIO TRACKS** and **COMPRESS & EXPORT** are at the bottom.
+- **Library:** the first screen, with all your clips. The newest one is the big picture. From an open clip or Settings, click **Clips** at the top left to go back.
+- **Clip screen:** click a clip in the library. The video is at the left, with the timeline and the play controls below it. At the right are its title, tags and note, then **Sound**, **Moments** (your bookmarks: click one to go there) and **Export**, where you pick the size of the file.
 - **Settings:** the gear at the top right. Its pages are listed on the left. Click **Save Settings** after every change.
-- **Status:** the text next to the logo, such as "Replay Active". It shows in the library and in Settings.
+- **Status:** the text at the lower left, such as "Replay on". It shows in the library and in Settings.
 - **Icons without a name:** hold the mouse over one to see what it's called.
 
 The keys below are the defaults: F8 clip, F9 recording, F10 bookmark, F7 screenshot. Yours are in Settings > **Hotkeys**.
@@ -21,8 +21,8 @@ Use clips you can miss for tests that delete or rename.
 - [ ] **A1. Right-click menu**
   1. In the library, right-click a clip.
   - **Expect:** a menu with **Open**, **Trim**, **Share**, **Copy**, **Show in folder**, **Rename**, **Add to collection**, **Add to favorites** and **Delete**.
-  2. Click **Open**, then go back with **Library**. Do the same with **Trim** and **Share**.
-  - **Expect:** Open shows the clip. Trim shows it with the **Split** and **Delete part** buttons. Share shows it with the **Prep & Share** window open.
+  2. Click **Open**, then go back with **Clips**. Do the same with **Trim** and **Share**.
+  - **Expect:** Open shows the clip. Trim shows it with the **Split** and **Delete part** buttons. Share shows it with the **Share** panel open.
   3. Right-click it again and click **Show in folder**.
   - **Expect:** Explorer opens with the clip's file selected.
 
@@ -53,11 +53,17 @@ Use clips you can miss for tests that delete or rename.
   4. Close Metal TV and open it again.
   - **Expect:** the clip is back, with its tag, note and edits.
 
+- [ ] **A-Look. Your own clips in the new look**
+  1. Open the library with your real clips, and scroll to the end and back quickly.
+  - **Expect:** titles can be read on every picture, also on bright ones. The pictures come in while you scroll, without stuttering.
+  2. Set Windows' display scaling to 150%, then maximise the window. Do it on a 4K screen if you have one.
+  - **Expect:** everything is sharp, nothing overlaps, and the window can still be resized at all four edges once it isn't maximised.
+
 ## B. Window and status
 
 - [ ] **B1. Choose what to capture**
   1. In the library, click the status next to the logo.
-  - **Expect:** a menu with **Auto-Detect Active Game Window**, a **DETECTED GAMES** section when a game is open, your other open windows, and your displays. Settings > **Capture & Video** also shows a live **Status** row and **Auto-Detect • `<Game>`**.
+  - **Expect:** a menu with **Auto-Detect Active Game Window**, a **DETECTED GAMES** section when a game is open, your other open windows, and your displays. Settings > **Capture** also shows a live **Status** row and **Auto-Detect • `<Game>`**.
   2. Pick another open window.
   - **Expect:** within a few seconds the status names that window.
   3. Wait ten seconds, press F8, and open the new clip.
@@ -86,7 +92,7 @@ Use clips you can miss for tests that delete or rename.
   - **Expect:** it's the size you chose, both times. It never opens as a tiny window.
 
 - [ ] **B5. Start with Windows**
-  1. Go to Settings > **Capture & Video**, turn on **Start With Windows**, and click **Save Settings**.
+  1. Go to Settings > **Capture**, turn on **Start With Windows**, and click **Save Settings**.
   2. Sign out of Windows and in again.
   - **Expect:** the Metal TV icon is in the tray, and clicking it opens the app.
 
@@ -113,10 +119,10 @@ Set the capture target to **Auto-Detect Active Game Window** first (see B1).
   - **Expect:** the trim now runs from 20 seconds before it to 10 seconds after it, or to the end of the clip.
 
 - [ ] **C3. Separate sound**
-  1. In Settings > **Audio Tracks**, turn on **Voice Chat** and **Microphone**, pick your **Voice App** (or leave **Auto-Detect**), pick your **Input Device** from your available microphones, click **Test Mic**, speak into your mic, and click **Stop & Play**, then click **Save Settings**.
+  1. In Settings > **Sound**, turn on **Voice Chat** and **Microphone**, pick your **Voice App** (or leave **Auto-Detect**), pick your **Input Device** from your available microphones, click **Test Mic**, speak into your mic, and click **Stop & Play**, then click **Save Settings**.
   - **Expect:** the **Mic Test** meter moves as you speak, plays your recorded voice back through your speakers/headphones when you click **Stop & Play**, and lets you click **Play Again**.
   2. Play during a voice call (Discord, TeamSpeak, Zoom, or another app you chose). Talk, let a friend talk, and press F8.
-  3. Open the clip. Under **AUDIO TRACKS**, mute all but one track, and play. Do that for each track.
+  3. Open the clip. Under **Sound**, mute all but one track, and play. Do that for each track.
   - **Expect:** **Game Audio** has only the game, **Voice Chat** only your friend, and **Microphone** only the microphone you picked.
 
 - [ ] **C4. A long recording**
@@ -125,14 +131,14 @@ Set the capture target to **Auto-Detect Active Game Window** first (see B1).
   - **Expect:** picture and sound still match, for example at a gunshot.
 
 - [ ] **C5. Push-to-talk**
-  1. In Settings > **Audio Tracks**, turn on **Push-to-Talk**, enter your key at **Hold This Key**, and click **Save Settings**.
+  1. In Settings > **Sound**, turn on **Push-to-Talk**, enter your key at **Hold This Key**, and click **Save Settings**.
   2. In the game, talk without the key, then while holding it. Press F8 and listen to the clip.
   - **Expect:** only what you said while holding the key.
   3. Do the same in a game that runs as administrator.
   - **Expect:** the same. If your voice is missing, note which game it was.
 
 - [ ] **C6. Status on screen**
-  1. In Settings > **Audio Tracks**, turn on **Show Status While Playing**, pick a corner, and click **Save Settings**.
+  1. In Settings > **Sound**, turn on **Show Status While Playing**, pick a corner, and click **Save Settings**.
   2. Start a game in borderless or windowed mode.
   - **Expect:** a small box in that corner says REPLAY, with a microphone next to it.
   3. Press F9, then F10.
@@ -143,7 +149,7 @@ Set the capture target to **Auto-Detect Active Game Window** first (see B1).
   - **Expect:** the box shows there too.
 
 - [ ] **C7. "Metal, clip that"**
-  1. In Settings > **Audio Tracks**, turn on **Say "Metal, clip that" to Save a Clip**, and click **Save Settings**.
+  1. In Settings > **Sound**, turn on **Say "Metal, clip that" to Save a Clip**, and click **Save Settings**.
   2. While replay is active in a game, let the mic sit through normal room noise and mouse/keyboard clicks for 30 seconds, then say `"Metal, clip that"` or `"Metal, clip it"` ten times with 15 seconds in between—calmly, quietly, and shouted—including with **Noise Gate** turned on. Do it once with sound on speakers and once with a headset.
   - **Expect:** "Clip Saved" each time. Write down how many of the ten worked.
   3. Play and talk for an hour without saying it.
@@ -151,12 +157,22 @@ Set the capture target to **Auto-Detect Active Game Window** first (see B1).
   4. Turn on **Push-to-Talk** and say it with the key held, then without.
   - **Expect:** it works only while the key is held.
 
+- [ ] **C7b. Teach it your voice**
+  1. In Settings > **Audio Tracks**, turn on **Say "Metal, clip that" to Save a Clip**, click **Save Settings**, and then **Teach It Your Voice**. Say it five times the way you would in a game, and then talk about something else until it's done.
+  - **Expect:** it counts each time you say it, and ends with "It knows your voice now".
+  2. In a game, say it ten times with 15 seconds in between, some calmly and some excitedly.
+  - **Expect:** "Clip Saved" each time. Write down how many of the ten worked.
+  3. Play and talk with friends for an hour without saying it.
+  - **Expect:** no clips by themselves. Write down how many there were.
+  4. Click **Forget My Voice**.
+  - **Expect:** the button is **Teach It Your Voice** again.
+
 - [ ] **C8. Frame rate**
   1. Note the game's frame rate at the same spot three times: with Metal TV closed, with it open, and with **Show Status While Playing** on.
   - **Expect:** hardly any difference. Write down the three numbers.
 
 - [ ] **C9. Webcam in a clip and a recording**
-  1. Go to Settings > **Capture & Video** and find the **WEBCAM** box. Turn on **Record Webcam**, pick your **Camera**, drag the box to the top left, and click **Save Settings**.
+  1. Go to Settings > **Capture** and find **WEBCAM**. Turn on **Record Webcam**, pick your **Camera**, drag the box to the top left, and click **Save Settings**.
   2. Start a game.
   - **Expect:** the camera's light is on, a small webcam icon shows next to the gear at the top right, and **Status** in the **WEBCAM** box says "On, and part of your clips".
   3. Wait a minute while you move and talk, and press F8. Then record for 30 seconds with F9.
@@ -201,7 +217,7 @@ Set the capture target to **Auto-Detect Active Game Window** first (see B1).
 ## D. Editing
 
 - [ ] **D1. Simple trim**
-  1. Open a clip and drag the orange handles at both ends of the timeline inwards. Click **Save Trim**.
+  1. Open a clip and drag the orange handles at both ends of the timeline inwards. Click **Save trim**.
   - **Expect:** "Saved to your exports folder". The library shows a new clip marked **EXPORT**, with only the part you kept. The original is still whole.
 
 - [ ] **D2. Cut, reorder and join**
@@ -210,18 +226,18 @@ Set the capture target to **Auto-Detect Active Game Window** first (see B1).
   - **Expect:** "3 parts" next to the timeline buttons.
   3. Click the middle part, then **Delete part**. Click the last part, then the arrow **Move this part earlier**.
   4. Click **Add clip** and pick another clip.
-  5. Play it, then click **Save Edit**.
+  5. Play it, then click **Save edit**.
   - **Expect:** the new file has the same parts in the same order, without a gap in the sound. Ctrl+Z takes back the last change.
 
 - [ ] **D3. Hide part of the picture**
   1. Open a clip and click the crossed-out eye (**Hide parts of the picture**). Drag a box over a name in the picture and choose **Solid box**. Click **Done**.
-  2. Click **Save Trim** and open the new file from the library.
+  2. Click **Save trim** and open the new file from the library.
   - **Expect:** the name is covered during the whole video, also in the thumbnail.
 
 - [ ] **D4. Playback speed**
   1. Open a clip with voices, and pick 0.25x, 0.5x, 1.5x and 2x in the speed list next to the play buttons.
   - **Expect:** it plays smoothly, the sound fits the picture, and voices don't get higher or lower.
-  2. Set 0.5x and click **Save Trim**. Open the new file.
+  2. Set 0.5x and click **Save trim**. Open the new file.
   - **Expect:** it plays at normal speed.
 
 - [ ] **D5. Thumbnail**
@@ -231,7 +247,7 @@ Set the capture target to **Auto-Detect Active Game Window** first (see B1).
   - **Expect:** the same frame, with that part covered.
 
 - [ ] **D6. Everything is remembered**
-  1. Open a clip. Under **AUDIO TRACKS**, mute the microphone and turn the game down. Drag a trim handle, and type something at "Add a note".
+  1. Open a clip. Under **Sound**, mute the microphone and turn the game down. Drag a trim handle, and type something at "Add a note".
   2. Straight away click the X, then **Confirm**.
   3. Open Metal TV and the same clip.
   - **Expect:** mute, volume, trim and note are as you left them.
@@ -245,7 +261,7 @@ Set the capture target to **Auto-Detect Active Game Window** first (see B1).
 ## E. Sharing
 
 - [ ] **E1. Small enough for Discord**
-  1. Open a clip and click **Prep & Share**. Pick **Discord** and click **Compress & Copy Video**.
+  1. Open a clip and click **Share**. Pick **Discord** and click **Make the file**.
   - **Expect:** "Video copied. Paste it with Ctrl+V."
   2. Paste it into Discord.
   - **Expect:** Discord takes it (under 20 MB), and it plays there.
@@ -253,12 +269,12 @@ Set the capture target to **Auto-Detect Active Game Window** first (see B1).
 - [ ] **E2. Muted sound stays private**
   1. Open a clip with your voice in it and mute **Microphone**. Go back to the library, right-click it, and click **Copy**.
   - **Expect:** it's refused: "Sound in this clip is muted, so the original can't be copied. Use Share instead."
-  2. Right-click it, click **Share**, set **Target Limit** to **Original**, and click **Compress & Copy Video**. Paste it into a folder and listen to all of it.
+  2. Right-click it, click **Share**, pick **Original** as the size, and click **Make the file**. Paste it into a folder and listen to all of it.
   3. Do the same with **20 MB**.
   - **Expect:** your voice is in neither file.
 
 - [ ] **E3. Older exports follow**
-  1. Open a clip with nothing hidden or muted, and click **Save Trim**.
+  1. Open a clip with nothing hidden or muted, and click **Save trim**.
   2. In the original, mute a track or hide part of the picture.
   3. In the library, right-click the **EXPORT** and click **Copy**.
   - **Expect:** it's refused, because something in it was hidden or muted since it was made.
@@ -266,7 +282,7 @@ Set the capture target to **Auto-Detect Active Game Window** first (see B1).
 - [ ] **E4. Upload and link.** For each service you want to offer:
   1. In Settings > **Sharing**, pick the service, fill in its fields, and click **Save Settings**.
   - **Expect:** "Settings saved and synced."
-  2. Open a clip, click **Prep & Share**, then the button that starts with **Upload to**.
+  2. Open a clip, click **Share**, then the button that starts with **Upload to**.
   - **Expect:** progress, then "Link copied."
   3. Open the link on your phone. A Discord link only works for members of that server.
   - **Expect:** the clip plays.
@@ -334,7 +350,7 @@ Do I1 first; the others need it. Use a Google account you can sign in to on your
   - **Expect:** "On Google Drive" in grey, which can't be clicked.
 
 - [ ] **I3. Older clips, exports and recordings**
-  1. Record for 30 seconds with F9, and export a clip with **Save Trim**.
+  1. Record for 30 seconds with F9, and export a clip with **Save trim**.
   - **Expect:** neither uploads by itself.
   2. Right-click the recording and click **Upload to Google Drive**. Do the same with the export and with a clip from before I1.
   - **Expect:** "Added to your Google Drive uploads." each time, and all three arrive on Drive.
@@ -394,7 +410,7 @@ Do I1 first; the others need it. Use a Google account you can sign in to on your
   - **Expect:** the clip has a small clock at the bottom left of its picture.
   2. Close the game and watch the clip.
   - **Expect:** the clock becomes an arrow with a percentage, then a small drive. An export that you didn't upload has none of them. The list view shows the same.
-  3. Click the drive button in the toolbar and choose **Not on Google Drive**, then **On Google Drive**.
+  3. Click the drive button above the clips and choose **Not on Google Drive**, then **On Google Drive**.
   - **Expect:** only the clips that fit.
   4. Leave the filter on, and disconnect in Settings > **Sharing**.
   - **Expect:** the library shows every clip again, without badges and without the drive button.

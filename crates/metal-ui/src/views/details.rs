@@ -1,19 +1,21 @@
-//! The strip above the video: favorite, title, tags and notes. Every change is saved straight away,
+//! At the top of the clip's column: title, tags, notes and favorite. Every change is saved straight away,
 //! notes once the box is left.
 
 use crate::icons::{ghost_icon_button, paint_icon, VectorIcon};
 use crate::theme::{
-    semibold, ACCENT_AMBER, BG_CONTROL, BG_HOVER, BORDER_ACTIVE, BORDER_SUBTLE, TEXT_MUTED,
+    format_bytes, format_when, ACCENT_AMBER, BG_HOVER, TEXT_FAINT, TEXT_MUTED, TEXT_ON_PICTURE,
     TEXT_PRIMARY, TEXT_SECONDARY,
 };
-use crate::views::viewer::{video_room, ViewerState};
-use crate::widgets::{fit_text, paint_text_left};
+use crate::views::viewer::ViewerState;
+use crate::widgets::{fit_text, paint_focus, paint_text_left, poster_job, poster_size, POSTER_LINE};
 use egui::{
-    vec2, Align, FontId, Key, Layout, Margin, Rect, RichText, Sense, Stroke, StrokeKind, TextEdit,
-    Ui, WidgetInfo, WidgetType,
+    vec2, Align, FontId, Galley, Key, Layout, Margin, Rect, RichText, Sense, TextEdit, Ui, WidgetInfo,
+    WidgetType,
 };
+use metal_core::library::FsLibraryStore;
 use metal_core::models::ClipMetadata;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClipEdit {
@@ -24,13 +26,11 @@ pub enum ClipEdit {
     Note(String),
 }
 
-const ROW_H: f32 = 30.0;
 pub const MAX_TAG_CHARS: usize = 32;
 /// Every clip's details are read whenever the library opens, so a note can't be a whole book.
 const MAX_NOTE_CHARS: usize = 10_000;
 const MAX_NOTE_LINES: f32 = 4.0;
-/// A long note never makes the video lower than this. It scrolls instead.
-const VIDEO_H_BESIDE_NOTE: f32 = 180.0;
+const MOST_TAGS_SHOWN: usize = 6;
 
 /// Tags and collections are the same thing, and capitals never matter in them.
 pub fn same_tag(a: &str, b: &str) -> bool {
@@ -76,99 +76,186 @@ pub fn favorite_look(favorite: bool) -> (VectorIcon, &'static str) {
     }
 }
 
-/// A one-line text field. Returns true when the user finishes with Enter or by leaving it.
-fn finished_editing(
-    ui: &mut Ui,
-    text: &mut String,
-    size: egui::Vec2,
-    boxed: bool,
-    edit: impl FnOnce(TextEdit) -> TextEdit,
-) -> bool {
-    let field = edit(TextEdit::singleline(text))
-        .margin(Margin::symmetric(8, 4))
-        .vertical_align(Align::Center);
-    let resp = ui
-        .scope(|ui| {
-            // Unboxed text still gets an outline on hover, which shows that it can be edited.
-            if boxed {
-                ui.visuals_mut().extreme_bg_color = BG_CONTROL;
-            } else {
-                ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::NONE;
-            }
-            ui.add_sized(size, field)
-        })
-        .inner;
-    resp.lost_focus() && !ui.input(|i| i.key_pressed(Key::Escape))
+/// The title of the open clip, as large as its place allows. Returns the new one once the user has
+/// finished with Enter or by leaving the field.
+fn title_field(ui: &mut Ui, clip: &ClipMetadata, draft: &mut String, room: f32) -> Option<String> {
+    let id = egui::Id::new(CLIP_TITLE);
+    let focused = ui.memory(|m| m.has_focus(id));
+    let unnamed = FsLibraryStore::is_auto_title(&clip.title);
+    if !focused {
+        // A clip without a name of its own goes by its game until someone writes one.
+        draft.clone_from(if unnamed { &clip.game } else { &clip.title });
+    }
+    let width = ui.available_width();
+    // Two lines and everything below them fit without scrolling.
+    let largest = ((room - 150.0) / (2.0 * POSTER_LINE)).max(25.0);
+    let sizes = [62.0, 52.0, 43.0, 36.0, 30.0, 25.0];
+    let from = sizes.iter().position(|size| *size <= largest).unwrap_or(0);
+    let size = poster_size(ui, draft, &sizes[from..], width, 3);
+    let rows = if focused { usize::MAX } else { 4 };
+    let mut lay = |ui: &Ui, text: &str, width: f32| {
+        let job = poster_job(text, size, TEXT_PRIMARY, width, rows);
+        raised(&ui.fonts(|f| f.layout_job(job)))
+    };
+    // One line high at first, or it would be four.
+    let field = TextEdit::multiline(draft)
+        .id(id)
+        .frame(false)
+        .margin(Margin::ZERO)
+        .desired_rows(1)
+        .desired_width(width)
+        .return_key(None)
+        .layouter(&mut lay)
+        .show(ui)
+        .response;
+    if field.hovered() && !focused {
+        let line = field.rect.with_min_y(field.rect.bottom() + 5.0).with_max_y(field.rect.bottom() + 6.0);
+        ui.painter().rect_filled(line, 0.0, TEXT_MUTED);
+    }
+    if field.gained_focus() && unnamed {
+        draft.clone_from(&clip.title);
+    }
+    if focused && ui.input(|i| i.key_pressed(Key::Enter)) {
+        field.surrender_focus();
+    }
+    // A pasted title can have line breaks.
+    if draft.contains(['\n', '\r']) {
+        *draft = draft.split_whitespace().collect::<Vec<_>>().join(" ");
+    }
+    let title = draft.trim();
+    let done = field.lost_focus() && !ui.input(|i| i.key_pressed(Key::Escape));
+    (done && !title.is_empty() && title != clip.title).then(|| title.to_owned())
+}
+
+/// Moves the letters up into their lines, which are lower than the font asks for. A text field cuts
+/// off what's below the last one. The places for the cursor stay.
+fn raised(galley: &Galley) -> Arc<Galley> {
+    let mut galley = galley.clone();
+    for row in &mut galley.rows {
+        let Some(baseline) = row.glyphs.first().map(|g| g.pos.y) else { continue };
+        let by = (baseline - row.rect.bottom() + row.rect.height() * 0.07).max(0.0).round();
+        for vertex in &mut row.visuals.mesh.vertices {
+            vertex.pos.y -= by;
+        }
+        row.visuals.mesh_bounds = row.visuals.mesh_bounds.translate(vec2(0.0, -by));
+    }
+    Arc::new(galley)
 }
 
 fn tag_chip(ui: &mut Ui, tag: &str) -> bool {
-    let text = fit_text(ui, tag, FontId::proportional(12.0), TEXT_PRIMARY, 180.0);
-    let (rect, resp) = ui.allocate_exact_size(vec2(text.size().x + 32.0, 24.0), Sense::click());
+    let text = fit_text(ui, &format!("#{tag}"), FontId::proportional(13.0), TEXT_ON_PICTURE, 180.0);
+    let (rect, resp) = ui.allocate_exact_size(vec2(text.size().x + 16.0, 22.0), Sense::click());
     resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, format!("Remove tag {tag}")));
     let lit = resp.hovered() || resp.has_focus();
-    ui.painter().rect(
-        rect,
-        12.0,
-        if lit { BG_HOVER } else { BG_CONTROL },
-        Stroke::new(1.0_f32, if lit { BORDER_ACTIVE } else { BORDER_SUBTLE }),
-        StrokeKind::Inside,
-    );
-    paint_text_left(ui, text, rect.left() + 10.0, rect.center().y);
-    let cross = Rect::from_center_size(rect.right_center() - vec2(13.0, 0.0), vec2(9.0, 9.0));
-    let color = if lit { TEXT_PRIMARY } else { TEXT_MUTED };
+    paint_text_left(ui, text, rect.left(), rect.center().y);
+    let cross = Rect::from_center_size(rect.right_center() - vec2(7.0, 0.0), vec2(9.0, 9.0));
+    let color = if lit { TEXT_PRIMARY } else { TEXT_FAINT };
     paint_icon(ui.painter(), cross, VectorIcon::Close, color);
+    paint_focus(ui, &resp, rect.expand2(vec2(3.0, 0.0)));
     resp.on_hover_text("Remove tag").clicked()
 }
 
-pub fn show_details(ui: &mut Ui, clip: &ClipMetadata, state: &mut ViewerState) -> Option<ClipEdit> {
-    let mut edit = None;
-    ui.allocate_ui_with_layout(
-        vec2(ui.available_width(), ROW_H),
-        Layout::left_to_right(Align::Center),
-        |ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
+pub const CLIP_TITLE: &str = "clip_title";
+pub const ADD_TAG: &str = "add_tag";
+
+pub enum DetailsAction {
+    Edit(ClipEdit),
+    Delete,
+}
+
+/// Everything about the clip that isn't its picture or sound. `room` is about how high it may get.
+pub fn show_details(
+    ui: &mut Ui,
+    clip: &ClipMetadata,
+    state: &mut ViewerState,
+    room: f32,
+) -> Option<DetailsAction> {
+    let mut action = None;
+    ui.spacing_mut().item_spacing = vec2(12.0, 6.0);
+    ui.spacing_mut().interact_size.y = 18.0;
+    if let Some(title) = title_field(ui, clip, &mut state.title_draft, room) {
+        action = Some(DetailsAction::Edit(ClipEdit::Title(title)));
+    }
+
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.y = 2.0;
+        let game = if FsLibraryStore::is_auto_title(&clip.title) { "" } else { &clip.game };
+        for text in [
+            game.to_owned(),
+            format_when(clip.created_at, chrono::Local::now()),
+            format!("{}p, {} fps", clip.height, clip.fps),
+            format_bytes(clip.size_bytes),
+        ] {
+            if !text.is_empty() {
+                ui.add(egui::Label::new(RichText::new(text).color(TEXT_SECONDARY)).extend());
+            }
+        }
+    });
+    ui.horizontal_top(|ui| {
+        let width = ui.available_width();
+        ui.scope(|ui| {
+            ui.set_width(width - 64.0);
+            tags(ui, clip, state, &mut action);
+        });
+        ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            // Their pictures end where the column does.
+            ui.add_space(-6.0);
+            if ghost_icon_button(ui, VectorIcon::Trash, 26.0, TEXT_SECONDARY, BG_HOVER, "Delete clip").clicked() {
+                action = Some(DetailsAction::Delete);
+            }
             let (icon, tip) = favorite_look(clip.favorite);
             let color = if clip.favorite { ACCENT_AMBER } else { TEXT_SECONDARY };
-            if ghost_icon_button(ui, icon, 28.0, color, BG_HOVER, tip).clicked() {
-                edit = Some(ClipEdit::Favorite(!clip.favorite));
+            if ghost_icon_button(ui, icon, 26.0, color, BG_HOVER, tip).clicked() {
+                action = Some(DetailsAction::Edit(ClipEdit::Favorite(!clip.favorite)));
             }
+        });
+    });
+    note_box(ui, clip, state, room);
 
-            let title_w = (ui.available_width() * 0.45).min(420.0);
-            let id = ui.make_persistent_id("clip_title");
-            if !ui.memory(|m| m.has_focus(id)) {
-                state.title_draft.clone_from(&clip.title);
-            }
-            let done = finished_editing(ui, &mut state.title_draft, vec2(title_w, ROW_H), false, |field| {
-                field
-                    .id(id)
-                    .font(semibold(14.0))
-                    .hint_text(RichText::new("Title").color(TEXT_MUTED))
-            });
-            let title = state.title_draft.trim();
-            if done && !title.is_empty() && title != clip.title {
-                edit = Some(ClipEdit::Title(title.to_owned()));
-            }
+    if let Some(message) = &state.status_message {
+        ui.label(RichText::new(message).color(ACCENT_AMBER));
+    }
+    action
+}
 
-            egui::ScrollArea::horizontal().id_salt("clip_tags").show(ui, |ui| {
-                for tag in &clip.tags {
-                    if tag_chip(ui, tag) {
-                        edit = Some(ClipEdit::RemoveTag(tag.clone()));
-                    }
-                }
-                let done = finished_editing(ui, &mut state.tag_draft, vec2(100.0, 26.0), true, |field| {
-                    field
-                        .id_salt("add_tag")
-                        .char_limit(MAX_TAG_CHARS + 1)
-                        .hint_text(RichText::new("Add tag").color(TEXT_MUTED))
-                });
-                if done && !state.tag_draft.trim().is_empty() {
-                    edit = Some(ClipEdit::AddTag(std::mem::take(&mut state.tag_draft)));
-                }
-            });
-        },
-    );
-    note_box(ui, clip, state);
-    edit
+fn tags(ui: &mut Ui, clip: &ClipMetadata, state: &mut ViewerState, action: &mut Option<DetailsAction>) {
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(10.0, 2.0);
+        // Many tags mustn't push the title out of the window.
+        for tag in clip.tags.iter().take(MOST_TAGS_SHOWN) {
+            if tag_chip(ui, tag) {
+                *action = Some(DetailsAction::Edit(ClipEdit::RemoveTag(tag.clone())));
+            }
+        }
+        if clip.tags.len() > MOST_TAGS_SHOWN {
+            let more = format!("{} more", clip.tags.len() - MOST_TAGS_SHOWN);
+            ui.label(RichText::new(more).color(TEXT_MUTED)).on_hover_text(clip.tags.join("\n"));
+        }
+        let field = TextEdit::singleline(&mut state.tag_draft)
+            .id(egui::Id::new(ADD_TAG))
+            .frame(false)
+            .margin(Margin::symmetric(0, 3))
+            .desired_width(70.0)
+            .char_limit(MAX_TAG_CHARS + 1)
+            .hint_text(RichText::new("Add tag").color(TEXT_MUTED));
+        let field = ui.add(field);
+        underline(ui, &field);
+        let done = field.lost_focus() && !ui.input(|i| i.key_pressed(Key::Escape));
+        if done && !state.tag_draft.trim().is_empty() {
+            let tag = std::mem::take(&mut state.tag_draft);
+            *action = Some(DetailsAction::Edit(ClipEdit::AddTag(tag)));
+        }
+    });
+}
+
+/// Shows that plain text can be edited, and when it is.
+fn underline(ui: &Ui, field: &egui::Response) {
+    if field.hovered() || field.has_focus() {
+        let color = if field.has_focus() { TEXT_PRIMARY } else { TEXT_MUTED };
+        let line = field.rect.with_min_y(field.rect.bottom() - 1.0);
+        ui.painter().rect_filled(line, 0.0, color);
+    }
 }
 
 /// The notes box. Known by its clip, so Ctrl+Z never brings back another clip's note.
@@ -176,42 +263,34 @@ pub fn note_id(clip_id: &str) -> egui::Id {
     egui::Id::new(("clip_note", clip_id))
 }
 
-/// As high as the note, as long as the video keeps enough room. `MetalApp::keep_note` saves it.
-fn note_box(ui: &mut Ui, clip: &ClipMetadata, state: &mut ViewerState) {
+/// As high as the note, up to a few lines. `MetalApp::keep_note` saves it.
+fn note_box(ui: &mut Ui, clip: &ClipMetadata, state: &mut ViewerState, room: f32) {
     let id = note_id(&clip.id);
     let focused = ui.memory(|m| m.has_focus(id));
     if !focused && state.note_draft == state.note_saved {
         state.note_draft.clone_from(&clip.note);
         state.note_saved.clone_from(&clip.note);
     }
-    let margin = Margin::symmetric(8, 6);
     let line = ui.text_style_height(&egui::TextStyle::Body);
-    let spare = video_room(state, ui.available_height()) - VIDEO_H_BESIDE_NOTE;
-    let lines = ((spare - margin.sum().y - ui.spacing().item_spacing.y) / line).floor();
-    egui::Frame::new()
-        .fill(BG_CONTROL)
-        .stroke(Stroke::new(1.0_f32, if focused { ACCENT_AMBER } else { BORDER_SUBTLE }))
-        .corner_radius(6.0)
-        .inner_margin(margin)
+    let lines = if room < 260.0 { 2.0 } else { MAX_NOTE_LINES };
+    let shown = egui::ScrollArea::vertical()
+        .id_salt(id)
+        .auto_shrink([false, true])
+        .min_scrolled_height(line)
+        .max_height(line * lines)
         .show(ui, |ui| {
-            // Lines scrolled out of the box would peek into its margin.
-            ui.visuals_mut().clip_rect_margin = 0.0;
-            egui::ScrollArea::vertical()
-                .id_salt(id)
-                .auto_shrink([false, true])
-                .min_scrolled_height(line)
-                .max_height(line * lines.clamp(1.0, MAX_NOTE_LINES))
-                .show(ui, |ui| {
-                    ui.add(
-                        TextEdit::multiline(&mut state.note_draft)
-                            .id(id)
-                            .frame(false)
-                            .margin(Margin::ZERO)
-                            .desired_rows(1)
-                            .desired_width(f32::INFINITY)
-                            .char_limit(MAX_NOTE_CHARS)
-                            .hint_text(RichText::new("Add a note").color(TEXT_MUTED)),
-                    );
-                });
+            ui.add(
+                TextEdit::multiline(&mut state.note_draft)
+                    .id(id)
+                    .frame(false)
+                    .margin(Margin::ZERO)
+                    .desired_rows(1)
+                    .desired_width(f32::INFINITY)
+                    .char_limit(MAX_NOTE_CHARS)
+                    .text_color(TEXT_ON_PICTURE)
+                    .hint_text(RichText::new("Add a note").color(TEXT_MUTED)),
+            )
         });
+    let below = shown.inner_rect.expand2(vec2(0.0, 3.0));
+    underline(ui, &shown.inner.with_new_rect(below));
 }

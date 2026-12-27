@@ -13,3 +13,4 @@ pub mod sanitize;
 pub mod share;
 pub mod traits;
 pub mod webcam;
+pub mod voice_match;

@@ -10,6 +10,7 @@ use metal_ui::ipc_client::{
 use metal_ui::theme::{apply_theme, ACCENT_AMBER, STATUS_DANGER, STATUS_LIVE};
 use metal_ui::views::elevation_bar::show_elevation_bar;
 use metal_ui::views::ingame_settings::{show_hotkeys_card, show_mic_card};
+use metal_ui::views::settings::{SettingsAction, SettingsUiState};
 use metal_ui::views::settings::{
     selected_mic_label, selected_voice_app_label, voice_state_label, AUTO_DETECT_VOICE_LABEL,
     DEFAULT_MIC_LABEL,
@@ -196,7 +197,10 @@ fn voice_command_says_why_it_cannot_listen() {
         let ctx = egui::Context::default();
         apply_theme(&ctx);
         let drawn = ctx.run(egui::RawInput::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| show_mic_card(ui, config, &status, true));
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let state = SettingsUiState::default();
+                show_mic_card(ui, config, &state, &status, true, &mut SettingsAction::None);
+            });
         });
         let text = drawn.shapes.iter().filter_map(|s| match &s.shape {
             egui::Shape::Text(t) => Some(t.galley.text().to_string()),
@@ -341,4 +345,61 @@ fn admin_game_warning_appears_in_status_pill_banner_and_hotkeys_card() {
     let rendered_elev = collect_text(out_elev);
     assert!(rendered_elev.contains("Administrator • Works in Admin games"));
     assert!(!rendered_elev.contains("Restart as Administrator"));
+}
+
+#[test]
+fn teaching_a_voice_ends_with_something_to_save() {
+    use metal_core::voice_match::{print_path, Lesson, VoicePrint};
+    use metal_ui::mic_test::{MicTestPhase, MicTester};
+    use std::sync::atomic::Ordering;
+    use std::sync::Arc;
+
+    // Pretend words, as in the tests of `voice_match`.
+    let word = |tones: [f32; 4]| -> Vec<f32> {
+        let tone = |hz: f32| {
+            (0..9600).map(move |i| {
+                let t = i as f32 / 48_000.0;
+                (1..8).map(|h| (std::f32::consts::TAU * hz * h as f32 * t).sin() / h as f32).sum::<f32>() * 0.1
+            })
+        };
+        tones.into_iter().flat_map(tone).chain(std::iter::repeat_n(0.0, 48_000)).collect()
+    };
+    let (phrase, talk) = (word([300.0, 900.0, 450.0, 1500.0]), word([700.0, 200.0, 1200.0, 350.0]));
+    let mut tester = MicTester::with_workers(
+        Arc::new(move |_, stop, state| {
+            let (phrase, talk) = (phrase.clone(), talk.clone());
+            std::thread::spawn(move || {
+                let sound = std::iter::repeat_n(phrase, 5).chain(std::iter::repeat_n(talk, 40));
+                for word in sound {
+                    for block in word.chunks(960) {
+                        let over = state.lock().unwrap().push_recorded(48_000, block, Instant::now());
+                        if over || stop.load(Ordering::Relaxed) {
+                            state.lock().unwrap().mark_finished();
+                            return;
+                        }
+                    }
+                }
+            })
+        }),
+        Arc::new(|_, _, _| unreachable!("there's nothing to play back")),
+    );
+    tester.start_teaching(None);
+    assert_eq!(tester.phase(), MicTestPhase::Teaching);
+    let deadline = Instant::now() + std::time::Duration::from_secs(60);
+    let mut lesson = None;
+    while lesson != Some(Lesson::Done) {
+        assert!(Instant::now() < deadline, "stuck at {lesson:?}");
+        lesson = tester.poll_snapshot().lesson;
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(!tester.has_recording(), "no sound is kept");
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = print_path(&dir.path().join("config.toml"));
+    assert_eq!(VoicePrint::load(&path).unwrap(), None);
+    let voice = tester.take_learned().unwrap();
+    voice.save(&path).unwrap();
+    assert_eq!(VoicePrint::load(&path).unwrap(), Some(voice));
+    tester.reset();
+    assert_eq!(tester.poll_snapshot().lesson, None);
 }

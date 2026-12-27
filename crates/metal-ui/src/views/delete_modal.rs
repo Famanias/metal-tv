@@ -1,5 +1,5 @@
-use crate::theme::{format_bytes, format_when, semibold, TEXT_PRIMARY, TEXT_SECONDARY};
-use crate::widgets::{modal, secondary_button, Button, ButtonKind};
+use crate::theme::{format_bytes, format_when, TEXT_PRIMARY, TEXT_SECONDARY};
+use crate::widgets::{dialog_title, modal, secondary_button, Button, ButtonKind};
 use egui::RichText;
 use metal_core::models::ClipMetadata;
 
@@ -13,15 +13,10 @@ pub enum DeleteModalAction {
 pub fn show_delete_modal(ctx: &egui::Context, clip: &ClipMetadata, on_drive: bool) -> DeleteModalAction {
     let (mut action, dismissed) = modal(ctx, "delete_modal", 380.0, |ui| {
         let mut action = DeleteModalAction::None;
-        ui.label(
-            RichText::new("Delete this clip?")
-                .font(semibold(18.0))
-                .color(TEXT_PRIMARY),
-        );
-        ui.add_space(2.0);
+        dialog_title(ui, "Delete this clip?");
         ui.label(
             RichText::new(format!(
-                "{} • {} • {}",
+                "{}    {}    {}",
                 clip.game,
                 format_when(clip.created_at, chrono::Local::now()),
                 format_bytes(clip.size_bytes)

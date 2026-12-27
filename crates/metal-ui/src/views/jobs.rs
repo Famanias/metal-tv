@@ -1,15 +1,15 @@
 //! Progress of exports and uploads: a strip along the bottom of every screen, and the same row
-//! inside Prep & Share.
+//! inside the Share panel.
 
 use crate::icons::{ghost_icon_button, VectorIcon};
 use crate::jobs::{JobState, JobView};
 use crate::theme::{
-    mono, semibold, ACCENT_AMBER, BG_CANVAS, BG_HOVER, BG_TITLEBAR, STATUS_DANGER, TEXT_PRIMARY,
+    mono, ACCENT_AMBER, BG_HOVER, BG_SURFACE, BORDER_ACTIVE, STATUS_DANGER, TEXT_PRIMARY,
     TEXT_SECONDARY,
 };
 use crate::views::drive_card::count_clips;
 use crate::widgets::{
-    fit_text, modal, paint_text_left, primary_button, secondary_button, Button, ButtonKind,
+    dialog_title, fit_text, modal, paint_text_left, primary_button, secondary_button, Button, ButtonKind,
 };
 use metal_core::brand::APP_NAME;
 use egui::{vec2, Align, Color32, FontId, Layout, Margin, Rect, RichText, Sense, Ui};
@@ -50,9 +50,9 @@ fn progress_bar(ui: &mut Ui, fraction: f32) {
     paint_text_left(ui, g, rect.left(), rect.center().y);
     let (rect, _) = ui.allocate_exact_size(vec2(160.0, ROW_H), Sense::hover());
     let track = Rect::from_center_size(rect.center(), vec2(rect.width(), 4.0));
-    ui.painter().rect_filled(track, 2.0, BG_CANVAS);
+    ui.painter().rect_filled(track, 0.0, BORDER_ACTIVE);
     let done = Rect::from_min_size(track.min, vec2(track.width() * fraction.clamp(0.0, 1.0), 4.0));
-    ui.painter().rect_filled(done, 2.0, ACCENT_AMBER);
+    ui.painter().rect_filled(done, 0.0, ACCENT_AMBER);
 }
 
 pub fn show_job(ui: &mut Ui, job: &JobView) -> Option<JobAction> {
@@ -100,7 +100,8 @@ pub fn show_jobs_strip(ctx: &egui::Context, jobs: &[JobView], notice: Option<&st
     }
     let mut action = None;
     egui::TopBottomPanel::bottom("jobs_strip")
-        .frame(egui::Frame::new().fill(BG_TITLEBAR).inner_margin(Margin::symmetric(16, 6)))
+        .show_separator_line(false)
+        .frame(egui::Frame::new().fill(BG_SURFACE).inner_margin(Margin::symmetric(20, 6)))
         .show(ctx, |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
             if let Some(notice) = notice {
@@ -150,7 +151,7 @@ pub fn show_quit_modal(
     };
     let (action, dismissed) = modal(ctx, "quit_modal", 380.0, |ui| {
         let mut action = QuitModalAction::None;
-        ui.label(RichText::new(title).font(semibold(18.0)).color(TEXT_PRIMARY));
+        dialog_title(ui, title);
         ui.label(RichText::new(text).color(TEXT_SECONDARY));
         if to_upload > 0 {
             let left = format!(

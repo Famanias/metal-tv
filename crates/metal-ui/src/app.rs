@@ -1,4 +1,5 @@
 use crate::audio_player::TrackMixer;
+use crate::big_picture::BigPicture;
 use crate::drive::DriveLink;
 use crate::ipc_client::{shut_down_recorder, BackgroundDaemonClient, DaemonIpcClient};
 use crate::jobs::{Desktop, ExportJob, JobQueue, JobState, Then};
@@ -8,30 +9,29 @@ use crate::recycle::recycle;
 use crate::share::check_setup;
 use crate::share::secrets::{Secret, SecretStore};
 use crate::startup::{is_hidden, set_launch_on_startup, WindowMemory};
-use crate::theme::{
-    format_bytes, format_duration, BG_CANVAS, BG_TITLEBAR,
-};
+use crate::theme::{load_script_fonts, BG_CANVAS};
 use crate::tray::{TrayCommand, TrayHandle};
 use crate::views::add_clip_modal::{show_add_clip_modal, AddClipAction};
 use crate::views::collection_modal::{show_collection_modal, AddingToCollection, CollectionAction};
 use crate::views::delete_modal::{show_delete_modal, DeleteModalAction};
-use crate::views::details::{add_tag, known_spelling, note_id, show_details, ClipEdit};
+use crate::views::details::{add_tag, known_spelling, note_id, ClipEdit, DetailsAction};
 use crate::views::elevation_bar::{show_elevation_bar, ElevationBarAction};
 use crate::views::empty_state::{show_empty_state, EmptyStateAction};
 use crate::views::jobs::{show_jobs_strip, show_quit_modal, JobAction, QuitModalAction};
 use crate::views::library::{
-    filter_clips, show_library_grid, show_library_toolbar, LibraryAction, LibraryFilterState,
+    filter_clips, get_or_load_thumbnail, show_library, LibraryAction, LibraryFilterState, LibraryTotals,
+    Pictures,
 };
 use crate::views::prep_share::{show_prep_share_modal, PrepShareAction, SharePlatform};
 use crate::views::rename_modal::{show_rename_modal, RenameModalAction, Renaming};
 use crate::views::settings::{
-    show_settings, show_settings_rail, SettingsAction, SettingsSection, SettingsUiState, RAIL_W,
+    rail_width, show_settings, show_settings_rail, SettingsAction, SettingsSection, SettingsUiState,
 };
 use crate::views::storage_modal::{show_storage_modal, StorageModalAction};
 use crate::updates::{install_blocker, recorder_running, stop_recorder, Updates};
-use crate::views::titlebar::{show_titlebar, TitlebarAction, TitlebarPage};
+use crate::views::titlebar::{show_status, show_titlebar, TitlebarAction, TitlebarPage, TITLEBAR_H};
 use crate::views::update_bar::{show_update_bar, UpdateBarAction};
-use crate::views::viewer::{show_viewer, ViewerAction, ViewerState};
+use crate::views::viewer::{clip_picture, show_viewer, ViewerAction, ViewerState};
 use crate::win_shell::{
     copy_text_to_clipboard, launch_elevated_self, open_url, pick_folder_dialog,
     reveal_in_explorer, spawn_sibling_daemon,
@@ -39,6 +39,7 @@ use crate::win_shell::{
 use crate::window_resize::handle_window_resize;
 use metal_cloud::state::{state_path, CloudState};
 use metal_core::config::{default_config_path, AppConfig};
+use metal_core::voice_match::print_path;
 use metal_core::edit::{
     blur_presets_path, load_blur_presets, original_is_shareable, save_blur_presets, BlurPreset,
     EditList,
@@ -81,7 +82,7 @@ fn copy_file_details(to: &mut ClipMetadata, from: &ClipMetadata) {
 }
 
 /// The moment a clip's thumbnail shows until another one is chosen.
-fn usual_moment(duration_secs: f64) -> f64 {
+pub fn usual_moment(duration_secs: f64) -> f64 {
     (duration_secs * 0.1).clamp(0.5, 3.0).min(duration_secs * 0.5)
 }
 
@@ -129,6 +130,12 @@ pub struct MetalApp {
     /// The daemon's `library_version` this list of clips reflects.
     pub library_version: u64,
     pub thumbs: HashMap<PathBuf, egui::TextureHandle>,
+    big_picture: BigPicture,
+    /// The window is in the tray, so nothing is drawn that takes memory.
+    hidden: bool,
+    was_focused: bool,
+    /// The clips changed, so one may have a title in a script whose font isn't loaded yet.
+    new_titles: bool,
     pub player: Option<ClipPlayer>,
     pub enrich_rx: Option<std::sync::mpsc::Receiver<ClipMetadata>>,
     thumbnail_rx: Option<std::sync::mpsc::Receiver<MadeThumbnail>>,
@@ -212,6 +219,10 @@ impl MetalApp {
             pending_delete: None,
             library_version: 0,
             thumbs: HashMap::new(),
+            big_picture: BigPicture::default(),
+            hidden: false,
+            was_focused: true,
+            new_titles: false,
             player: None,
             enrich_rx: None,
             thumbnail_rx: None,
@@ -245,6 +256,7 @@ impl MetalApp {
             ));
             app.route = ActiveRoute::Settings;
         }
+        app.settings_ui.voice_taught = print_path(&app.config_path).exists();
         match load_blur_presets(&blur_presets_path(&app.config_path)) {
             Ok(presets) => app.blur_presets = presets,
             Err(_) => {
@@ -435,6 +447,7 @@ impl MetalApp {
             }
         }
         self.clips = clips;
+        self.new_titles = true;
         self.count_storage();
         self.start_library_enrichment();
     }
@@ -503,6 +516,7 @@ impl MetalApp {
                     }
                 }
                 self.clips[idx] = saved;
+                self.new_titles = true;
                 self.count_storage();
                 false
             }
@@ -1024,6 +1038,67 @@ impl MetalApp {
         }
     }
 
+    fn apply_titlebar_action(&mut self, ctx: &egui::Context, action: TitlebarAction) {
+        match action {
+            TitlebarAction::RefreshTargets => self.ipc.refresh_targets(),
+            TitlebarAction::Capture(source) => {
+                self.change_setting(|c| c.capture_source = source.clone());
+            }
+            TitlebarAction::BackToLibrary => {
+                self.player = None;
+                self.route = ActiveRoute::Library;
+                self.show_prep_share = false;
+            }
+            TitlebarAction::OpenSettings => {
+                self.player = None;
+                self.route = ActiveRoute::Settings;
+                self.show_prep_share = false;
+                self.ipc.send_async(IpcRequest::ListTargets);
+            }
+            TitlebarAction::Minimize => {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+            }
+            TitlebarAction::ToggleMaximize => {
+                let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+            }
+            TitlebarAction::Close => self.ask_quit = true,
+            TitlebarAction::None => {}
+        }
+    }
+
+    /// The recorder's status with its menu, its lower left corner at `corner`, or its right end
+    /// there if it's `on_right`.
+    fn show_status_at(&mut self, ui: &mut egui::Ui, corner: egui::Pos2, max_width: f32, on_right: bool) {
+        let size = egui::vec2(max_width, 34.0);
+        let (min, layout) = if on_right {
+            (corner - size, egui::Layout::right_to_left(egui::Align::Center))
+        } else {
+            (corner - egui::vec2(0.0, size.y), egui::Layout::left_to_right(egui::Align::Center))
+        };
+        let place = egui::Rect::from_min_size(min, size);
+        let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(place).layout(layout));
+        let action = show_status(
+            &mut ui,
+            &self.status,
+            self.daemon_online,
+            &self.config.clip_hotkey,
+            &self.config.capture_source,
+            &self.settings_ui.targets,
+            max_width,
+        );
+        let ctx = ui.ctx().clone();
+        self.apply_titlebar_action(&ctx, action);
+    }
+
+    /// A clip whose pictures may show something that's hidden by now, because its new thumbnail
+    /// isn't made yet.
+    fn uncovered(&self) -> Option<&str> {
+        let vs = self.viewer.as_ref()?;
+        let made_with = vs.thumbnail_of.as_ref().map(|(blur, _)| blur);
+        (self.thumbnail_rx.is_some() || made_with != Some(&vs.edit.blur)).then_some(&vs.clip_id)
+    }
+
     pub fn render_ui(&mut self, ctx: &egui::Context) {
         self.poll_daemon();
         self.guard_quit(ctx);
@@ -1061,66 +1136,26 @@ impl MetalApp {
             ActiveRoute::Viewer(id) => self.clips.iter().find(|c| c.id == *id).cloned(),
             _ => None,
         };
-        let clip_meta = open_clip.as_ref().map(|c| {
-            format!(
-                "{}p{} • {} • {}",
-                c.height,
-                c.fps,
-                format_bytes(c.size_bytes),
-                format_duration(c.duration_secs)
-            )
-        });
+        if std::mem::take(&mut self.new_titles) {
+            load_script_fonts(ctx, self.clips.iter().flat_map(|c| [&*c.title, &*c.game]));
+        }
         let page = match (&self.route, &open_clip) {
             (ActiveRoute::Settings, _) => TitlebarPage::Settings,
-            (ActiveRoute::Viewer(_), Some(clip)) => TitlebarPage::Clip {
-                game: &clip.game,
-                meta: clip_meta.as_deref().unwrap_or_default(),
-            },
-            _ => TitlebarPage::Library,
+            (ActiveRoute::Viewer(_), Some(_)) => TitlebarPage::Clip,
+            _ if self.clips.is_empty() => TitlebarPage::Empty,
+            _ => TitlebarPage::Library(&mut self.filter),
         };
-
-        egui::TopBottomPanel::top("metal_titlebar")
-            .frame(egui::Frame::NONE)
+        // It lies over the pictures instead of taking space from them.
+        let bar = egui::Area::new(egui::Id::new("metal_titlebar")).fixed_pos(ctx.screen_rect().min)
+            // A click on the bar itself would keep the window from being resized at its top.
+            .sense(egui::Sense::hover());
+        let action = bar
             .show(ctx, |ui| {
-                match show_titlebar(
-                    ui,
-                    ctx,
-                    &self.status,
-                    self.daemon_online,
-                    &self.config.clip_hotkey,
-                    &self.config.capture_source,
-                    &self.settings_ui.targets,
-                    page,
-                ) {
-                    TitlebarAction::RefreshTargets => self.ipc.refresh_targets(),
-                    TitlebarAction::Capture(source) => {
-                        self.change_setting(|c| c.capture_source = source.clone());
-                    }
-                    TitlebarAction::BackToLibrary => {
-                        self.player = None;
-                        self.route = ActiveRoute::Library;
-                        self.show_prep_share = false;
-                    }
-                    TitlebarAction::OpenSettings => {
-                        self.player = None;
-                        self.route = ActiveRoute::Settings;
-                        self.show_prep_share = false;
-                        self.ipc.send_async(IpcRequest::ListTargets);
-                    }
-                    TitlebarAction::DeleteClip => {
-                        self.pending_delete = open_clip.as_ref().map(|c| c.id.clone());
-                    }
-                    TitlebarAction::Minimize => {
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
-                    }
-                    TitlebarAction::ToggleMaximize => {
-                        let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
-                    }
-                    TitlebarAction::Close => self.ask_quit = true,
-                    TitlebarAction::None => {}
-                }
-            });
+                ui.set_width(ctx.screen_rect().width());
+                show_titlebar(ui, ctx, &self.status, self.daemon_online, page)
+            })
+            .inner;
+        self.apply_titlebar_action(ctx, action);
 
         if let Some(action) = show_jobs_strip(ctx, &jobs, self.notice.as_deref()) {
             self.apply_job_action(action);
@@ -1151,74 +1186,80 @@ impl MetalApp {
             UpdateBarAction::None => {}
         }
 
-        let band = egui::Frame::new().fill(BG_TITLEBAR);
-        match self.route {
-            ActiveRoute::Library => {
-                let dir_label = self
-                    .config
-                    .clips_dir
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("Metal TV")
-                    .to_string();
-                egui::TopBottomPanel::top("library_toolbar")
-                    .frame(band.inner_margin(egui::Margin::symmetric(16, 11)))
-                    .show(ctx, |ui| {
-                        let action = show_library_toolbar(
-                            ui,
-                            &self.clips,
-                            &mut self.filter,
-                            &dir_label,
-                            self.used_bytes,
-                            self.capped_bytes,
-                            self.protected_bytes,
-                            self.config.storage_cap_gb,
-                            self.drive.connected,
-                        );
-                        self.apply_library_action(action);
-                    });
-            }
-            ActiveRoute::Settings => {
-                egui::SidePanel::left("settings_rail")
-                    .resizable(false)
-                    .exact_width(RAIL_W)
-                    .frame(band.inner_margin(egui::Margin::same(12)))
-                    .show(ctx, |ui| show_settings_rail(ui, &mut self.settings_ui));
-            }
-            ActiveRoute::Viewer(_) => {}
+        let mut margins = None;
+        if self.route == ActiveRoute::Settings {
+            let margin = if ctx.screen_rect().width() < 1000.0 { 20 } else { 32 };
+            egui::SidePanel::left("settings_rail")
+                .resizable(false)
+                .show_separator_line(false)
+                .exact_width(rail_width(ctx.screen_rect().size()))
+                .frame(egui::Frame::new().fill(BG_CANVAS).inner_margin(egui::Margin {
+                    left: margin,
+                    right: 8,
+                    top: TITLEBAR_H as i8 + 16,
+                    bottom: 16,
+                }))
+                .show(ctx, |ui| {
+                    let corner = show_settings_rail(ui, &mut self.settings_ui);
+                    let width = ui.available_width() + 8.0;
+                    self.show_status_at(ui, corner - egui::vec2(12.0, 0.0), width, false);
+                });
+            margins = Some(egui::Margin { left: 28, right: 24, top: TITLEBAR_H as i8 + 20, bottom: 0 });
+        }
+        if self.route != ActiveRoute::Library {
+            self.big_picture.clear();
         }
 
         egui::CentralPanel::default()
-            .frame(
-                egui::Frame::new()
-                    .fill(BG_CANVAS)
-                    .inner_margin(egui::Margin::same(16)),
-            )
+            .frame(egui::Frame::new().fill(BG_CANVAS).inner_margin(margins.unwrap_or_default()))
             .show(ctx, |ui| match self.route.clone() {
+                ActiveRoute::Library if self.hidden => {}
                 ActiveRoute::Library => {
+                    let area = ui.max_rect();
                     if self.clips.is_empty() {
-                        match show_empty_state(
-                            ui,
-                            self.config.buffer_seconds,
-                            &self.config.clip_hotkey,
-                        ) {
-                            EmptyStateAction::PickSource | EmptyStateAction::OpenSettings => {
+                        // Videos put into the folder in the meantime.
+                        let focused = ctx.input(|i| i.focused);
+                        if focused && !std::mem::replace(&mut self.was_focused, focused) {
+                            self.reload_library();
+                        }
+                        self.was_focused = focused;
+                        let (action, corner) = show_empty_state(ui, &self.config.clip_hotkey);
+                        match action {
+                            EmptyStateAction::PickSource => {
                                 self.route = ActiveRoute::Settings;
                                 self.ipc.send_async(IpcRequest::ListTargets);
                             }
+                            EmptyStateAction::OpenFolder => {
+                                let _ = std::fs::create_dir_all(&self.config.clips_dir);
+                                self.notice = reveal_in_explorer(&self.config.clips_dir).err();
+                            }
                             EmptyStateAction::None => {}
                         }
+                        let corner = corner + egui::vec2(12.0, 17.0);
+                        self.show_status_at(ui, corner, area.width() * 0.6, true);
                     } else {
+                        let uncovered = self.uncovered().map(str::to_owned);
                         let drive = self.drive.connected.then_some(&self.drive);
                         let visible = filter_clips(&self.clips, &self.filter, drive.map(|d| &d.cloud));
-                        let action = show_library_grid(
-                            ui,
-                            &visible,
-                            &mut self.filter,
-                            &mut self.thumbs,
-                            drive,
-                        );
+                        let folder = self.config.clips_dir.file_name().and_then(|s| s.to_str());
+                        let totals = LibraryTotals {
+                            clips: &self.clips,
+                            folder: folder.unwrap_or("Metal TV"),
+                            used_bytes: self.used_bytes,
+                            capped_bytes: self.capped_bytes,
+                            protected_bytes: self.protected_bytes,
+                            cap_gb: self.config.storage_cap_gb,
+                        };
+                        let pictures = Pictures {
+                            thumbs: &mut self.thumbs,
+                            big: &mut self.big_picture,
+                            uncovered,
+                        };
+                        let action =
+                            show_library(ui, &visible, &totals, &mut self.filter, pictures, drive);
                         self.apply_library_action(action);
+                        let corner = area.left_bottom() + egui::vec2(16.0, -16.0);
+                        self.show_status_at(ui, corner, area.width() - 40.0, false);
                     }
                 }
                 ActiveRoute::Viewer(id) => {
@@ -1275,8 +1316,7 @@ impl MetalApp {
                             ctx.request_repaint_after(std::time::Duration::from_millis(100));
                         }
 
-                        let edit = show_details(ui, &clip, vs);
-                        let act = show_viewer(
+                        let (act, about) = show_viewer(
                             ui,
                             ctx,
                             &clip,
@@ -1312,8 +1352,12 @@ impl MetalApp {
                         if !dragging {
                             self.save_edit(&clip);
                         }
-                        if let Some(edit) = edit {
-                            self.edit_clip(&clip.id, edit);
+                        match about {
+                            Some(DetailsAction::Edit(edit)) => {
+                                self.edit_clip(&clip.id, edit);
+                            }
+                            Some(DetailsAction::Delete) => self.pending_delete = Some(clip.id.clone()),
+                            None => {}
                         }
                     } else {
                         self.player = None;
@@ -1338,6 +1382,12 @@ impl MetalApp {
                         self.settings_ui.secret_draft = Secret::default();
                         self.refresh_share();
                     }
+                    let scene = self.clips.iter().find_map(|c| c.thumbnail_path.as_ref());
+                    let scene = scene.filter(|_| {
+                        self.config.webcam_enabled
+                            && self.settings_ui.active_section == SettingsSection::CaptureVideo
+                    });
+                    let scene = scene.and_then(|path| get_or_load_thumbnail(ctx, &mut self.thumbs, path).cloned());
                     match show_settings(
                         ui,
                         &mut self.config,
@@ -1347,6 +1397,7 @@ impl MetalApp {
                         &self.updates,
                         blocker,
                         &self.drive,
+                        scene.as_ref(),
                     ) {
                         SettingsAction::SaveAndSync if key_problem(&self.config).is_some() => {
                             self.settings_ui.feedback_message =
@@ -1421,10 +1472,23 @@ impl MetalApp {
                             MicTestPhase::Recording => {
                                 self.mic_test.stop_recording_and_play();
                             }
-                            MicTestPhase::Playing => {
+                            MicTestPhase::Playing | MicTestPhase::Teaching => {
                                 self.mic_test.stop_playback();
                             }
                         },
+                        SettingsAction::TeachVoice => {
+                            self.mic_test.start_teaching(self.config.mic_device_id.clone());
+                        }
+                        SettingsAction::StopTeaching => self.mic_test.reset(),
+                        SettingsAction::ForgetVoice => {
+                            self.mic_test.reset();
+                            let forgotten = std::fs::remove_file(print_path(&self.config_path));
+                            if let Err(e) = forgotten {
+                                self.settings_ui.feedback_message =
+                                    Some(format!("Couldn't forget your voice: {e}"));
+                            }
+                            self.settings_ui.voice_taught = print_path(&self.config_path).exists();
+                        }
                         SettingsAction::ReplayMicTest => {
                             self.mic_test.start_playback();
                         }
@@ -1459,9 +1523,12 @@ impl MetalApp {
             if let Some(vs) = self.viewer.as_mut() {
                 if let Some(clip) = open {
                     let trimmed = vs.trimmed_duration();
+                    let picture =
+                        self.player.as_ref().and_then(|p| clip_picture(ctx, &clip, p, &mut self.thumbs));
                     let act = show_prep_share_modal(
                         ctx,
                         &clip,
+                        picture.as_ref(),
                         trimmed,
                         self.status.encoder,
                         &mut self.share_platform,
@@ -1633,6 +1700,13 @@ impl MetalApp {
         }
 
         self.settings_ui.mic_test = self.mic_test.poll_snapshot();
+        // The recorder notices the new file by itself.
+        if let Some(voice) = self.mic_test.take_learned() {
+            if let Err(e) = voice.save(&print_path(&self.config_path)) {
+                self.settings_ui.feedback_message = Some(format!("Couldn't save your voice: {e}"));
+            }
+            self.settings_ui.voice_taught = print_path(&self.config_path).exists();
+        }
         if self.settings_ui.mic_test.is_busy() {
             ctx.request_repaint_after(Duration::from_millis(33));
         }
@@ -1640,11 +1714,20 @@ impl MetalApp {
 }
 
 impl eframe::App for MetalApp {
+    /// The letters are kept in a texture that's as wide as this and has rows as high as the
+    /// largest title. The usual 16384 would waste tens of megabytes on that.
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        raw_input.max_texture_side = raw_input.max_texture_side.map(|side| side.min(4096));
+    }
+
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        self.hidden = is_hidden(frame);
         self.render_ui(ctx);
         // `keep_running_while_hidden` takes over in the tray.
-        if is_hidden(frame) {
+        if self.hidden {
             self.mic_test.reset();
+            self.big_picture.clear();
+            self.thumbs.clear();
             return;
         }
         // Without input egui stops repainting, and new clips or status changes wouldn't show.

@@ -3,15 +3,16 @@
 use super::settings::{card, SettingsAction, SettingsUiState};
 use crate::icons::{icon_button, paint_icon, VectorIcon};
 use crate::theme::{
-    ACCENT_AMBER, ACCENT_TINT, BG_CANVAS, BORDER_ACTIVE, STATUS_DANGER, STATUS_LIVE, TEXT_MUTED,
-    TEXT_PRIMARY,
+    ACCENT_AMBER, BG_CANVAS, BG_CONTROL, STATUS_DANGER, STATUS_LIVE, TEXT_MUTED, TEXT_PRIMARY,
+    TEXT_SECONDARY,
 };
 use crate::widgets::{
-    combo, form_row, hint, row_label, section_label, status_pill, toggle_row, CONTROL_H,
+    combo, combo_width, form_row, hint, paint_image_cover, section_label, status_pill, toggle_row,
+    CONTROL_H,
 };
 use egui::{
-    pos2, vec2, Color32, CursorIcon, EventFilter, Id, Key, Modifiers, Pos2, Rect, RichText, Sense,
-    Stroke, StrokeKind, Ui, Vec2, WidgetInfo, WidgetType,
+    pos2, vec2, Color32, CornerRadius, CursorIcon, EventFilter, Id, Key, Modifiers, Pos2, Rect, RichText, Sense,
+    Stroke, StrokeKind, TextureHandle, Ui, Vec2, WidgetInfo, WidgetType,
 };
 use metal_core::config::AppConfig;
 use metal_core::models::{CaptureState, CaptureStatus, CaptureTargets, WebcamStatus};
@@ -53,6 +54,8 @@ pub fn webcam_state_label(
 
 pub fn show_webcam_card(
     ui: &mut Ui,
+    // A picture of the newest clip, to place the webcam on.
+    scene: Option<&TextureHandle>,
     config: &mut AppConfig,
     state: &mut SettingsUiState,
     status: &CaptureStatus,
@@ -72,7 +75,7 @@ pub fn show_webcam_card(
 
         form_row(ui, "Camera", |ui| {
             let selected = selected_webcam_label(config, &state.targets);
-            let width = (ui.available_width() - CONTROL_H - 8.0).max(160.0);
+            let width = combo_width(ui, &selected, (ui.available_width() - CONTROL_H - 8.0).max(120.0));
             combo("webcam_combo", width, &selected).show_ui(ui, |ui| {
                 webcam_menu(ui, config, &state.targets);
             });
@@ -98,13 +101,11 @@ pub fn show_webcam_card(
             }
         }
         if config.webcam_enabled {
-            ui.horizontal_top(|ui| {
-                row_label(ui, "Position");
-                ui.vertical(|ui| {
-                    spot_picture(ui, &mut config.webcam_spot);
-                    hint(ui, "Drag the box or use the arrow keys. Drag a corner to resize it.");
-                });
-            });
+            form_row(ui, "Position", |_| ());
+            hint(ui, "Drag the box or use the arrow keys. Drag a corner to resize it.");
+            ui.add_space(4.0);
+            spot_picture(ui, &mut config.webcam_spot, scene);
+            ui.add_space(4.0);
             toggle_row(ui, "Show in Screenshots", &mut config.webcam_in_screenshots);
         }
         hint(
@@ -204,10 +205,10 @@ struct Hold {
 }
 
 /// A small picture of the screen with the webcam's box in it.
-fn spot_picture(ui: &mut Ui, spot: &mut WebcamSpot) {
+fn spot_picture(ui: &mut Ui, spot: &mut WebcamSpot, scene: Option<&TextureHandle>) {
     const KNOB: f32 = 7.0;
     const SNAP: f32 = 7.0;
-    let width = ui.available_width().min(336.0);
+    let width = ui.available_width().min(480.0);
     let (picture, _) = ui.allocate_exact_size(vec2(width, width * 9.0 / 16.0), Sense::hover());
     let scale = picture.width() / FRAME_SIZE.x;
     let on_screen = |spot: WebcamSpot| {
@@ -294,11 +295,15 @@ fn spot_picture(ui: &mut Ui, spot: &mut WebcamSpot) {
     let lit = resp.hovered() || resp.dragged();
     let outline = if resp.has_focus() { TEXT_PRIMARY } else { ACCENT_AMBER };
     let p = ui.painter();
-    p.rect(picture, 0.0, BG_CANVAS, Stroke::new(1.0_f32, BORDER_ACTIVE), StrokeKind::Outside);
-    p.rect(webcam, 0.0, ACCENT_TINT, Stroke::new(1.5_f32, outline), StrokeKind::Inside);
+    p.rect_filled(picture, 0.0, BG_CONTROL);
+    if let Some(scene) = scene {
+        paint_image_cover(ui, scene, picture, CornerRadius::ZERO);
+        p.rect_filled(picture, 0.0, Color32::from_black_alpha(120));
+    }
+    p.rect(webcam, 0.0, BG_CANVAS, Stroke::new(1.5_f32, outline), StrokeKind::Inside);
     let side = (webcam.height() * 0.5).min(24.0);
     let icon = Rect::from_center_size(webcam.center(), vec2(side, side));
-    paint_icon(p, icon, VectorIcon::Webcam, if lit { TEXT_PRIMARY } else { ACCENT_AMBER });
+    paint_icon(p, icon, VectorIcon::Webcam, if lit { TEXT_PRIMARY } else { TEXT_SECONDARY });
     for c in [webcam.left_top(), webcam.right_top(), webcam.left_bottom(), webcam.right_bottom()] {
         let knob = Rect::from_center_size(c, vec2(KNOB, KNOB));
         p.rect(knob, 1.0, outline, Stroke::new(1.0_f32, BG_CANVAS), StrokeKind::Middle);

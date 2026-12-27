@@ -2,14 +2,14 @@
 
 use crate::icons::{paint_icon, VectorIcon};
 use crate::theme::{
-    mono, semibold, ACCENT_AMBER, ACCENT_AMBER_HOVER, ACCENT_TINT, BG_CANVAS, BG_CONTROL, BG_HOVER,
-    BG_SURFACE, BORDER_ACTIVE, BORDER_SUBTLE, STATUS_DANGER, TEXT_MUTED, TEXT_PRIMARY,
-    TEXT_SECONDARY,
+    poster, semibold, ACCENT_AMBER, ACCENT_AMBER_HOVER, BG_CANVAS, BG_CONTROL, BG_HOVER, BG_SURFACE,
+    BORDER_ACTIVE, BORDER_SUBTLE, STATUS_DANGER, TEXT_MUTED, TEXT_ON_PICTURE, TEXT_PRIMARY, TEXT_SECONDARY,
 };
-use egui::text::{LayoutJob, TextWrapping};
+use egui::text::{LayoutJob, TextFormat, TextWrapping};
 use egui::{
-    Align, Color32, CornerRadius, FontId, Frame, Galley, Layout, Margin, Pos2, Rect, Response,
-    RichText, Sense, Stroke, StrokeKind, TextureHandle, Ui, WidgetInfo, WidgetType,
+    pos2, vec2, Align, Color32, CornerRadius, FontId, Frame, Galley, Id, Layout, Margin, Mesh, Pos2, Rect,
+    Response, RichText, Sense, Shape, Stroke, StrokeKind, TextureHandle, Ui, UiBuilder, WidgetInfo,
+    WidgetType,
 };
 use std::sync::Arc;
 
@@ -41,28 +41,125 @@ pub fn elide_middle(text: &str, max_chars: usize) -> String {
     format!("{start}…{end}")
 }
 
-pub fn panel_frame() -> Frame {
-    Frame::new()
-        .fill(BG_SURFACE)
-        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(Margin::same(16))
+/// A title in heavy capitals. Its lines are closer together than the font asks for, so it knows
+/// where its letters really begin and end.
+pub struct Poster {
+    pub galley: Arc<Galley>,
+    /// How far the first line's baseline is from the galley's top, and the last one's.
+    first: f32,
+    last: f32,
+    capitals: f32,
+}
+
+impl Poster {
+    /// From the top of the first line's capitals to the last baseline.
+    pub fn height(&self) -> f32 {
+        self.last - self.first + self.capitals
+    }
+
+    pub fn width(&self) -> f32 {
+        self.galley.size().x
+    }
+
+    /// Paints it with the top left of its first capital at `at`.
+    pub fn paint(self, painter: &egui::Painter, at: Pos2) {
+        let y = (at.y + self.capitals - self.first).round();
+        painter.galley(pos2(at.x, y), self.galley, TEXT_PRIMARY);
+    }
+}
+
+pub const POSTER_LINE: f32 = 1.06;
+
+/// How a title in capitals is laid out. Every letter keeps its place, which a field that's being
+/// edited depends on: `ß` stays, because its capital is two letters.
+pub fn poster_job(text: &str, size: f32, color: Color32, max_width: f32, max_rows: usize) -> LayoutJob {
+    let capital = |c: char| {
+        let mut upper = c.to_uppercase();
+        if upper.len() == 1 { upper.next().unwrap_or(c) } else { c }
+    };
+    let format = TextFormat {
+        line_height: Some((size * POSTER_LINE).round()),
+        ..TextFormat::simple(poster(text, size), color)
+    };
+    let mut job = LayoutJob::single_section(text.chars().map(capital).collect(), format);
+    job.wrap = TextWrapping { max_width, max_rows, ..Default::default() };
+    job
+}
+
+/// The largest of `sizes` at which the title fits without breaking a word. At the last one it's
+/// shortened instead.
+pub fn poster_size(ui: &Ui, text: &str, sizes: &[f32], max_width: f32, max_rows: usize) -> f32 {
+    let fits = |size: f32| {
+        let lay = |text: &str, width| {
+            ui.fonts(|f| f.layout_job(poster_job(text, size, TEXT_PRIMARY, width, max_rows)))
+        };
+        text.split_whitespace().all(|word| lay(word, f32::INFINITY).size().x <= max_width)
+            && !lay(text, max_width).elided
+    };
+    let last = sizes.last().copied().unwrap_or(20.0);
+    sizes.iter().copied().find(|size| fits(*size)).unwrap_or(last)
+}
+
+pub fn fit_poster(ui: &Ui, text: &str, sizes: &[f32], color: Color32, max_width: f32, max_rows: usize) -> Poster {
+    let size = poster_size(ui, text, sizes, max_width, max_rows);
+    let galley = ui.painter().layout_job(poster_job(text, size, color, max_width, max_rows));
+    let baseline = |row: Option<&egui::epaint::text::Row>| {
+        row.and_then(|r| r.glyphs.first()).map_or(size, |g| g.pos.y)
+    };
+    let (first, last) = (baseline(galley.rows.first()), baseline(galley.rows.last()));
+    // Anton's capitals are 0.86 of its size. Inter's are lower, and its size is reduced as well.
+    let anton = poster(text, size).size == size;
+    Poster { first, last, capitals: size * if anton { 0.86 } else { 0.61 }, galley }
+}
+
+/// The title of a dialog, or of a group of settings.
+pub fn poster_label(ui: &mut Ui, text: &str, size: f32) {
+    let title = fit_poster(ui, text, &[size, size * 0.8], TEXT_PRIMARY, ui.available_width(), 2);
+    let (rect, resp) = ui.allocate_exact_size(vec2(title.width(), title.height()), Sense::hover());
+    resp.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, text));
+    title.paint(ui.painter(), rect.min);
+}
+
+pub fn dialog_title(ui: &mut Ui, text: &str) {
+    poster_label(ui, text, 28.0);
+    ui.add_space(8.0);
+}
+
+/// Fades from one colour to another, downwards or to the right.
+pub fn paint_fade(painter: &egui::Painter, rect: Rect, from: Color32, to: Color32, sideways: bool) {
+    let mut mesh = Mesh::default();
+    let (right_top, left_bottom) = if sideways { (to, from) } else { (from, to) };
+    mesh.colored_vertex(rect.left_top(), from);
+    mesh.colored_vertex(rect.right_top(), right_top);
+    mesh.colored_vertex(rect.right_bottom(), to);
+    mesh.colored_vertex(rect.left_bottom(), left_bottom);
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    painter.add(Shape::mesh(mesh));
+}
+
+/// White around whatever has the keyboard.
+pub fn paint_focus(ui: &Ui, resp: &Response, rect: Rect) {
+    if resp.has_focus() {
+        let stroke = Stroke::new(1.5_f32, TEXT_PRIMARY);
+        ui.painter().rect_stroke(rect, 4.0, stroke, StrokeKind::Inside);
+    }
 }
 
 pub fn modal_frame() -> Frame {
-    panel_frame()
-        .stroke(Stroke::new(1.0_f32, BORDER_ACTIVE))
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin::same(20))
+    Frame::new()
+        .fill(BG_SURFACE)
+        .corner_radius(CornerRadius::same(4))
+        .inner_margin(Margin::same(28))
 }
 
 /// Centred dialog over a dimmed window. Escape or a click outside asks to close it.
 pub fn modal<R>(ctx: &egui::Context, id: &str, width: f32, add: impl FnOnce(&mut Ui) -> R) -> (R, bool) {
-    // Modal frame adds 20px inner margin per side plus outer viewport breathing room.
-    let max_w = (ctx.screen_rect().width() - 72.0).max(240.0);
+    // Modal frame adds 28px inner margin per side plus outer viewport breathing room.
+    let max_w = (ctx.screen_rect().width() - 88.0).max(240.0);
     let width = width.min(max_w);
     let resp = egui::Modal::new(egui::Id::new(id))
-        .backdrop_color(Color32::from_black_alpha(150))
+        .backdrop_color(Color32::from_black_alpha(180))
         .frame(modal_frame())
         .show(ctx, |ui| {
             ui.set_width(width);
@@ -76,8 +173,14 @@ pub fn section_label(ui: &mut Ui, text: &str) {
     ui.label(RichText::new(text).font(semibold(11.0)).color(TEXT_MUTED));
 }
 
+const HINT_MAX_W: f32 = 520.0;
+
 pub fn hint(ui: &mut Ui, text: &str) {
-    ui.label(RichText::new(text).size(12.0).color(TEXT_MUTED));
+    // Longer lines are hard to read, and the space under a control stays empty.
+    ui.scope(|ui| {
+        ui.set_max_width(ui.available_width().min(HINT_MAX_W));
+        ui.label(RichText::new(text).size(12.5).color(TEXT_MUTED));
+    });
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -128,7 +231,7 @@ impl<'a> Button<'a> {
 
     /// Width the button takes when none is set. Used to centre rows of buttons.
     pub fn natural_width(&self, ui: &Ui) -> f32 {
-        self.width.unwrap_or_else(|| (self.content_width(ui) + 28.0).ceil())
+        self.width.unwrap_or_else(|| (self.content_width(ui) + if self.kind == ButtonKind::Secondary { 24.0 } else { 32.0 }).ceil())
     }
 }
 
@@ -141,34 +244,19 @@ impl egui::Widget for Button<'_> {
 
         let hot = resp.hovered() && enabled;
         let down = resp.is_pointer_button_down_on() && enabled;
-        let (fill, border, fg) = match self.kind {
-            ButtonKind::Primary if down => (ACCENT_AMBER, ACCENT_AMBER, BG_CANVAS),
-            ButtonKind::Primary if hot => (ACCENT_AMBER_HOVER, ACCENT_AMBER_HOVER, BG_CANVAS),
-            ButtonKind::Primary => (ACCENT_AMBER, ACCENT_AMBER, BG_CANVAS),
-            ButtonKind::Secondary if down => (BG_CONTROL, BORDER_ACTIVE, TEXT_PRIMARY),
-            ButtonKind::Secondary if hot => (BG_HOVER, BORDER_ACTIVE, TEXT_PRIMARY),
-            ButtonKind::Secondary => (BG_CONTROL, BORDER_ACTIVE, TEXT_PRIMARY),
+        let (fill, fg) = match self.kind {
+            ButtonKind::Primary if hot && !down => (ACCENT_AMBER_HOVER, BG_CANVAS),
+            ButtonKind::Primary => (ACCENT_AMBER, BG_CANVAS),
+            ButtonKind::Secondary if down => (BORDER_ACTIVE, TEXT_PRIMARY),
+            ButtonKind::Secondary if hot => (BG_HOVER, TEXT_PRIMARY),
+            ButtonKind::Secondary => (Color32::TRANSPARENT, TEXT_PRIMARY),
             // Dark text on the danger red keeps the label above 4.5:1.
-            ButtonKind::Danger if hot && !down => {
-                (Color32::from_rgb(0xF8, 0x71, 0x71), STATUS_DANGER, BG_CANVAS)
-            }
-            ButtonKind::Danger => (STATUS_DANGER, STATUS_DANGER, BG_CANVAS),
+            ButtonKind::Danger if hot && !down => (Color32::from_rgb(0xF8, 0x71, 0x71), BG_CANVAS),
+            ButtonKind::Danger => (STATUS_DANGER, BG_CANVAS),
         };
-        ui.painter().rect(
-            rect,
-            6.0,
-            fill,
-            Stroke::new(1.0_f32, border),
-            StrokeKind::Inside,
-        );
-        if resp.has_focus() {
-            ui.painter().rect_stroke(
-                rect.expand(2.0),
-                8.0,
-                Stroke::new(1.5_f32, TEXT_PRIMARY),
-                StrokeKind::Inside,
-            );
-        }
+        ui.painter().rect_filled(rect, 4.0, fill);
+        // Outside the fill of a coloured button, where white can be seen.
+        paint_focus(ui, &resp, if self.kind == ButtonKind::Secondary { rect } else { rect.expand(3.0) });
 
         let mut x = rect.center().x - self.content_width(ui).min(rect.width() - 16.0) * 0.5;
         if let Some(icon) = self.icon {
@@ -191,7 +279,7 @@ pub fn secondary_button(ui: &mut Ui, text: &str) -> Response {
     ui.add(Button::new(ButtonKind::Secondary, text))
 }
 
-/// Joined row of mutually exclusive options. Returns the option clicked this frame.
+/// Row of mutually exclusive options. Returns the option clicked this frame.
 pub fn segmented<T: Copy + PartialEq>(
     ui: &mut Ui,
     options: &[(T, &str)],
@@ -200,104 +288,54 @@ pub fn segmented<T: Copy + PartialEq>(
     segmented_fit(ui, options, current, ui.available_width())
 }
 
-/// Like [`segmented`], compressing horizontal cell padding when constrained by `max_width`.
+/// Like [`segmented`], with the options closer together if `max_width` asks for it.
 pub fn segmented_fit<T: Copy + PartialEq>(
     ui: &mut Ui,
     options: &[(T, &str)],
     current: Option<T>,
     max_width: f32,
 ) -> Option<T> {
-    let text_widths: Vec<f32> = options
+    let font = FontId::proportional(13.0);
+    let texts: Vec<f32> = options
         .iter()
-        .map(|(_, label)| {
-            let g = fit_text(ui, label, FontId::proportional(12.5), TEXT_PRIMARY, f32::INFINITY);
-            g.size().x
-        })
+        .map(|(_, label)| fit_text(ui, label, font.clone(), TEXT_PRIMARY, f32::INFINITY).size().x)
         .collect();
-    let count = options.len().max(1) as f32;
-    let total_text: f32 = text_widths.iter().sum();
-    let pad = if max_width.is_finite() && total_text + 24.0 * count > max_width {
-        ((max_width - total_text) / count).clamp(8.0, 24.0)
-    } else {
-        24.0
-    };
-    let widths: Vec<f32> = text_widths.into_iter().map(|w| (w + pad).ceil()).collect();
-    let (rect, outer) =
-        ui.allocate_exact_size(egui::vec2(widths.iter().sum(), CONTROL_H), Sense::hover());
-    ui.painter().rect(
-        rect,
-        6.0,
-        BG_CONTROL,
-        Stroke::new(1.0_f32, BORDER_SUBTLE),
-        StrokeKind::Inside,
-    );
+    let gaps = options.len().max(2) as f32 - 1.0;
+    let pad = ((max_width - texts.iter().sum::<f32>()) / gaps).floor().clamp(8.0, 24.0);
+    let widths: Vec<f32> = texts.into_iter().map(|w| w.ceil() + pad).collect();
+    let size = vec2(widths.iter().sum::<f32>() - pad, CONTROL_H);
+    let (rect, outer) = ui.allocate_exact_size(size, Sense::hover());
 
     let mut clicked = None;
-    let mut x = rect.left();
-    let last = options.len().saturating_sub(1);
-    let mut active_cell = None;
+    // The outer words end where the row does. Only what can be clicked is wider.
+    let mut x = rect.left() - pad * 0.5;
     for (i, ((value, label), w)) in options.iter().zip(widths).enumerate() {
-        let cell = Rect::from_min_size(Pos2::new(x, rect.top()), egui::vec2(w, CONTROL_H));
+        let cell = Rect::from_min_size(pos2(x, rect.top()), vec2(w, CONTROL_H));
         x += w;
         let active = current == Some(*value);
         let resp = ui.interact(cell, outer.id.with(i), Sense::click());
-        resp.widget_info(|| {
-            WidgetInfo::selected(WidgetType::RadioButton, true, active, *label)
-        });
+        let enabled = ui.is_enabled();
+        resp.widget_info(|| WidgetInfo::selected(WidgetType::RadioButton, enabled, active, *label));
         if resp.clicked() {
             clicked = Some(*value);
         }
-        let radius = CornerRadius {
-            nw: if i == 0 { 6 } else { 0 },
-            sw: if i == 0 { 6 } else { 0 },
-            ne: if i == last { 6 } else { 0 },
-            se: if i == last { 6 } else { 0 },
-        };
-        if resp.hovered() && !active {
-            ui.painter().rect_filled(cell.shrink(1.0), radius, BG_HOVER);
-        }
-        if i != last {
-            ui.painter().vline(
-                cell.right(),
-                cell.shrink(1.0).y_range(),
-                Stroke::new(1.0_f32, BORDER_SUBTLE),
-            );
-        }
-        if active {
-            active_cell = Some((cell, radius));
-        }
-        let color = if active {
-            ACCENT_AMBER
-        } else if resp.hovered() || resp.has_focus() {
-            TEXT_PRIMARY
-        } else {
-            TEXT_SECONDARY
-        };
-        if active {
-            ui.painter().rect_filled(cell, radius, ACCENT_TINT);
-        }
-        let g = fit_text(ui, label, FontId::proportional(12.5), color, f32::INFINITY);
-        let left = cell.center().x - g.size().x * 0.5;
-        paint_text_left(ui, g, left, cell.center().y);
-        if resp.has_focus() {
-            ui.painter().rect_stroke(
-                cell.shrink(2.0),
-                4.0,
-                Stroke::new(1.0_f32, TEXT_PRIMARY),
-                StrokeKind::Inside,
-            );
-        }
-    }
-    // Drawn last so the neighbours' dividers never cut into the outline.
-    if let Some((cell, radius)) = active_cell {
-        ui.painter().rect_stroke(
-            cell,
-            radius,
-            Stroke::new(1.0_f32, ACCENT_AMBER),
-            StrokeKind::Inside,
-        );
+        paint_choice(ui, &resp, cell, label, font.clone(), active);
     }
     clicked
+}
+
+/// A word that can be picked, underlined once it is.
+pub fn paint_choice(ui: &Ui, resp: &Response, cell: Rect, label: &str, font: FontId, active: bool) {
+    let lit = active || resp.hovered() || resp.has_focus();
+    let color = if lit { TEXT_PRIMARY } else { TEXT_SECONDARY };
+    let g = fit_text(ui, label, font, color, cell.width());
+    let text = Rect::from_center_size(cell.center(), g.size());
+    paint_text_left(ui, g, text.left(), text.center().y);
+    if active {
+        let line = Rect::from_x_y_ranges(text.x_range(), text.bottom() + 3.0..=text.bottom() + 5.0);
+        ui.painter().rect_filled(line, 0.0, TEXT_PRIMARY);
+    }
+    paint_focus(ui, resp, cell);
 }
 
 /// On/off switch.
@@ -315,7 +353,7 @@ pub fn toggle(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
     } else if value {
         ACCENT_AMBER
     } else {
-        BORDER_ACTIVE
+        TEXT_MUTED
     };
     ui.painter().rect(
         rect,
@@ -333,33 +371,8 @@ pub fn toggle(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
     resp
 }
 
-/// A line of copy ending in a raised key, on one recessed strip: `Save it anytime with [F8]`.
-pub fn hotkey_strip(ui: &mut Ui, text: &str, key: &str) {
-    let text = fit_text(ui, text, FontId::proportional(12.5), TEXT_SECONDARY, f32::INFINITY);
-    let key = fit_text(ui, key, mono(12.0), ACCENT_AMBER, 120.0);
-    let key_w = key.size().x + 16.0;
-    let size = egui::vec2(14.0 + text.size().x + 10.0 + key_w + 8.0, 38.0);
-    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-    let border = Stroke::new(1.0_f32, BORDER_SUBTLE);
-    ui.painter()
-        .rect(rect, 6.0, BG_CANVAS, border, StrokeKind::Inside);
-    paint_text_left(ui, text, rect.left() + 14.0, rect.center().y);
-    let cap = Rect::from_center_size(
-        Pos2::new(rect.right() - 8.0 - key_w * 0.5, rect.center().y),
-        egui::vec2(key_w, 22.0),
-    );
-    ui.painter().rect(
-        cap,
-        4.0,
-        BG_CONTROL,
-        Stroke::new(1.0_f32, BORDER_ACTIVE),
-        StrokeKind::Inside,
-    );
-    paint_text_left(ui, key, cap.left() + 8.0, cap.center().y);
-}
-
 /// Capture status: coloured dot plus text, shortened to fit `max_width`. With `opens_menu` it's a
-/// button with a chevron.
+/// button that floats over the pictures, and only its first part is white.
 pub fn status_pill(
     ui: &mut Ui,
     color: Color32,
@@ -367,34 +380,48 @@ pub fn status_pill(
     max_width: f32,
     opens_menu: bool,
 ) -> Response {
-    let around = if opens_menu { 54.0 } else { 34.0 };
-    let galley = fit_text(ui, text, mono(11.5), TEXT_SECONDARY, max_width - around);
-    let size = egui::vec2(galley.size().x + around, 26.0);
+    let font = FontId::proportional(13.0);
+    let (left, right) = if opens_menu { (30.0, 34.0) } else { (18.0, 0.0) };
+    let room = (max_width - left - right).max(0.0);
+    let parts: Vec<&str> = if opens_menu { text.split(" • ").collect() } else { vec![text] };
+    let lay = |parts: &[&str]| {
+        let mut job = LayoutJob::default();
+        for (i, part) in parts.iter().enumerate() {
+            let (space, color) = if i == 0 { (0.0, TEXT_PRIMARY) } else { (14.0, TEXT_ON_PICTURE) };
+            job.append(part, space, TextFormat::simple(font.clone(), color));
+        }
+        job.wrap = TextWrapping::truncate_at_width(room);
+        ui.painter().layout_job(job)
+    };
+    // The last parts matter least, so without room for all of them those go first.
+    let shown = (1..=parts.len()).rev().find(|n| !lay(&parts[..*n]).elided).unwrap_or(1);
+    let galley = lay(&parts[..shown]);
+    let size = vec2(galley.size().x + left + right, if opens_menu { 34.0 } else { CONTROL_H });
     let sense = if opens_menu { Sense::click() } else { Sense::hover() };
     let (rect, resp) = ui.allocate_exact_size(size, sense);
-    let lit = opens_menu && (resp.hovered() || resp.has_focus());
-    ui.painter().rect(
-        rect,
-        6.0,
-        if lit { BG_HOVER } else { BG_CONTROL },
-        Stroke::new(1.0_f32, if resp.has_focus() { ACCENT_AMBER } else { BORDER_SUBTLE }),
-        StrokeKind::Inside,
-    );
     if opens_menu {
-        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, text));
-        let at = Pos2::new(rect.right() - 16.0, rect.center().y);
-        let chevron = Rect::from_center_size(at, egui::vec2(14.0, 14.0));
+        let lit = resp.hovered() || resp.has_focus();
+        ui.painter().rect_filled(rect, 8.0, if lit { BG_HOVER } else { BG_CANVAS });
+        paint_focus(ui, &resp, rect);
+        resp.widget_info(|| WidgetInfo::labeled(WidgetType::ComboBox, true, text));
+        let chevron = Rect::from_center_size(pos2(rect.right() - 18.0, rect.center().y), vec2(14.0, 14.0));
         paint_icon(ui.painter(), chevron, VectorIcon::ChevronDown, TEXT_SECONDARY);
     }
-    ui.painter()
-        .circle_filled(Pos2::new(rect.left() + 13.0, rect.center().y), 3.5, color);
-    let elided = galley.elided;
-    paint_text_left(ui, galley, rect.left() + 24.0, rect.center().y);
+    let dot = pos2(rect.left() + if opens_menu { 16.0 } else { 5.0 }, rect.center().y);
+    ui.painter().circle_filled(dot, 4.0, color);
+    let elided = galley.elided || shown < parts.len();
+    paint_text_left(ui, galley, rect.left() + left, rect.center().y);
     if elided {
         resp.on_hover_text(text)
     } else {
         resp
     }
+}
+
+/// How wide a combo box has to be for what's picked in it, up to `max_width`.
+pub fn combo_width(ui: &Ui, selected: &str, max_width: f32) -> f32 {
+    let text = fit_text(ui, selected, FontId::proportional(13.0), TEXT_PRIMARY, f32::INFINITY);
+    (text.size().x + 46.0).ceil().min(max_width)
 }
 
 /// Combo box with the app's chevron instead of egui's filled triangle.
@@ -409,33 +436,76 @@ pub fn combo(id: &str, width: f32, selected: &str) -> egui::ComboBox {
         })
 }
 
-/// Label column plus controls, used by every settings row.
+/// Whether the next settings row gets a line above it: only inside a [`rows`] group, and not its first.
+#[derive(Clone, Copy, Default, PartialEq)]
+enum RowLine {
+    #[default]
+    Never,
+    NotYet,
+    Always,
+}
+
+/// Puts a thin line between the settings rows made by `add`.
+pub fn rows(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+    let id = Id::new("row_line");
+    ui.data_mut(|d| d.insert_temp(id, RowLine::NotYet));
+    add(ui);
+    ui.data_mut(|d| d.insert_temp(id, RowLine::Never));
+}
+
+/// A row of plain text or icon buttons whose first one lines up with the text above it, not the
+/// space of `by` points around that button.
+pub fn flush_left<R>(ui: &mut Ui, by: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let (_, row) = ui.allocate_space(vec2(ui.available_width(), CONTROL_H));
+    let row = row.with_min_x(row.left() - by);
+    let layout = Layout::left_to_right(Align::Center);
+    add(&mut ui.new_child(UiBuilder::new().max_rect(row).layout(layout)))
+}
+
+fn row_line(ui: &mut Ui) {
+    let id = Id::new("row_line");
+    match ui.data(|d| d.get_temp::<RowLine>(id)).unwrap_or_default() {
+        RowLine::Never => {}
+        RowLine::NotYet => ui.data_mut(|d| d.insert_temp(id, RowLine::Always)),
+        RowLine::Always => {
+            ui.add_space(6.0);
+            let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+            ui.painter().rect_filled(line, 0.0, BORDER_SUBTLE);
+            ui.add_space(6.0);
+        }
+    }
+}
+
+/// A settings row: its name at the left, its controls at the right.
 pub fn form_row<R>(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
-    ui.horizontal(|ui| {
-        ui.set_min_height(CONTROL_H);
-        row_label(ui, label);
-        add(ui)
-    })
-    .inner
+    row_line(ui);
+    let row = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), CONTROL_H));
+    let label_w = if row.width() < 520.0 { 130.0 } else { 190.0 };
+    // Right-aligned by how wide the controls were in the last frame. They always get the same
+    // room, because some of them take whatever there is.
+    let id = ui.next_auto_id().with("controls");
+    let known = ui.data(|d| d.get_temp::<f32>(id));
+    let room = (row.width() - label_w - 16.0).max(80.0);
+    let left = row.right() - known.unwrap_or(room);
+    let controls = Rect::from_min_size(pos2(left, row.top()), vec2(room, CONTROL_H));
+    let layout = Layout::left_to_right(Align::Center);
+    let mut controls_ui = ui.new_child(UiBuilder::new().id_salt(id).max_rect(controls).layout(layout));
+    let result = add(&mut controls_ui);
+    let used = controls_ui.min_rect();
+    if known.is_none_or(|w| (w - used.width()).abs() > 0.5) {
+        ui.data_mut(|d| d.insert_temp(id, used.width()));
+        ui.ctx().request_discard("the controls of a row changed their width");
+    }
+
+    let name = fit_text(ui, label, FontId::proportional(14.0), TEXT_PRIMARY, left - row.left() - 12.0);
+    paint_text_left(ui, name, row.left(), row.center().y);
+    ui.allocate_rect(row.with_max_y(used.bottom().max(row.bottom())), Sense::hover());
+    result
 }
 
-/// The label column of [`form_row`], for rows that are taller than a control.
-pub fn row_label(ui: &mut Ui, label: &str) {
-    let label_w = if ui.available_width() < 520.0 { 150.0 } else { 190.0 };
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(label_w, CONTROL_H), Sense::hover());
-    let g = fit_text(ui, label, FontId::proportional(13.0), TEXT_PRIMARY, rect.width());
-    paint_text_left(ui, g, rect.left(), rect.center().y);
-}
-
-/// A settings row whose only control is a right-aligned switch.
+/// A settings row whose only control is a switch.
 pub fn toggle_row(ui: &mut Ui, label: &str, on: &mut bool) {
-    ui.horizontal(|ui| {
-        ui.set_min_height(CONTROL_H);
-        ui.label(label);
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            toggle(ui, on, label);
-        });
-    });
+    form_row(ui, label, |ui| toggle(ui, on, label));
 }
 
 fn paint_texture(ui: &Ui, tex: &TextureHandle, rect: Rect, uv: Rect, radius: CornerRadius) {
