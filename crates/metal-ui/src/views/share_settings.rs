@@ -1,27 +1,25 @@
 //! The Sharing page in Settings.
 
 use crate::share::secrets::Secret;
-use crate::theme::{mono, BG_CONTROL, TEXT_MUTED};
+use crate::theme::TEXT_MUTED;
 use crate::views::settings::{card, text_field, SettingsAction, SettingsUiState};
 use crate::widgets::{form_row, hint, secondary_button, segmented, CONTROL_H};
 use egui::{Align, Margin, RichText, TextEdit, Ui};
 use metal_core::share::{ShareConfig, ShareService};
 
-const FIELD_W: f32 = 420.0;
+const FIELD_W: f32 = 380.0;
 
 /// A field for a secret. What's saved is never loaded into it; typing replaces it.
 fn secret_field(ui: &mut Ui, label: &str, saved: bool, draft: &mut Secret) -> bool {
     form_row(ui, label, |ui| {
         ui.scope(|ui| {
-            ui.visuals_mut().extreme_bg_color = BG_CONTROL;
             let prompt = if saved { "Saved. Paste a new one to replace it" } else { "Paste it here" };
             let field = TextEdit::singleline(&mut draft.0)
                 .password(true)
-                .font(mono(12.0))
                 .margin(Margin::symmetric(10, 6))
                 .vertical_align(Align::Center)
                 .hint_text(RichText::new(prompt).color(TEXT_MUTED));
-            ui.add_sized([FIELD_W, CONTROL_H], field);
+            ui.add_sized([FIELD_W.min(ui.available_width() - 90.0), CONTROL_H], field);
         });
         saved && secondary_button(ui, "Remove").clicked()
     })
@@ -48,7 +46,7 @@ pub fn show_share_card(
         let draft = &mut state.secret_draft;
         let remove = match share.service {
             ShareService::Off => {
-                hint(ui, "Clips aren't shared anywhere. Pick one to add an upload button to Prep & Share.");
+                hint(ui, "Clips aren't shared anywhere. Pick one to add an upload button when you share a clip.");
                 false
             }
             ShareService::Discord => {

@@ -1,11 +1,13 @@
 //! Borderless window resize hit-testing and native OS drag-resize dispatch.
 
-use crate::theme::BORDER_ACTIVE;
 use egui::{
-    pos2, CursorIcon, Id, LayerId, Order, Pos2, Rect, ResizeDirection, Stroke, StrokeKind,
+    Color32, CursorIcon, Id, LayerId, Order, Pos2, Rect, ResizeDirection, Stroke, StrokeKind,
     ViewportCommand,
 };
 
+/// How far from the edge something has to end that can be clicked. egui also gives it clicks that
+/// miss it by a few points.
+pub const EDGE_CLEARANCE: f32 = 2.0 * EDGE_THICKNESS;
 /// Width of the resize grab strip along each outer window edge, in points.
 pub const EDGE_THICKNESS: f32 = 6.0;
 /// Size of the square resize grab zone at each of the four window corners, in points.
@@ -67,22 +69,10 @@ pub fn cursor_for(dir: ResizeDirection) -> CursorIcon {
     }
 }
 
-/// Paints a crisp 1px outer border and subtle bottom-right resize grip on floating windows
-/// so borderless edges remain clearly defined against dark desktops.
+/// A faint edge, so the black window doesn't run into another dark one.
 fn paint_window_frame(ctx: &egui::Context, rect: Rect) {
     let painter = ctx.layer_painter(LayerId::new(Order::Foreground, Id::new("window_resize_frame")));
-    painter.rect_stroke(
-        rect,
-        0.0,
-        Stroke::new(1.0_f32, BORDER_ACTIVE),
-        StrokeKind::Inside,
-    );
-
-    let grip = Stroke::new(1.0_f32, BORDER_ACTIVE);
-    let r = rect.right();
-    let b = rect.bottom();
-    painter.line_segment([pos2(r - 4.0, b - 10.0), pos2(r - 10.0, b - 4.0)], grip);
-    painter.line_segment([pos2(r - 4.0, b - 6.0), pos2(r - 6.0, b - 4.0)], grip);
+    painter.rect_stroke(rect, 0.0, Stroke::new(1.0_f32, Color32::from_white_alpha(16)), StrokeKind::Inside);
 }
 
 /// Updates the resize cursor when hovering a borderless window edge/corner and starts an OS
@@ -127,7 +117,7 @@ pub fn handle_window_resize(ctx: &egui::Context) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use egui::vec2;
+    use egui::{pos2, vec2};
 
     fn window() -> Rect {
         Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 760.0))

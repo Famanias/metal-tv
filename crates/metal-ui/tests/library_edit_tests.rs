@@ -5,7 +5,7 @@ use metal_core::traits::LibraryStore;
 use metal_ui::app::{ActiveRoute, MetalApp};
 use metal_ui::qa_seed::seed_qa_clips;
 use metal_ui::theme::apply_theme;
-use metal_ui::views::details::{add_tag, collections, ClipEdit};
+use metal_ui::views::details::{note_id, ADD_TAG, CLIP_TITLE, add_tag, collections, ClipEdit};
 use metal_ui::views::library::{filter_clips, LibraryFilterState};
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -30,6 +30,16 @@ fn click(ctx: &egui::Context, app: &mut MetalApp, pos: Pos2) {
     frame(ctx, app, vec![Event::PointerMoved(pos)]);
     frame(ctx, app, vec![button(true)]);
     frame(ctx, app, vec![button(false)]);
+}
+
+/// Below the open clip's title, beside the video.
+const STAR: Pos2 = Pos2::new(41.0, 541.0);
+const TRASH: Pos2 = Pos2::new(73.0, 541.0);
+
+fn click_widget(ctx: &egui::Context, app: &mut MetalApp, id: egui::Id) {
+    frame(ctx, app, vec![]);
+    let place = ctx.read_response(id).expect("it isn't on screen").rect;
+    click(ctx, app, place.left_center() + egui::vec2(8.0, 0.0));
 }
 
 fn press(key: Key, modifiers: Modifiers) -> Event {
@@ -113,13 +123,15 @@ fn tags_are_tidied_and_never_doubled() {
 fn star_on_a_card_saves_without_opening_the_clip() {
     let dir = tempdir().unwrap();
     let (ctx, mut app) = seeded(dir.path());
-    let id = app.clips[0].id.clone();
-    let star = Pos2::new(399.0, 142.0);
-    click(&ctx, &mut app, star);
-    assert_eq!(app.route, ActiveRoute::Library);
-    assert!(app.clips[0].favorite && on_disk(&app, &id).favorite);
-    click(&ctx, &mut app, star);
-    assert!(!app.clips[0].favorite && !on_disk(&app, &id).favorite);
+    // On the big picture of the newest clip, and on the card of the next one.
+    for (i, star) in [(0, Pos2::new(270.0, 401.0)), (1, Pos2::new(308.0, 515.0))] {
+        let id = app.clips[i].id.clone();
+        click(&ctx, &mut app, star);
+        assert_eq!(app.route, ActiveRoute::Library);
+        assert!(app.clips[i].favorite && on_disk(&app, &id).favorite);
+        click(&ctx, &mut app, star);
+        assert!(!app.clips[i].favorite && !on_disk(&app, &id).favorite);
+    }
 }
 
 #[test]
@@ -130,14 +142,13 @@ fn viewer_saves_a_new_title_and_tag() {
     app.open_clip_viewer(&id);
     frame(&ctx, &mut app, vec![]);
 
-    // Star, title and tag field, left to right above the video.
-    click(&ctx, &mut app, Pos2::new(30.0, 79.0));
+    click(&ctx, &mut app, STAR);
     assert!(on_disk(&app, &id).favorite);
-    click(&ctx, &mut app, Pos2::new(530.0, 79.0));
+    click_widget(&ctx, &mut app, egui::Id::new(ADD_TAG));
     type_line(&ctx, &mut app, "#clutch");
     assert_eq!(on_disk(&app, &id).tags, ["clutch"]);
 
-    click(&ctx, &mut app, Pos2::new(400.0, 79.0));
+    click_widget(&ctx, &mut app, egui::Id::new(CLIP_TITLE));
     type_line(&ctx, &mut app, "Last one standing");
     let saved = on_disk(&app, &id);
     assert_eq!(saved.title, "Last one standing");
@@ -260,7 +271,7 @@ fn right_click_menu_works_on_the_clip_it_was_opened_on() {
     // Clicking away only closes the menu, even over another clip.
     open_menu(&ctx, &mut app);
     assert!(find_text(&ctx, &mut app, "Show in folder").is_some());
-    click(&ctx, &mut app, Pos2::new(700.0, 220.0));
+    click(&ctx, &mut app, Pos2::new(700.0, 560.0));
     assert!(find_text(&ctx, &mut app, "Show in folder").is_none());
     assert_eq!(app.route, ActiveRoute::Library, "that click must not open a clip");
 
@@ -328,14 +339,12 @@ fn adding_to_a_collection_uses_the_name_that_exists() {
     assert_eq!(app.filter.selected_collection, None);
 }
 
-const NOTE_BOX: Pos2 = Pos2::new(600.0, 118.0);
-
 /// Types in the notes box of the first clip and leaves the keyboard there.
 fn write_note(ctx: &egui::Context, app: &mut MetalApp, text: &str) -> String {
     let id = app.clips[0].id.clone();
     app.open_clip_viewer(&id);
     frame(ctx, app, vec![]);
-    click(ctx, app, NOTE_BOX);
+    click_widget(ctx, app, note_id(&id));
     frame(ctx, app, vec![press(Key::A, Modifiers::COMMAND)]);
     frame(ctx, app, vec![Event::Text(text.into())]);
     assert_eq!(app.viewer.as_ref().unwrap().note_draft, text);
@@ -358,7 +367,7 @@ fn a_note_is_kept_however_the_clip_is_left() {
     assert_eq!(on_disk(&app, &id).note, "library");
 
     write_note(&ctx, &mut app, "delete");
-    click(&ctx, &mut app, Pos2::new(1108.0, 25.0));
+    click(&ctx, &mut app, TRASH);
     assert_eq!(app.pending_delete.take().as_ref(), Some(&id));
     assert_eq!(on_disk(&app, &id).note, "delete", "it goes to the Recycle Bin with the clip");
 
@@ -369,7 +378,7 @@ fn a_note_is_kept_however_the_clip_is_left() {
     assert_eq!(app.viewer.as_ref().unwrap().note_draft, "");
 
     write_note(&ctx, &mut app, "rename");
-    click(&ctx, &mut app, Pos2::new(400.0, 79.0));
+    click_widget(&ctx, &mut app, egui::Id::new(CLIP_TITLE));
     type_line(&ctx, &mut app, "New name");
     assert!(on_disk(&app, &id).file_path.ends_with("New name.mp4"));
     assert_eq!(on_disk(&app, &id).note, "rename");
@@ -410,7 +419,9 @@ fn typing_a_note_never_edits_the_clip() {
     vs.playhead_secs = 60.0;
     vs.split(&clip);
     let parts = vs.edit.segments.clone();
-    click(&ctx, &mut app, NOTE_BOX);
+    frame(&ctx, &mut app, vec![]);
+    click_widget(&ctx, &mut app, note_id(&id));
+    assert!(ctx.memory(|m| m.has_focus(note_id(&id))));
     // S splits, Delete removes a part and Ctrl+Z takes the split back, unless it's being typed.
     frame(&ctx, &mut app, vec![press(Key::S, Modifiers::NONE), Event::Text("s".into())]);
     frame(&ctx, &mut app, vec![press(Key::Delete, Modifiers::NONE)]);

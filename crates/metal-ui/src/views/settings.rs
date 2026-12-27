@@ -1,12 +1,12 @@
 use crate::drive::DriveLink;
-use crate::icons::{icon_button, paint_icon, VectorIcon};
+use crate::icons::{icon_button, VectorIcon};
 use crate::mic_test::{
     MicTestPhase, MicTestSnapshot, CLIP_THRESHOLD_DB, FLOOR_DB, HEARD_THRESHOLD_DB,
 };
 use crate::share::secrets::Secret;
 use crate::theme::{
-    mono, semibold, ACCENT_AMBER, BG_CONTROL, BG_HOVER, BORDER_SUBTLE, STATUS_DANGER,
-    STATUS_LIVE, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+    mono, ACCENT_AMBER, BG_CANVAS, BG_CONTROL, STATUS_DANGER, STATUS_LIVE, TEXT_FAINT, TEXT_MUTED,
+    TEXT_ON_PICTURE, TEXT_PRIMARY, TEXT_SECONDARY,
 };
 use crate::views::drive_card::show_drive_card;
 use crate::views::ingame_settings::{show_hotkeys_card, show_hud_card, show_mic_card};
@@ -15,10 +15,11 @@ use crate::updates::{UpdateStatus, Updates};
 use crate::views::update_bar::install_button;
 use crate::views::webcam_card::show_webcam_card;
 use crate::widgets::{
-    combo, fit_text, form_row, hint, paint_text_left, panel_frame, primary_button,
-    secondary_button, section_label, segmented, status_pill, toggle, toggle_row, CONTROL_H,
+    combo, combo_width, fit_poster, fit_text, form_row, hint, paint_focus, paint_text_left, poster_label,
+    primary_button, rows, secondary_button, section_label, segmented, status_pill, toggle, toggle_row,
+    CONTROL_H,
 };
-use egui::{vec2, Align, FontId, Layout, Margin, Pos2, Rect, RichText, Sense, Stroke, Ui};
+use egui::{vec2, Align, FontId, Layout, Margin, Pos2, Rect, RichText, Sense, Stroke, TextureHandle, Ui, Vec2};
 use metal_core::brand::APP_NAME;
 use metal_core::config::{voice_app_label, AppConfig, GameAudio, COMMON_VOICE_APPS};
 use metal_core::models::{
@@ -310,72 +311,59 @@ pub enum SettingsAction {
     RestartAsAdmin,
 }
 
-pub const RAIL_W: f32 = 208.0;
-const CONTENT_MAX_W: f32 = 820.0;
+const CONTENT_MAX_W: f32 = 980.0;
+/// Between the rows and the scroll bar.
+const SCROLL_GAP: f32 = 14.0;
+const CARD_GAP: f32 = 34.0;
 
-/// Left navigation. Drawn in its own side panel so it runs the full height of the window.
-pub fn show_settings_rail(ui: &mut Ui, state: &mut SettingsUiState) {
-    ui.spacing_mut().item_spacing.y = 4.0;
-    for (section, icon, label) in [
-        (SettingsSection::CaptureVideo, VectorIcon::VideoCam, "Capture & Video"),
-        (SettingsSection::AudioTracks, VectorIcon::Sliders, "Audio Tracks"),
-        (SettingsSection::Hotkeys, VectorIcon::Keyboard, "Hotkeys"),
-        (SettingsSection::Storage, VectorIcon::HardDrive, "Storage"),
-        (SettingsSection::Share, VectorIcon::Upload, "Sharing"),
-        (SettingsSection::Updates, VectorIcon::Refresh, "Updates"),
+/// How wide the section names need to be. They're smaller in a small window.
+pub fn rail_width(window: Vec2) -> f32 {
+    let size = section_size(window);
+    (size * 4.1).round() + 52.0
+}
+
+fn section_size(window: Vec2) -> f32 {
+    (window.x * 0.042).min(window.y * 0.07).clamp(26.0, 76.0).round()
+}
+
+/// Left navigation. Drawn in its own side panel so it runs the full height of the window. Returns
+/// the lower left corner of what's still free.
+pub fn show_settings_rail(ui: &mut Ui, state: &mut SettingsUiState) -> Pos2 {
+    let size = section_size(ui.ctx().screen_rect().size());
+    ui.spacing_mut().item_spacing.y = (size * 0.12).round();
+    for (section, label) in [
+        (SettingsSection::CaptureVideo, "Capture"),
+        (SettingsSection::AudioTracks, "Sound"),
+        (SettingsSection::Hotkeys, "Hotkeys"),
+        (SettingsSection::Storage, "Storage"),
+        (SettingsSection::Share, "Sharing"),
+        (SettingsSection::Updates, "Updates"),
     ] {
         let active = state.active_section == section;
-        let (rect, resp) =
-            ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
+        let row = vec2(ui.available_width(), (size * 1.3).round());
+        let (rect, resp) = ui.allocate_exact_size(row, Sense::click());
         resp.widget_info(|| {
             egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, active, label)
         });
         if resp.clicked() {
             state.active_section = section;
         }
-        let lit = active || resp.hovered();
-        if lit {
-            let fill = if active { BG_CONTROL } else { BG_HOVER };
-            ui.painter().rect_filled(rect, 6.0, fill);
-        }
-        if resp.has_focus() {
-            ui.painter().rect_stroke(
-                rect,
-                6.0,
-                Stroke::new(1.0_f32, ACCENT_AMBER),
-                egui::StrokeKind::Inside,
-            );
-        }
-        if active {
-            let mark = Rect::from_center_size(
-                Pos2::new(rect.left() + 2.5, rect.center().y),
-                vec2(3.0, 18.0),
-            );
-            ui.painter().rect_filled(mark, 1.5, ACCENT_AMBER);
-        }
-        let icon_rect = Rect::from_center_size(
-            Pos2::new(rect.left() + 23.0, rect.center().y),
-            vec2(17.0, 17.0),
-        );
-        let icon_color = if active { ACCENT_AMBER } else { TEXT_SECONDARY };
-        paint_icon(ui.painter(), icon_rect, icon, icon_color);
-        let (font, color) = if active {
-            (semibold(13.0), TEXT_PRIMARY)
-        } else {
-            (FontId::proportional(13.0), TEXT_SECONDARY)
+        let color = match active {
+            true => TEXT_PRIMARY,
+            false if resp.hovered() || resp.has_focus() => TEXT_ON_PICTURE,
+            false => TEXT_FAINT,
         };
-        let g = fit_text(ui, label, font, color, rect.width() - 52.0);
-        paint_text_left(ui, g, rect.left() + 42.0, rect.center().y);
+        let name = fit_poster(ui, label, &[size], color, rect.width(), 1);
+        let y = rect.center().y - name.height() * 0.5;
+        name.paint(ui.painter(), Pos2::new(rect.left(), y));
+        paint_focus(ui, &resp, rect.expand2(vec2(8.0, 0.0)));
     }
 
-    ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-        ui.add_space(2.0);
-        ui.label(
-            RichText::new(format!("{APP_NAME} v{} • MIT", env!("CARGO_PKG_VERSION")))
-                .font(mono(11.0))
-                .color(TEXT_MUTED),
-        );
-    });
+    let version = format!("{APP_NAME} v{}, MIT", env!("CARGO_PKG_VERSION"));
+    let version = fit_text(ui, &version, FontId::proportional(12.0), TEXT_MUTED, ui.available_width());
+    let corner = ui.max_rect().left_bottom();
+    paint_text_left(ui, version, corner.x, corner.y - 8.0);
+    corner - vec2(0.0, 26.0)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -388,15 +376,36 @@ pub fn show_settings(
     updates: &Updates,
     update_blocker: Option<&str>,
     drive: &DriveLink,
+    scene: Option<&TextureHandle>,
 ) -> SettingsAction {
     let mut action = SettingsAction::None;
+    // Rows stop being readable when label and control drift apart on a wide window.
+    let page = ui.max_rect();
+    let page = page.with_max_x(page.right().min(page.left() + CONTENT_MAX_W));
+    let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(page));
+
+    // Always in reach, however long the page is.
+    egui::TopBottomPanel::bottom("settings_footer")
+        .frame(egui::Frame::new().fill(BG_CANVAS).inner_margin(Margin { top: 10, bottom: 16, right: SCROLL_GAP as i8, left: 0 }))
+        .show_separator_line(false)
+        .show_inside(ui, |ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if primary_button(ui, "Save Settings").clicked() {
+                    action = SettingsAction::SaveAndSync;
+                }
+                if let Some(msg) = state.feedback_message.as_deref() {
+                    ui.add_space(6.0);
+                    let message = RichText::new(msg).color(TEXT_ON_PICTURE);
+                    ui.add(egui::Label::new(message).truncate()).on_hover_text(msg);
+                }
+            });
+        });
 
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            // Rows stop being readable when label and control drift apart on a wide window.
-            ui.set_max_width(ui.available_width().min(CONTENT_MAX_W));
-            ui.spacing_mut().item_spacing.y = 6.0;
+            ui.set_max_width(ui.available_width() - SCROLL_GAP);
+            ui.spacing_mut().item_spacing.y = 4.0;
 
             match state.active_section {
                 SettingsSection::CaptureVideo => {
@@ -408,11 +417,11 @@ pub fn show_settings(
                         daemon_online,
                         &mut action,
                     );
-                    ui.add_space(8.0);
+                    ui.add_space(CARD_GAP);
                     show_replay_video_card(ui, config);
-                    ui.add_space(8.0);
-                    show_webcam_card(ui, config, state, status, daemon_online, &mut action);
-                    ui.add_space(8.0);
+                    ui.add_space(CARD_GAP);
+                    show_webcam_card(ui, scene, config, state, status, daemon_online, &mut action);
+                    ui.add_space(CARD_GAP);
                     card(ui, "STARTUP", |ui| {
                         toggle_row(ui, "Start With Windows", &mut config.launch_on_startup);
                         hint(ui, "Opens in the tray, ready to save replays.");
@@ -420,9 +429,9 @@ pub fn show_settings(
                 }
                 SettingsSection::AudioTracks => {
                     show_audio_tracks_card(ui, config, state, status, daemon_online, &mut action);
-                    ui.add_space(8.0);
+                    ui.add_space(CARD_GAP);
                     show_mic_card(ui, config, status, daemon_online);
-                    ui.add_space(8.0);
+                    ui.add_space(CARD_GAP);
                     show_hud_card(ui, config);
                 }
                 SettingsSection::Hotkeys => {
@@ -441,7 +450,7 @@ pub fn show_settings(
                 SettingsSection::Storage => show_storage_card(ui, config, &mut action),
                 SettingsSection::Share => {
                     show_drive_card(ui, drive, &status.drive, daemon_online, config, &mut action);
-                    ui.add_space(8.0);
+                    ui.add_space(CARD_GAP);
                     show_share_card(ui, &mut config.share, state, &mut action);
                 }
                 SettingsSection::Updates => {
@@ -449,44 +458,28 @@ pub fn show_settings(
                 }
             }
 
-            ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                if primary_button(ui, "Save Settings").clicked() {
-                    action = SettingsAction::SaveAndSync;
-                }
-                if let Some(msg) = state.feedback_message.as_deref() {
-                    ui.add_space(6.0);
-                    ui.add(
-                        egui::Label::new(RichText::new(msg).color(TEXT_SECONDARY)).truncate(),
-                    );
-                }
-            });
+            ui.add_space(24.0);
         });
 
     action
 }
 
+/// A group of rows. The first group of a page has no `title`: it's under the page's own name.
 pub fn card(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
-    panel_frame().show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        section_label(ui, title);
-        ui.add_space(4.0);
-        add(ui);
-    });
+    if !title.is_empty() {
+        poster_label(ui, title, 24.0);
+        ui.add_space(10.0);
+    }
+    rows(ui, add);
 }
 
 pub fn text_field(ui: &mut Ui, value: &mut String, width: f32) -> egui::Response {
-    ui.scope(|ui| {
-        ui.visuals_mut().extreme_bg_color = BG_CONTROL;
-        ui.add_sized(
-            [width, CONTROL_H],
-            egui::TextEdit::singleline(value)
-                .font(mono(12.0))
-                .margin(Margin::symmetric(10, 6))
-                .vertical_align(Align::Center),
-        )
-    })
-    .inner
+    ui.add_sized(
+        [width.min(ui.available_width()), CONTROL_H],
+        egui::TextEdit::singleline(value)
+            .margin(Margin::symmetric(10, 6))
+            .vertical_align(Align::Center),
+    )
 }
 
 fn show_capture_source_card(
@@ -498,13 +491,14 @@ fn show_capture_source_card(
     action: &mut SettingsAction,
 ) {
     let mode = CaptureSourceMode::from(&config.capture_source);
-    card(ui, "CAPTURE SOURCE", |ui| {
+    card(ui, "", |ui| {
         let modes = [
             (CaptureSourceMode::AutoDetect, "Auto-Detect Game"),
             (CaptureSourceMode::Window, "Window"),
             (CaptureSourceMode::Display, "Display"),
         ];
-        let picked = form_row(ui, "Mode", |ui| segmented(ui, &modes, Some(mode)));
+        let picked = form_row(ui, "Record From", |ui| segmented(ui, &modes, Some(mode)));
+        hint(ui, "Auto-detect finds your game by itself.");
         match picked {
             Some(CaptureSourceMode::AutoDetect) => config.capture_source = CaptureSource::Auto,
             Some(CaptureSourceMode::Window) if mode != CaptureSourceMode::Window => {
@@ -551,7 +545,7 @@ fn show_capture_source_card(
             .map(|game| format!("Auto-Detect • {game}"));
             let selected = live_auto
                 .unwrap_or_else(|| selected_source_label(&config.capture_source, &state.targets));
-            let width = (ui.available_width() - CONTROL_H - 8.0).max(160.0);
+            let width = combo_width(ui, &selected, (ui.available_width() - CONTROL_H - 8.0).max(120.0));
             combo("capture_target_combo", width, &selected).show_ui(ui, |ui| {
                 target_menu(ui, &mut config.capture_source, &state.targets);
             });
@@ -649,13 +643,15 @@ fn show_replay_video_card(ui: &mut Ui, config: &mut AppConfig) {
     card(ui, "INSTANT REPLAY & VIDEO", |ui| {
         toggle_row(ui, "Auto-Capture Detected Games", &mut config.auto_capture_games);
 
-        let lengths = [(30, "30s"), (60, "1m"), (120, "2m"), (300, "5m")];
-        let picked = form_row(ui, "Buffer Length", |ui| {
+        let lengths = [(30, "30 s"), (60, "1 min"), (120, "2 min"), (300, "5 min")];
+        let picked = form_row(ui, "Replay Length", |ui| {
             segmented(ui, &lengths, Some(config.buffer_seconds))
         });
         if let Some(secs) = picked {
             config.buffer_seconds = secs;
         }
+        let key = if config.clip_hotkey.is_empty() { "the clip hotkey" } else { &config.clip_hotkey };
+        hint(ui, &format!("How much {key} saves."));
 
         let presets = [
             ResolutionPreset::P720,
@@ -670,6 +666,7 @@ fn show_replay_video_card(ui: &mut Ui, config: &mut AppConfig) {
         if let Some(preset) = picked {
             config.resolution = preset;
         }
+        hint(ui, "Higher needs more space.");
 
         let rates = [(30, "30 fps"), (60, "60 fps")];
         let picked = form_row(ui, "Frame Rate", |ui| segmented(ui, &rates, Some(config.fps)));
@@ -681,7 +678,7 @@ fn show_replay_video_card(ui: &mut Ui, config: &mut AppConfig) {
             let current = config
                 .encoder_override
                 .map_or("Auto (NVENC / AMF / QSV / CPU)", EncoderKind::display_name);
-            combo("encoder_combo", 270.0, current).show_ui(ui, |ui| {
+            combo("encoder_combo", combo_width(ui, current, ui.available_width()), current).show_ui(ui, |ui| {
                 if ui
                     .selectable_label(config.encoder_override.is_none(), "Auto")
                     .clicked()
@@ -818,15 +815,9 @@ pub fn mic_device_menu(ui: &mut Ui, config: &mut AppConfig, targets: &CaptureTar
 
 fn paint_mic_meter(ui: &mut Ui, mic_test: &MicTestSnapshot, bar_w: f32) {
     let (slot, _) = ui.allocate_exact_size(vec2(bar_w, CONTROL_H), Sense::hover());
-    let bar = Rect::from_center_size(slot.center(), vec2(bar_w, 10.0));
+    let bar = Rect::from_center_size(slot.center(), vec2(bar_w, 6.0));
     let p = ui.painter();
-    p.rect(
-        bar,
-        4.0,
-        BG_CONTROL,
-        Stroke::new(1.0_f32, BORDER_SUBTLE),
-        egui::StrokeKind::Inside,
-    );
+    p.rect_filled(bar, 0.0, BG_CONTROL);
     let level_frac = egui::remap_clamp(mic_test.level_db, FLOOR_DB..=0.0, 0.0..=1.0);
     if level_frac > 0.005 {
         let fill_color = if mic_test.level_db >= CLIP_THRESHOLD_DB {
@@ -842,7 +833,7 @@ fn paint_mic_meter(ui: &mut Ui, mic_test: &MicTestSnapshot, bar_w: f32) {
             bar.min,
             Pos2::new(bar.left() + bar.width() * level_frac, bar.bottom()),
         );
-        p.rect_filled(lit, 4.0, fill_color);
+        p.rect_filled(lit, 0.0, fill_color);
     }
     if mic_test.peak_db > FLOOR_DB + 0.5 {
         let peak_x = egui::remap_clamp(mic_test.peak_db, FLOOR_DB..=0.0, bar.left()..=bar.right());
@@ -901,22 +892,8 @@ fn show_mic_test_row(
                     if secondary_button(ui, "Play Again").clicked() {
                         *action = SettingsAction::ReplayMicTest;
                     }
-                    let text_w = (ui.available_width() - 4.0).max(40.0);
-                    let (rect, _) = ui.allocate_exact_size(vec2(text_w, CONTROL_H), Sense::hover());
                     let summary = format!("Recorded {:.1}s", mic_test.recorded_secs);
-                    let g = fit_text(ui, &summary, mono(11.5), TEXT_MUTED, rect.width());
-                    paint_text_left(ui, g, rect.left() + 4.0, rect.center().y);
-                } else if mic_test.error.is_none() {
-                    let text_w = (ui.available_width() - 4.0).max(40.0);
-                    let (rect, resp) =
-                        ui.allocate_exact_size(vec2(text_w, CONTROL_H), Sense::hover());
-                    let copy = "Record a short test and play it back";
-                    let g = fit_text(ui, copy, FontId::proportional(12.0), TEXT_MUTED, rect.width());
-                    let elided = g.elided;
-                    paint_text_left(ui, g, rect.left() + 4.0, rect.center().y);
-                    if elided {
-                        resp.on_hover_text(copy);
-                    }
+                    ui.label(RichText::new(summary).color(TEXT_MUTED));
                 }
             }
         }
@@ -978,7 +955,7 @@ fn show_mic_test_row(
                     );
                 }
             }
-            MicTestPhase::Idle => {}
+            MicTestPhase::Idle => hint(ui, "Record a short test and play it back"),
         }
     }
 }
@@ -993,27 +970,10 @@ fn show_audio_tracks_card(
 ) {
     let supported = status.voice != VoiceStatus::Unsupported;
     let track_row = |ui: &mut Ui, label: &str, state_text: &str, on: &mut bool, enabled: bool| {
-        form_row(ui, label, |ui| {
-            let text_w = (ui.available_width() - 46.0).max(80.0);
-            let (rect, resp) = ui.allocate_exact_size(vec2(text_w, CONTROL_H), Sense::hover());
-            let galley = fit_text(
-                ui,
-                state_text,
-                FontId::proportional(13.0),
-                TEXT_SECONDARY,
-                rect.width(),
-            );
-            let elided = galley.elided;
-            paint_text_left(ui, galley, rect.left(), rect.center().y);
-            if elided {
-                resp.on_hover_text(state_text);
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.add_enabled_ui(enabled, |ui| toggle(ui, on, label));
-            });
-        });
+        form_row(ui, label, |ui| ui.add_enabled_ui(enabled, |ui| toggle(ui, on, label)));
+        hint(ui, state_text);
     };
-    card(ui, "AUDIO TRACKS", |ui| {
+    card(ui, "", |ui| {
         form_row(ui, "Game Audio", |ui| {
             let everything = if config.voice_track && supported {
                 "Everything Except Voice"
@@ -1042,7 +1002,7 @@ fn show_audio_tracks_card(
         if config.voice_track && supported {
             form_row(ui, "Voice App", |ui| {
                 let selected = selected_voice_app_label(config, &state.targets);
-                let width = (ui.available_width() - CONTROL_H - 8.0).max(160.0);
+                let width = combo_width(ui, &selected, (ui.available_width() - CONTROL_H - 8.0).max(120.0));
                 combo("voice_app_combo", width, &selected).show_ui(ui, |ui| {
                     voice_app_menu(ui, &mut config.voice_app, &state.targets);
                 });
@@ -1064,7 +1024,7 @@ fn show_audio_tracks_card(
         if config.mic_enabled {
             form_row(ui, "Input Device", |ui| {
                 let selected = selected_mic_label(config, &state.targets);
-                let width = (ui.available_width() - CONTROL_H - 8.0).max(160.0);
+                let width = combo_width(ui, &selected, (ui.available_width() - CONTROL_H - 8.0).max(120.0));
                 combo("mic_device_combo", width, &selected).show_ui(ui, |ui| {
                     mic_device_menu(ui, config, &state.targets);
                 });
@@ -1087,17 +1047,17 @@ fn show_audio_tracks_card(
             hint(ui, "Leaves out music and browsers. When you record a display, everything is kept.");
         }
     });
-    ui.add_space(8.0);
+    ui.add_space(CARD_GAP);
     card(ui, "NOTIFICATIONS", |ui| {
         toggle_row(ui, "In-Game Toast on Clip Save", &mut config.toast_enabled);
     });
 }
 
 fn show_storage_card(ui: &mut Ui, config: &mut AppConfig, action: &mut SettingsAction) {
-    card(ui, "STORAGE", |ui| {
+    card(ui, "", |ui| {
         form_row(ui, "Save Folder", |ui| {
             let mut dir = config.clips_dir.to_string_lossy().into_owned();
-            let width = (ui.available_width() - 90.0).max(160.0);
+            let width = (ui.available_width() - 90.0).clamp(160.0, 420.0);
             if text_field(ui, &mut dir, width).changed() {
                 config.clips_dir = std::path::PathBuf::from(dir);
             }
@@ -1121,7 +1081,7 @@ fn show_updates_card(
     blocker: Option<&str>,
     action: &mut SettingsAction,
 ) {
-    card(ui, "UPDATES", |ui| {
+    card(ui, "", |ui| {
         form_row(ui, "Version", |ui| {
             ui.label(RichText::new(env!("CARGO_PKG_VERSION")).color(TEXT_SECONDARY));
         });

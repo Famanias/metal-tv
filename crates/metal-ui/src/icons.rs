@@ -1,7 +1,7 @@
 use crate::theme::{
-    ACCENT_AMBER, ACCENT_TINT, BG_CONTROL, BG_HOVER, BORDER_SUBTLE, STATUS_DANGER, STATUS_LIVE,
-    TEXT_PRIMARY, TEXT_SECONDARY,
+    ACCENT_AMBER, BG_HOVER, STATUS_DANGER, TEXT_ON_PICTURE, TEXT_PRIMARY, TEXT_SECONDARY,
 };
+use crate::widgets::paint_focus;
 use egui::{
     Color32, ColorImage, Pos2, Rect, Stroke, TextureFilter, TextureHandle, TextureOptions, Ui,
 };
@@ -363,18 +363,12 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: VectorIcon, color: 
     }
 }
 
-/// Allocates space for an inline icon and paints it.
-pub fn inline_icon(ui: &mut Ui, icon: VectorIcon, size: f32, color: Color32) {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
-    paint_icon(ui.painter(), rect, icon, color);
-}
-
 fn icon_glyph_rect(rect: Rect) -> Rect {
     let side = (rect.height() * 0.58).round();
     Rect::from_center_size(rect.center(), egui::vec2(side, side))
 }
 
-/// Square bordered icon button. `active` marks a toggle that is on.
+/// Icon button that can be on, which turns it amber.
 pub fn icon_button(
     ui: &mut Ui,
     icon: VectorIcon,
@@ -382,25 +376,8 @@ pub fn icon_button(
     active: bool,
     tooltip: &str,
 ) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::click());
-    let lit = resp.hovered() || resp.has_focus();
-    let (fill, border, fg) = if active {
-        (ACCENT_TINT, ACCENT_AMBER, ACCENT_AMBER)
-    } else if lit {
-        (BG_HOVER, BORDER_SUBTLE, TEXT_PRIMARY)
-    } else {
-        (BG_CONTROL, BORDER_SUBTLE, TEXT_SECONDARY)
-    };
-    let border = if resp.has_focus() { ACCENT_AMBER } else { border };
-    ui.painter().rect(
-        rect,
-        6.0,
-        fill,
-        Stroke::new(1.0_f32, border),
-        egui::StrokeKind::Inside,
-    );
-    paint_icon(ui.painter(), icon_glyph_rect(rect), icon, fg);
-    finish_icon_response(resp, tooltip)
+    let color = if active { ACCENT_AMBER } else { TEXT_SECONDARY };
+    ghost_icon_button(ui, icon, size, color, BG_HOVER, tooltip)
 }
 
 /// Borderless icon button for window controls and transport rows.
@@ -415,16 +392,9 @@ pub fn ghost_icon_button(
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::click());
     let lit = resp.hovered() || resp.has_focus();
     if lit {
-        ui.painter().rect_filled(rect, 6.0, hover_fill);
+        ui.painter().rect_filled(rect, 4.0, hover_fill);
     }
-    if resp.has_focus() {
-        ui.painter().rect_stroke(
-            rect,
-            6.0,
-            Stroke::new(1.0_f32, ACCENT_AMBER),
-            egui::StrokeKind::Inside,
-        );
-    }
+    paint_focus(ui, &resp, rect);
     let fg = if lit && color == TEXT_SECONDARY { TEXT_PRIMARY } else { color };
     paint_icon(ui.painter(), icon_glyph_rect(rect), icon, fg);
     finish_icon_response(resp, tooltip)
@@ -442,36 +412,10 @@ fn finish_icon_response(resp: egui::Response, tooltip: &str) -> egui::Response {
     }
 }
 
-/// Draws a small colored status dot.
-pub fn paint_status_dot(ui: &mut Ui, color: Color32, radius: f32) {
-    let (rect, _) =
-        ui.allocate_exact_size(egui::vec2(radius * 2.5, radius * 2.5), egui::Sense::hover());
-    ui.painter().circle_filled(rect.center(), radius, color);
-}
-
-/// Draws a segmented audio level meter bar.
-pub fn paint_level_meter(ui: &mut Ui, level_0_to_1: f32, width: f32, height: f32) {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
-    let painter = ui.painter();
-    let segments = 24usize;
-    let gap = 2.0_f32;
-    let seg_w = ((width - gap * (segments as f32 - 1.0)) / segments as f32).max(2.0);
-    let lit = ((level_0_to_1.clamp(0.0, 1.0)) * segments as f32).round() as usize;
-
-    for i in 0..segments {
-        let x = rect.left() + i as f32 * (seg_w + gap);
-        let seg_rect = Rect::from_min_size(Pos2::new(x, rect.top()), egui::vec2(seg_w, height));
-        let color = if i < lit {
-            if i >= segments - 4 {
-                STATUS_DANGER
-            } else if i >= segments - 9 {
-                ACCENT_AMBER
-            } else {
-                STATUS_LIVE
-            }
-        } else {
-            Color32::from_rgb(0x22, 0x26, 0x2F)
-        };
-        painter.rect_filled(seg_rect, 1.5, color);
-    }
+/// A thin line that shows how loud something is.
+pub fn paint_level_line(ui: &Ui, level_0_to_1: f32, line: Rect) {
+    let level = level_0_to_1.clamp(0.0, 1.0);
+    let color = if level > 0.95 { STATUS_DANGER } else { TEXT_ON_PICTURE };
+    let lit = Rect::from_min_size(line.min, egui::vec2(line.width() * level, line.height()));
+    ui.painter().rect_filled(lit, 0.0, color);
 }

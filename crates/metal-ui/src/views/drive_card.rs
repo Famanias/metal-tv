@@ -2,7 +2,7 @@
 //! Settings.
 
 use crate::drive::DriveLink;
-use crate::theme::{ACCENT_AMBER, BG_CANVAS, STATUS_DANGER, TEXT_PRIMARY, TEXT_SECONDARY};
+use crate::theme::{ACCENT_AMBER, BORDER_ACTIVE, STATUS_DANGER, TEXT_PRIMARY, TEXT_SECONDARY};
 use crate::views::settings::{card, SettingsAction};
 use crate::widgets::{form_row, hint, primary_button, secondary_button, toggle_row};
 use egui::{vec2, Color32, Rect, RichText, Sense, Ui};
@@ -36,10 +36,10 @@ fn storage_row(ui: &mut Ui, status: &DriveStatus) {
     form_row(ui, "Storage", |ui| {
         ui.label(format!("{} of {} used", in_gb(used), in_gb(limit)));
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width().min(200.0), 4.0), Sense::hover());
-        ui.painter().rect_filled(rect, 2.0, BG_CANVAS);
+        ui.painter().rect_filled(rect, 0.0, BORDER_ACTIVE);
         let part = (used as f64 / limit.max(1) as f64).min(1.0) as f32;
         let fill = Rect::from_min_size(rect.min, vec2((rect.width() * part).max(4.0), 4.0));
-        ui.painter().rect_filled(fill, 2.0, ACCENT_AMBER);
+        ui.painter().rect_filled(fill, 0.0, TEXT_PRIMARY);
     });
     let left = limit.saturating_sub(used);
     if left < LITTLE_LEFT {

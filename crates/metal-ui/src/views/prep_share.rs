@@ -1,18 +1,15 @@
 use crate::icons::{ghost_icon_button, VectorIcon};
 use crate::jobs::JobView;
 use crate::share::{link_note, service_name};
-use crate::theme::{
-    mono, semibold, ACCENT_AMBER, ACCENT_TINT, BG_CANVAS, BG_CONTROL, BG_HOVER, BORDER_ACTIVE,
-    BORDER_SUBTLE, TEXT_PRIMARY, TEXT_SECONDARY,
-};
+use crate::theme::{ACCENT_AMBER, BG_CANVAS, BG_HOVER, BG_SURFACE, TEXT_PRIMARY, TEXT_SECONDARY};
 use crate::views::jobs::{show_job, JobAction};
-use crate::views::viewer::{frame_toggle, output_label, size_estimate, TARGET_OPTIONS};
+use crate::views::viewer::{output_label, size_estimate, TARGET_OPTIONS};
 use crate::widgets::{
-    elide_middle, fit_text, hint, modal, paint_text_left, section_label, segmented, Button,
-    ButtonKind,
+    fit_text, flush_left, hint, paint_focus, paint_image_contain, paint_image_cover, paint_text_left, poster_label,
+    segmented, Button, ButtonKind,
 };
 use egui::{
-    vec2, Align, CornerRadius, Frame, Layout, Margin, Pos2, RichText, Sense, Stroke, StrokeKind,
+    vec2, Align2, CornerRadius, FontId, Frame, Margin, Rect, RichText, Sense, TextureHandle,
     Ui, WidgetInfo, WidgetType,
 };
 use metal_core::edit::FrameShape;
@@ -83,53 +80,53 @@ pub enum PrepShareAction {
     OpenWebUploader,
 }
 
-const MODAL_W: f32 = 560.0;
+/// Left of the list, for the amber mark.
+const MARK_W: f32 = 16.0;
 
-fn platform_tile(ui: &mut Ui, platform: SharePlatform, width: f32, active: bool) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(vec2(width, 58.0), Sense::click());
+/// One line of the list: the place, and how large a file it takes.
+fn platform_line(ui: &mut Ui, platform: SharePlatform, height: f32, active: bool) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
     resp.widget_info(|| {
         WidgetInfo::selected(WidgetType::RadioButton, true, active, platform.label())
     });
-    let (fill, border) = if active {
-        (ACCENT_TINT, Stroke::new(1.5_f32, ACCENT_AMBER))
-    } else if resp.hovered() {
-        (BG_HOVER, Stroke::new(1.0_f32, BORDER_ACTIVE))
-    } else {
-        (BG_CONTROL, Stroke::new(1.0_f32, BORDER_SUBTLE))
-    };
-    ui.painter().rect(rect, 6.0, fill, border, StrokeKind::Inside);
-    if resp.has_focus() {
-        ui.painter().rect_stroke(
-            rect.shrink(3.0),
-            4.0,
-            Stroke::new(1.0_f32, TEXT_PRIMARY),
-            StrokeKind::Inside,
-        );
+    let lit = active || resp.hovered() || resp.has_focus();
+    let color = if lit { TEXT_PRIMARY } else { TEXT_SECONDARY };
+    let name = fit_text(ui, platform.label(), FontId::proportional(19.0), color, rect.width() * 0.6);
+    paint_text_left(ui, name, rect.left(), rect.center().y);
+    let size = fit_text(ui, platform.sublabel(), FontId::proportional(13.0), TEXT_SECONDARY, 120.0);
+    let left = rect.right() - size.size().x;
+    paint_text_left(ui, size, left, rect.center().y);
+    if active {
+        let mark = Rect::from_center_size(rect.left_center() - vec2(MARK_W - 3.0, 0.0), vec2(4.0, height - 8.0));
+        ui.painter().rect_filled(mark, 0.0, ACCENT_AMBER);
     }
-    let sub_color = if active { ACCENT_AMBER } else { TEXT_SECONDARY };
-    for (text, font, color, dy) in [
-        (platform.label(), semibold(13.0), TEXT_PRIMARY, -9.0),
-        (platform.sublabel(), mono(11.0), sub_color, 11.0),
-    ] {
-        let g = fit_text(ui, text, font, color, width - 8.0);
-        let pos = Pos2::new(rect.center().x - g.size().x * 0.5, rect.center().y + dy);
-        paint_text_left(ui, g, pos.x, pos.y);
-    }
+    paint_focus(ui, &resp, rect.expand2(vec2(6.0, 0.0)));
     resp.clicked()
 }
 
-fn summary_row(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
-    ui.horizontal(|ui| {
-        ui.set_height(32.0);
-        ui.label(RichText::new(label).color(TEXT_SECONDARY));
-        ui.with_layout(Layout::right_to_left(Align::Center), add);
-    });
+/// What the file will show, in the shape it gets.
+fn preview(ui: &mut Ui, picture: Option<&TextureHandle>, frame: FrameShape, height: f32) {
+    let (area, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+    ui.painter().rect_filled(area, 0.0, BG_SURFACE);
+    let Some(picture) = picture else { return };
+    if frame == FrameShape::Original {
+        paint_image_cover(ui, picture, area, CornerRadius::ZERO);
+        return;
+    }
+    // Like the export: the whole picture, over itself enlarged. That's blurred there, dark here.
+    let tall = Rect::from_center_size(area.center(), vec2(height * 9.0 / 16.0, height));
+    paint_image_cover(ui, picture, tall, CornerRadius::ZERO);
+    ui.painter().rect_filled(tall, 0.0, egui::Color32::from_black_alpha(170));
+    paint_image_contain(ui, picture, tall, CornerRadius::ZERO);
 }
 
+/// The step before a clip leaves the app: a panel over the right side of the clip.
 #[allow(clippy::too_many_arguments)]
 pub fn show_prep_share_modal(
     ctx: &egui::Context,
     clip: &ClipMetadata,
+    // The video as it plays, with everything hidden covered.
+    picture: Option<&TextureHandle>,
     trimmed_secs: f64,
     encoder: EncoderKind,
     platform: &mut SharePlatform,
@@ -146,170 +143,170 @@ pub fn show_prep_share_modal(
 ) -> PrepShareAction {
     let sharing = share.service != ShareService::Off;
     let exporting = job.is_some_and(JobView::is_active);
-    let (mut action, dismissed) = modal(ctx, "prep_share_modal", MODAL_W, |ui| {
-        let mut action = PrepShareAction::None;
-        let max_h = (ctx.screen_rect().height() - 80.0).max(240.0);
-        egui::ScrollArea::vertical()
-            .max_height(max_h)
-            .auto_shrink([false, true])
-            .show(ui, |ui| {
-                let modal_w = ui.available_width();
+    let screen = ctx.screen_rect();
+    let width = (screen.width() * 0.42).clamp(400.0, 760.0);
+    let margin = if screen.height() < 700.0 { 24.0 } else { 32.0 };
+    let id = egui::Id::new("prep_share_modal");
+    let shown = egui::Modal::new(id)
+        .area(egui::Modal::default_area(id).anchor(Align2::RIGHT_TOP, egui::Vec2::ZERO))
+        .backdrop_color(egui::Color32::from_black_alpha(178))
+        .frame(Frame::new().fill(BG_CANVAS).inner_margin(Margin {
+            left: (margin - MARK_W) as i8,
+            right: margin as i8,
+            top: 32,
+            bottom: 20,
+        }))
+        .show(ctx, |ui| {
+            // Where the window's own X is, so closing is always in the same corner.
+            let corner = Rect::from_center_size(screen.right_top() + vec2(-27.0, 24.0), vec2(28.0, 28.0));
+            let mut x = ui.new_child(egui::UiBuilder::new().max_rect(corner));
+            x.set_clip_rect(screen);
+            let close = ghost_icon_button(&mut x, VectorIcon::Close, 28.0, TEXT_SECONDARY, BG_HOVER, "Close");
 
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Prep & Share").font(semibold(18.0)).color(TEXT_PRIMARY));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let close = ghost_icon_button(
-                    ui,
-                    VectorIcon::Close,
-                    28.0,
-                    TEXT_SECONDARY,
-                    BG_HOVER,
-                    "Close",
-                );
-                if close.clicked() {
-                    action = PrepShareAction::Close;
-                }
-            });
-        });
-        ui.label(
-            RichText::new(format!(
-                "{} • {trimmed_secs:.1}s trimmed{}",
-                clip.game,
-                if sharing { "" } else { " • Local export only" }
-            ))
-            .color(TEXT_SECONDARY),
-        );
-
-        ui.add_space(12.0);
-        section_label(ui, "TARGET PLATFORM");
-        let platforms = [
-            SharePlatform::Discord,
-            SharePlatform::TikTok,
-            SharePlatform::X,
-            SharePlatform::Facebook,
-            SharePlatform::YouTube,
-        ];
-        ui.horizontal(|ui| {
-            let gap = 8.0;
-            ui.spacing_mut().item_spacing.x = gap;
-            let w = (modal_w - gap * 4.0) / 5.0;
-            for p in platforms {
-                if platform_tile(ui, p, w, *platform == p) {
-                    *platform = p;
-                    *target = p.default_target();
-                }
+            ui.set_width(width - 2.0 * margin + MARK_W);
+            ui.set_height(screen.height() - 52.0);
+            let mut action = if close.clicked() { PrepShareAction::Close } else { PrepShareAction::None };
+            let bottom = ui.max_rect().bottom();
+            let inset = || Frame::new().inner_margin(Margin { left: MARK_W as i8, ..Margin::ZERO });
+            inset().show(ui, |ui| poster_label(ui, "Share", 46.0));
+            ui.add_space(8.0);
+            // The picture gets what the rest leaves, or nothing if that's too little.
+            let height_id = id.with("rest");
+            let rest = ui.data(|d| d.get_temp::<f32>(height_id)).unwrap_or(500.0);
+            let room = (bottom - ui.cursor().top() - rest - 14.0).min((ui.available_width() - MARK_W) * 9.0 / 16.0);
+            if room >= 70.0 {
+                inset().show(ui, |ui| preview(ui, picture, *frame, room));
+                ui.add_space(6.0);
             }
-        });
-
-        ui.add_space(12.0);
-        // Spec invariant: heading MUST read "OUTPUT SUMMARY"
-        section_label(ui, "OUTPUT SUMMARY");
-        Frame::new()
-            .fill(BG_CANVAS)
-            .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-            .corner_radius(CornerRadius::same(6))
-            .inner_margin(Margin::symmetric(14, 8))
-            .show(ui, |ui| {
-                ui.set_width((modal_w - 30.0).max(180.0));
-                ui.spacing_mut().item_spacing.y = 4.0;
-                summary_row(ui, "Target Limit", |ui| {
-                    if let Some(t) = segmented(ui, &TARGET_OPTIONS, Some(*target)) {
-                        *target = t;
+            let list = egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| inset().show(ui, |ui| {
+                ui.scope(|ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    let line_h = if screen.height() < 700.0 { 28.0 } else { 33.0 };
+                    for p in [
+                        SharePlatform::Discord,
+                        SharePlatform::TikTok,
+                        SharePlatform::YouTube,
+                        SharePlatform::X,
+                        SharePlatform::Facebook,
+                    ] {
+                        if platform_line(ui, p, line_h, *platform == p) {
+                            *platform = p;
+                            *target = p.default_target();
+                        }
                     }
                 });
-                summary_row(ui, "Vertical Video", |ui| frame_toggle(ui, frame));
-                summary_row(ui, "Output Size", |ui| {
-                    ui.label(
-                        RichText::new(format!(
-                            "{} • {} ({})",
-                            size_estimate(clip, trimmed_secs, *target),
-                            output_label(clip, *frame),
-                            encoder.display_name()
-                        ))
-                        .font(mono(12.0))
-                        .color(TEXT_PRIMARY),
-                    );
-                });
-                summary_row(ui, "Local File", |ui| {
-                    let Some(path) = shareable.map(Path::to_string_lossy) else {
-                        let text = "Something is hidden or muted, so export it first";
-                        ui.label(RichText::new(text).size(12.0).color(ACCENT_AMBER));
-                        return;
-                    };
-                    ui.label(
-                        RichText::new(elide_middle(&path, 56))
-                            .font(mono(11.0))
-                            .color(TEXT_SECONDARY),
-                    )
-                    .on_hover_text(path.as_ref());
-                });
-            });
-
-        ui.add_space(12.0);
-        if sharing {
-            section_label(ui, "SHARE A LINK");
-            ui.add_enabled_ui(!exporting && share_problem.is_none(), |ui| {
-                let label = format!("Upload to {} & Copy Link", service_name(share.service));
-                let upload = Button::new(ButtonKind::Primary, &label)
-                    .icon(VectorIcon::Upload)
-                    .width(modal_w)
-                    .height(38.0);
-                if ui.add(upload).clicked() {
-                    action = PrepShareAction::Upload;
+                options(ui, clip, trimmed_secs, encoder, target, frame);
+                ui.add_space(8.0);
+                let picked = actions(ui, share, sharing, exporting, share_problem);
+                if picked != PrepShareAction::None {
+                    action = picked;
                 }
-            });
-            match share_problem {
-                Some(problem) => hint(ui, &format!("Finish this in Settings, Sharing. {problem}")),
-                None => hint(ui, link_note(share)),
+                flush_left(ui, 12.0, |ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    let reveal = Button::new(ButtonKind::Secondary, "Reveal in Explorer").icon(VectorIcon::Folder);
+                    let reveal = ui.add_enabled(shareable.is_some(), reveal);
+                    if reveal.clicked() {
+                        action = PrepShareAction::RevealInExplorer;
+                    }
+                    if let Some(path) = shareable {
+                        reveal.on_hover_text(path.to_string_lossy());
+                    }
+                    let site = format!("Open {}", platform.label());
+                    let site = Button::new(ButtonKind::Secondary, &site).icon(VectorIcon::ExternalLink);
+                    if ui.add(site).on_hover_text("Opens its upload page in your browser").clicked() {
+                        action = PrepShareAction::OpenWebUploader;
+                    }
+                });
+                if shareable.is_none() {
+                    let text = "Something is hidden or muted, so make the file first";
+                    ui.label(RichText::new(text).size(12.5).color(ACCENT_AMBER));
+                }
+                match (job, status_msg) {
+                    (Some(job), _) => {
+                        if let Some(act) = show_job(ui, job) {
+                            action = PrepShareAction::Job(act);
+                        }
+                    }
+                    (None, Some(msg)) => {
+                        ui.label(RichText::new(msg).size(12.5).color(ACCENT_AMBER));
+                    }
+                    (None, None) => {}
+                }
+            }));
+            let used = list.content_size.y;
+            if (used - rest).abs() > 0.5 {
+                ui.data_mut(|d| d.insert_temp(height_id, used));
+                ui.ctx().request_discard("the share panel changed its height");
             }
-            ui.add_space(8.0);
-        }
-        section_label(ui, "ONE-CLICK LOCAL ACTIONS");
-        ui.add_enabled_ui(!exporting, |ui| {
-            let kind = if sharing { ButtonKind::Secondary } else { ButtonKind::Primary };
-            let copy = Button::new(kind, "Compress & Copy Video")
-                .icon(VectorIcon::Clipboard)
-                .width(modal_w)
-                .height(38.0);
-            if ui.add(copy).clicked() {
-                action = PrepShareAction::CompressAndCopy;
+            action
+        });
+    let close = shown.should_close();
+    match shown.inner {
+        PrepShareAction::None if close => PrepShareAction::Close,
+        action => action,
+    }
+}
+
+fn options(
+    ui: &mut Ui,
+    clip: &ClipMetadata,
+    trimmed_secs: f64,
+    encoder: EncoderKind,
+    target: &mut ExportTarget,
+    frame: &mut FrameShape,
+) {
+    ui.add_space(10.0);
+    let shapes = [(FrameShape::Original, "Wide"), (FrameShape::Vertical, "Vertical 9:16")];
+    if let Some(shape) = segmented(ui, &shapes, Some(*frame)) {
+        *frame = shape;
+    }
+    if let Some(size) = segmented(ui, &TARGET_OPTIONS, Some(*target)) {
+        *target = size;
+    }
+    ui.add_space(4.0);
+    let text = format!(
+        "{}, {}, {trimmed_secs:.1} s",
+        size_estimate(clip, trimmed_secs, *target),
+        output_label(clip, *frame),
+    );
+    ui.label(RichText::new(text).color(TEXT_SECONDARY)).on_hover_text(encoder.display_name());
+}
+
+/// The main button, and what happens with the clip once it's clicked.
+fn actions(
+    ui: &mut Ui,
+    share: &ShareConfig,
+    sharing: bool,
+    exporting: bool,
+    share_problem: Option<&str>,
+) -> PrepShareAction {
+    let mut action = PrepShareAction::None;
+    let width = ui.available_width();
+    if sharing {
+        ui.add_enabled_ui(!exporting && share_problem.is_none(), |ui| {
+            let label = format!("Upload to {} & Copy Link", service_name(share.service));
+            let upload = Button::new(ButtonKind::Primary, &label).width(width).height(38.0);
+            if ui.add(upload).clicked() {
+                action = PrepShareAction::Upload;
             }
         });
-        ui.horizontal(|ui| {
-            let w = (modal_w - 8.0) / 2.0;
-            let reveal = Button::new(ButtonKind::Secondary, "Reveal in Explorer")
-                .icon(VectorIcon::Folder)
-                .width(w)
-                .height(34.0);
-            if ui.add_enabled(shareable.is_some(), reveal).clicked() {
-                action = PrepShareAction::RevealInExplorer;
-            }
-            let web = Button::new(ButtonKind::Secondary, "Open Web Uploader")
-                .icon(VectorIcon::ExternalLink)
-                .width(w)
-                .height(34.0);
-            if ui.add(web).clicked() {
-                action = PrepShareAction::OpenWebUploader;
-            }
-        });
-
-        ui.add_space(2.0);
-        match (job, status_msg) {
-            (Some(job), _) => {
-                if let Some(act) = show_job(ui, job) {
-                    action = PrepShareAction::Job(act);
-                }
-            }
-            (None, Some(msg)) => {
-                ui.label(RichText::new(msg).size(12.0).color(ACCENT_AMBER));
-            }
-            (None, None) => hint(ui, "Copies the encoded MP4 to your clipboard, ready to paste."),
+        match share_problem {
+            Some(problem) => hint(ui, &format!("Finish this in Settings, Sharing. {problem}")),
+            None => hint(ui, link_note(share)),
         }
-            });
-        action
+    }
+    ui.add_enabled_ui(!exporting, |ui| {
+        let (kind, height) = match sharing {
+            true => (ButtonKind::Secondary, 32.0),
+            false => (ButtonKind::Primary, 38.0),
+        };
+        let make = Button::new(kind, "Make the file").width(width).height(height);
+        if ui.add(make).clicked() {
+            action = PrepShareAction::CompressAndCopy;
+        }
     });
-    if dismissed && action == PrepShareAction::None {
-        action = PrepShareAction::Close;
+    if !sharing {
+        hint(ui, "Copied and ready to paste. It stays on this PC until you upload it.");
     }
     action
 }

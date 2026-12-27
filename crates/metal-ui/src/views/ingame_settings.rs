@@ -2,7 +2,7 @@
 
 use super::settings::{card, text_field};
 use crate::theme::{
-    ACCENT_AMBER, ACCENT_TINT, BG_CONTROL, STATUS_DANGER, STATUS_LIVE, TEXT_MUTED, TEXT_PRIMARY,
+    ACCENT_AMBER, BG_CONTROL, BG_SURFACE, STATUS_DANGER, STATUS_LIVE, TEXT_MUTED, TEXT_PRIMARY,
 };
 use crate::views::elevation_bar::restart_as_admin_button;
 use crate::views::titlebar::format_status_pill;
@@ -29,7 +29,7 @@ pub fn show_hotkeys_card(
     blocker: Option<&str>,
 ) -> bool {
     let mut restart_clicked = false;
-    card(ui, "HOTKEYS", |ui| {
+    card(ui, "", |ui| {
         form_row(ui, "Status", |ui| {
             let (color, text) = format_status_pill(status, daemon_online, &config.clip_hotkey);
             let max_w = ui.available_width();
@@ -39,10 +39,9 @@ pub fn show_hotkeys_card(
             if let Some(app) = status.elevated_target.as_deref() {
                 ui.add_space(4.0);
                 Frame::new()
-                    .fill(ACCENT_TINT)
-                    .stroke(Stroke::new(1.0_f32, ACCENT_AMBER))
-                    .corner_radius(CornerRadius::same(6))
-                    .inner_margin(Margin::same(12))
+                    .fill(BG_SURFACE)
+                    .corner_radius(CornerRadius::same(4))
+                    .inner_margin(Margin::same(14))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.label(
@@ -130,17 +129,17 @@ pub fn show_hotkeys_card(
 
 /// Microphone level, with a mark where the noise gate opens.
 fn level_bar(ui: &mut Ui, db: Option<i32>, threshold: i32) {
-    let (rect, _) = ui.allocate_exact_size(vec2(GATE_W, 10.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(vec2(GATE_W, 6.0), Sense::hover());
     let (min, max) = (*GATE_DB.start() as f32, *GATE_DB.end() as f32);
     let x_of = |db: i32| {
         egui::remap_clamp(db as f32, min..=max, rect.left()..=rect.right())
     };
     let p = ui.painter();
-    p.rect_filled(rect, 3.0, BG_CONTROL);
+    p.rect_filled(rect, 0.0, BG_CONTROL);
     if let Some(db) = db {
         let lit = Rect::from_min_max(rect.min, Pos2::new(x_of(db), rect.bottom()));
         let color = if db >= threshold { STATUS_LIVE } else { TEXT_MUTED };
-        p.rect_filled(lit, 3.0, color);
+        p.rect_filled(lit, 0.0, color);
     }
     p.vline(
         x_of(threshold),
@@ -160,7 +159,7 @@ pub fn show_mic_card(
         if config.noise_gate {
             form_row(ui, "Threshold", |ui| {
                 ui.spacing_mut().slider_width = GATE_W;
-                ui.visuals_mut().selection.bg_fill = ACCENT_AMBER;
+                ui.visuals_mut().selection.bg_fill = TEXT_PRIMARY;
                 let slider = ui.add(
                     egui::Slider::new(&mut config.noise_gate_db, GATE_DB)
                         .show_value(false)

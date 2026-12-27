@@ -85,7 +85,7 @@ The licence doesn't cover patents. H.264 and AAC may need a patent licence in so
 
 `packaging/package.ps1` puts all of these in the `licenses` folder:
 
-- **Fonts**: Inter and JetBrains Mono (OFL), from `crates/metal-ui/assets/fonts`.
+- **Fonts**: Anton, Inter and JetBrains Mono (OFL), from `crates/metal-ui/assets/fonts`.
 - **Rust crates**: `packaging/notices.ps1` collects their licence texts using only `cargo`. It fails if a new crate has none; add the text to `packaging/licenses`. All are permissive, except `option-ext` (MPL-2.0), which we use unchanged, so the link in the list is enough.
 
 To try packaging without `vpk`: `packaging/package.ps1 -FfmpegDir <folder with ffmpeg.exe> -SkipPack`. Making the installer itself needs the .NET SDK and `dotnet tool install vpk`.

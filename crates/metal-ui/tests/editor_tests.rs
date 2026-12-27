@@ -166,8 +166,8 @@ fn a_box_drawn_on_the_picture_stops_the_original_from_being_shared() {
     rig.vs().blur.open = true;
     rig.vs().blur.style = BlurStyle::Solid;
     rig.frame(vec![]);
-    // With no sound the video is 645x363 at (318, 141).
-    let at = |x: f32, y: f32| Pos2::new(318.0 + x * 645.0, 141.0 + y * 363.0);
+    // The video is 843x474 at the right, below the title bar.
+    let at = |x: f32, y: f32| Pos2::new(437.0 + x * 843.0, 48.0 + y * 474.0);
     rig.drag(at(0.1, 0.5), at(0.3, 0.7));
     let boxes = rig.saved().blur;
     assert_eq!(boxes.len(), 1);
@@ -387,8 +387,8 @@ fn volume(kind: TrackKind, gain: f32, muted: bool) -> TrackVolume {
 }
 
 /// The mute button of the first track, and the start handle of the trim.
-const MUTE: Pos2 = Pos2::new(44.0, 673.0);
-const TRIM_START: Pos2 = Pos2::new(29.0, 588.0);
+const MUTE: Pos2 = Pos2::new(41.0, 731.0);
+const TRIM_START: Pos2 = Pos2::new(38.0, 605.0);
 
 #[test]
 fn volume_mute_and_trim_are_there_when_the_clip_is_opened_again() {

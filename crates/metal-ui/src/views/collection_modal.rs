@@ -1,6 +1,6 @@
-use crate::theme::{semibold, TEXT_MUTED, TEXT_PRIMARY};
+use crate::theme::TEXT_MUTED;
 use crate::views::details::{collections, same_tag, MAX_TAG_CHARS};
-use crate::widgets::{hint, modal, secondary_button, section_label, Button, ButtonKind, CONTROL_H};
+use crate::widgets::{dialog_title, hint, modal, secondary_button, section_label, Button, ButtonKind, CONTROL_H};
 use egui::{vec2, Align, Key, Layout, Margin, RichText, TextEdit, TextWrapMode};
 use metal_core::models::ClipMetadata;
 
@@ -32,7 +32,7 @@ pub fn show_collection_modal(
 ) -> CollectionAction {
     let (action, dismissed) = modal(ctx, "collection_modal", 380.0, |ui| {
         let mut action = CollectionAction::None;
-        ui.label(RichText::new("Add to collection").font(semibold(18.0)).color(TEXT_PRIMARY));
+        dialog_title(ui, "Add to collection");
         ui.add_space(6.0);
         let field = ui.add(
             TextEdit::singleline(&mut adding.name)

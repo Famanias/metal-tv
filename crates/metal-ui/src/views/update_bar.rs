@@ -36,7 +36,8 @@ pub fn show_update_bar(
         return action;
     }
     egui::TopBottomPanel::bottom("update_bar")
-        .frame(egui::Frame::new().fill(BG_SURFACE).inner_margin(Margin::symmetric(16, 10)))
+        .show_separator_line(false)
+        .frame(egui::Frame::new().fill(BG_SURFACE).inner_margin(Margin::symmetric(20, 8)))
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(updates.status.text()).color(TEXT_PRIMARY));

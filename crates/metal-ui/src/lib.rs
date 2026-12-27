@@ -1,5 +1,6 @@
 pub mod app;
 pub mod audio_player;
+pub mod big_picture;
 pub mod drive;
 pub mod editing;
 pub mod icons;

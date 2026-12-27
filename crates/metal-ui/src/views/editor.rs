@@ -6,13 +6,13 @@ use crate::theme::{
     mono, ACCENT_AMBER, BG_CANVAS, BG_CONTROL, BG_HOVER, BORDER_ACTIVE, STATUS_LIVE, TEXT_MUTED,
     TEXT_PRIMARY, TEXT_SECONDARY,
 };
-use crate::views::viewer::{format_timestamp_precise, paint_panel, ViewerAction, ViewerState};
+use crate::views::viewer::{format_timestamp_precise, ViewerAction, ViewerState};
 use crate::widgets::{fit_text, paint_image_cover, paint_text_left, Button, ButtonKind};
 use egui::{
     vec2, Align, Color32, CornerRadius, Key, Layout, Modifiers, Pos2, Rect, Sense, Stroke,
     StrokeKind, Ui, UiBuilder,
 };
-use metal_core::edit::{locate, Segment};
+use metal_core::edit::{locate, BlurBox, Segment};
 use metal_core::models::{ClipMetadata, TrackKind};
 
 #[derive(Debug, Clone, Default)]
@@ -39,7 +39,7 @@ pub fn editor_height(lanes: usize) -> f32 {
 pub fn track_color(kind: TrackKind) -> Color32 {
     match kind {
         TrackKind::Mix => TEXT_SECONDARY,
-        TrackKind::Game => ACCENT_AMBER,
+        TrackKind::Game => TEXT_PRIMARY,
         TrackKind::Voice => Color32::from_rgb(0x60, 0xA5, 0xFA),
         TrackKind::Mic => STATUS_LIVE,
     }
@@ -75,6 +75,11 @@ pub fn paint_frames(ui: &mut Ui, player: &mut ClipPlayer, scale: Scale, from: f6
     ui.painter().rect_filled(shown, 0.0, BG_CONTROL);
     let cell_w = area.height() * 16.0 / 9.0;
     let cell_secs = f64::from(cell_w) / f64::from(area.width().max(1.0)) * scale.secs;
+    // The small pictures come straight from the video, so what's hidden is covered here.
+    let boxes: Vec<Rect> = match player.timeline().sources.get(&part.source) {
+        Some(source) => source.boxes.iter().map(|b| on_cell(b, source.size, vec2(cell_w, area.height()))).collect(),
+        None => Vec::new(),
+    };
     let first = ((shown.left() - left) / cell_w).floor().max(0.0) as usize;
     for i in first.. {
         let x = left + i as f32 * cell_w;
@@ -85,8 +90,20 @@ pub fn paint_frames(ui: &mut Ui, player: &mut ClipPlayer, scale: Scale, from: f6
         let secs = (part.start + (i as f64 + 0.5) * cell_secs).min(part.end);
         if let Some(tex) = player.thumbs.get(&part.source, secs) {
             paint_image_cover(&ui, tex, cell, CornerRadius::ZERO);
+            for hidden in &boxes {
+                let hidden = hidden.translate(cell.left_top().to_vec2()).intersect(cell);
+                ui.painter().rect_filled(hidden, 0.0, BG_CONTROL);
+            }
         }
     }
+}
+
+/// Where a hidden part is on a small picture, which is cropped to fill its cell.
+fn on_cell(b: &BlurBox, size: (u32, u32), cell: egui::Vec2) -> Rect {
+    let size = vec2(size.0.max(1) as f32, size.1.max(1) as f32);
+    let shown = size * (cell.x / size.x).max(cell.y / size.y);
+    let from = (cell - shown) * 0.5 + vec2(b.x, b.y) * shown;
+    Rect::from_min_size(from.to_pos2(), vec2(b.w, b.h) * shown)
 }
 
 /// Loudness of `kinds` along one part, louder upwards from the bottom of `lane`.
@@ -138,7 +155,7 @@ pub fn paint_playhead(ui: &Ui, x: f32, top: f32, bottom: f32) {
     ));
 }
 
-/// Marked moments, each a flag with a menu. `top` is the edge the flags stand on.
+/// Marked moments, each a diamond with a menu. It stands on `top`.
 pub fn show_markers(
     ui: &mut Ui,
     scale: Scale,
@@ -170,14 +187,9 @@ pub fn show_markers(
         let diamond = [vec2(0.0, -r), vec2(r, 0.0), vec2(0.0, r), vec2(-r, 0.0)];
         ui.painter().add(egui::Shape::convex_polygon(
             diamond.map(|d| c + d).to_vec(),
-            ACCENT_AMBER,
-            Stroke::new(1.0_f32, BG_CANVAS),
+            TEXT_PRIMARY,
+            Stroke::new(1.5_f32, BG_CANVAS),
         ));
-        ui.painter().vline(
-            x,
-            top..=scale.area.bottom(),
-            Stroke::new(1.0_f32, ACCENT_AMBER.gamma_multiply(0.6)),
-        );
         let popup = ui.id().with(("marker_menu", i));
         if resp.clicked() {
             state.editor.marker = Some(i);
@@ -231,8 +243,7 @@ pub fn show_editor(
     player: &mut ClipPlayer,
     action: &mut ViewerAction,
 ) {
-    paint_panel(ui, panel);
-    let inner = panel.shrink(PAD);
+    let inner = panel.shrink2(vec2(0.0, PAD));
     let bar = Rect::from_min_size(inner.min, vec2(inner.width(), TOOLBAR_H));
     let layout = Layout::left_to_right(Align::Center);
     let mut bar_ui = ui.new_child(UiBuilder::new().max_rect(bar).layout(layout));
@@ -322,7 +333,7 @@ pub fn show_editor(
             None => Some("Missing clip"),
         };
         if let Some(title) = title.filter(|_| shown.width() > 40.0) {
-            let g = fit_text(ui, title, mono(10.5), TEXT_PRIMARY, shown.width() - 20.0);
+            let g = fit_text(ui, title, egui::FontId::proportional(12.0), TEXT_PRIMARY, shown.width() - 20.0);
             let tag = Rect::from_min_size(shown.min + vec2(4.0, 4.0), g.size() + vec2(8.0, 4.0));
             p.rect_filled(tag, 3.0, Color32::from_black_alpha(170));
             paint_text_left(ui, g, tag.left() + 4.0, tag.center().y);
@@ -386,7 +397,7 @@ fn toolbar(ui: &mut Ui, clip: &ClipMetadata, state: &mut ViewerState, action: &m
     if ui.add(button("Add clip", VectorIcon::Plus)).on_hover_text("Join another clip on").clicked() {
         *action = ViewerAction::AddClip;
     }
-    ui.add_space(6.0);
+    ui.add_space(4.0);
     let icon = |ui: &mut Ui, enabled: bool, icon, tip: &str| {
         let color = if enabled { TEXT_SECONDARY } else { BORDER_ACTIVE };
         ui.add_enabled_ui(enabled, |ui| {
@@ -436,6 +447,18 @@ fn toolbar(ui: &mut Ui, clip: &ClipMetadata, state: &mut ViewerState, action: &m
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_hidden_part_is_where_the_cropped_picture_shows_it() {
+        let middle = BlurBox { x: 0.25, y: 0.5, w: 0.5, h: 0.25, style: Default::default() };
+        let cell = vec2(160.0, 90.0);
+        let wide = on_cell(&middle, (1920, 1080), cell);
+        assert_eq!(wide, Rect::from_min_size(Pos2::new(40.0, 45.0), vec2(80.0, 22.5)));
+        // A tall video loses its top and bottom.
+        let tall = on_cell(&middle, (1080, 1920), cell);
+        assert_eq!((tall.left(), tall.width()), (40.0, 80.0));
+        assert!((tall.top() - 45.0).abs() < 0.1 && (tall.height() - 71.1).abs() < 0.1);
+    }
 
     #[test]
     fn zooming_keeps_the_moment_in_place_and_stays_inside() {

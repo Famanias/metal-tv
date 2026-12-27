@@ -1,6 +1,6 @@
-use crate::theme::{ACCENT_AMBER, ACCENT_TINT, BG_SURFACE, TEXT_PRIMARY, TEXT_SECONDARY};
+use crate::theme::{ACCENT_AMBER, BG_SURFACE, TEXT_PRIMARY, TEXT_SECONDARY};
 use crate::widgets::{fit_text, paint_text_left, primary_button, secondary_button, CONTROL_H};
-use egui::{vec2, Align, FontId, Layout, Margin, RichText, Sense, Stroke, Ui};
+use egui::{vec2, Align, FontId, Layout, Margin, RichText, Sense, Ui};
 use metal_core::models::CaptureStatus;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,7 +50,7 @@ pub fn elevated_hotkey_message(target: &str, clip_hotkey: &str) -> String {
     }
 }
 
-/// Top strip alerting the user when an Administrator game blocks hotkeys under Windows UIPI.
+/// Strip along the bottom, alerting the user when an Administrator game blocks hotkeys under Windows UIPI.
 #[allow(clippy::too_many_arguments)]
 pub fn show_elevation_bar(
     ctx: &egui::Context,
@@ -74,12 +74,12 @@ pub fn show_elevation_bar(
     }
 
     let message = elevated_hotkey_message(target, clip_hotkey);
-    egui::TopBottomPanel::top("elevation_bar")
+    egui::TopBottomPanel::bottom("elevation_bar")
+        .show_separator_line(false)
         .frame(
             egui::Frame::new()
                 .fill(BG_SURFACE)
-                .stroke(Stroke::new(1.0_f32, ACCENT_TINT))
-                .inner_margin(Margin::symmetric(16, 8)),
+                .inner_margin(Margin::symmetric(20, 8)),
         )
         .show(ctx, |ui| {
             ui.allocate_ui_with_layout(

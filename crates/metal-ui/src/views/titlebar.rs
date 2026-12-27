@@ -1,12 +1,15 @@
-use crate::icons::{ghost_icon_button, icon_button, paint_brand_mark, paint_icon, VectorIcon};
+use crate::icons::{ghost_icon_button, paint_brand_mark, paint_icon, VectorIcon};
 use crate::theme::{
-    mono, semibold, ACCENT_AMBER, BG_HOVER, BG_TITLEBAR, BORDER_ACTIVE, STATUS_DANGER, STATUS_LIVE,
-    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+    format_buffer_length, ACCENT_AMBER, BG_CANVAS, BG_HOVER, STATUS_DANGER, STATUS_LIVE, TEXT_MUTED,
+    TEXT_ON_PICTURE, TEXT_PRIMARY, TEXT_SECONDARY,
 };
+use crate::views::library::{search_box, ClipTypeFilter, LibraryFilterState, SEARCH_FIELD};
 use crate::views::settings::target_menu;
-use crate::widgets::{fit_text, paint_text_left, status_pill, Button, ButtonKind};
-use egui::{popup_below_widget, Frame, Margin, PopupCloseBehavior, RichText, ScrollArea, Stroke, TextWrapMode, Ui};
-use metal_core::brand::APP_NAME;
+use crate::widgets::{fit_text, paint_fade, paint_focus, paint_text_left, status_pill, Button, ButtonKind};
+use egui::{
+    popup_above_or_below_widget, vec2, AboveOrBelow, Align, Color32, FontId, Key, Layout,
+    PopupCloseBehavior, Rect, ScrollArea, Sense, TextWrapMode, Ui, UiBuilder, WidgetInfo, WidgetType,
+};
 use metal_core::models::{CaptureSource, CaptureState, CaptureStatus, CaptureTargets, WebcamStatus};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -17,7 +20,6 @@ pub enum TitlebarAction {
     Capture(CaptureSource),
     BackToLibrary,
     OpenSettings,
-    DeleteClip,
     Minimize,
     ToggleMaximize,
     Close,
@@ -119,211 +121,235 @@ pub fn format_status_pill(
     }
 }
 
+/// What the recorder is doing, for the status over the library: what matters first, the rest after
+/// ` • `.
+pub fn status_line(status: &CaptureStatus, daemon_online: bool, clip_hotkey: &str) -> (Color32, String) {
+    if !daemon_online {
+        return (TEXT_MUTED, "Recorder is offline • Nothing is being recorded".into());
+    }
+    let (color, text) = format_status_pill(status, daemon_online, clip_hotkey);
+    // Anything out of the ordinary is said the way it is everywhere else.
+    let fine = matches!(color, STATUS_LIVE) || text.starts_with("Replay Ready");
+    if !fine {
+        return (color, text);
+    }
+    let keeps = format_buffer_length(status.buffer_seconds);
+    let saves = match clip_hotkey {
+        "" => "No hotkey".to_owned(),
+        key => format!("{key} saves the {keeps}"),
+    };
+    if status.state == CaptureState::Idle {
+        return (STATUS_LIVE, format!("Ready • Open a game and it starts by itself • {saves}"));
+    }
+    let source = status.active_source_label.as_deref().or(status.active_game.as_deref());
+    let source = source.unwrap_or("Desktop").trim_start_matches("Auto • ");
+    (color, format!("Replay on • {source} • {saves}"))
+}
+
 const CAPTURE_MENU_W: f32 = 380.0;
 const WEBCAM_ON: &str = "Webcam is on";
 
-/// What the titlebar shows to the left of its drag area.
-pub enum TitlebarPage<'a> {
-    Library,
-    Clip { game: &'a str, meta: &'a str },
-    Settings,
-}
-
+/// The recorder's status, which opens the menu of what to capture.
 #[allow(clippy::too_many_arguments)]
-pub fn show_titlebar(
+pub fn show_status(
     ui: &mut Ui,
-    ctx: &egui::Context,
     status: &CaptureStatus,
     daemon_online: bool,
     clip_hotkey: &str,
     source: &CaptureSource,
     targets: &CaptureTargets,
+    max_width: f32,
+) -> TitlebarAction {
+    let mut action = TitlebarAction::None;
+    let (color, text) = status_line(status, daemon_online, clip_hotkey);
+    let pill = status_pill(ui, color, &text, max_width, true);
+    let menu = egui::Id::new("capture_menu");
+    if pill.clicked() {
+        ui.memory_mut(|m| m.toggle_popup(menu));
+        if ui.memory(|m| m.is_popup_open(menu)) {
+            action = TitlebarAction::RefreshTargets;
+        }
+    }
+    let close = PopupCloseBehavior::CloseOnClick;
+    let screen = ui.ctx().screen_rect();
+    popup_above_or_below_widget(ui, menu, &pill, AboveOrBelow::Above, close, |ui| {
+        ui.set_width(CAPTURE_MENU_W.min((screen.width() - 48.0).max(200.0)));
+        ui.style_mut().wrap_mode = Some(TextWrapMode::Truncate);
+        let mut picked = source.clone();
+        ScrollArea::vertical().max_height((screen.height() - 160.0).min(500.0)).show(ui, |ui| {
+            target_menu(ui, &mut picked, targets);
+        });
+        if picked != *source {
+            action = TitlebarAction::Capture(picked);
+        }
+    });
+    if !ui.memory(|m| m.is_popup_open(menu)) {
+        let blocked = status.elevated_target.as_deref();
+        let tip = match blocked.filter(|_| daemon_online && !status.daemon_elevated) {
+            Some(app) => format!(
+                "Windows blocks hotkeys while {app} runs as Administrator. \
+                 Click to change source, or restart Metal TV as Administrator."
+            ),
+            None => "Choose what to capture".to_string(),
+        };
+        pill.on_hover_text(tip);
+    }
+    action
+}
+
+/// What the title bar shows to the left of its drag area.
+pub enum TitlebarPage<'a> {
+    /// Before there are any clips, so there's nothing to filter or search.
+    Empty,
+    Library(&'a mut LibraryFilterState),
+    Clip,
+    Settings,
+}
+
+pub const TITLEBAR_H: f32 = 48.0;
+
+/// One of the words that pick what the library shows.
+fn tab(ui: &mut Ui, label: &str, active: bool, quiet: Color32) -> bool {
+    let g = fit_text(ui, label, FontId::proportional(14.0), TEXT_PRIMARY, f32::INFINITY);
+    let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + 18.0, 28.0), Sense::click());
+    resp.widget_info(|| WidgetInfo::selected(WidgetType::RadioButton, true, active, label));
+    let color = if active || resp.hovered() || resp.has_focus() { TEXT_PRIMARY } else { quiet };
+    let g = fit_text(ui, label, FontId::proportional(14.0), color, f32::INFINITY);
+    paint_text_left(ui, g, rect.left() + 9.0, rect.center().y);
+    if active {
+        let y = rect.bottom() - 2.0;
+        let line = Rect::from_min_max(egui::pos2(rect.left() + 9.0, y), rect.max - vec2(9.0, 0.0));
+        ui.painter().rect_filled(line, 0.0, TEXT_PRIMARY);
+    }
+    paint_focus(ui, &resp, rect);
+    resp.clicked()
+}
+
+/// The search field, or the icon that opens it.
+fn search(ui: &mut Ui, filter: &mut LibraryFilterState, color: Color32) {
+    if !filter.searching && filter.search_query.is_empty() {
+        if ghost_icon_button(ui, VectorIcon::Search, 28.0, color, BG_HOVER, "Search").clicked() {
+            filter.searching = true;
+            ui.memory_mut(|m| m.request_focus(egui::Id::new(SEARCH_FIELD)));
+        }
+        return;
+    }
+    let field = search_box(ui, &mut filter.search_query, (ui.available_width() - 40.0).clamp(120.0, 260.0));
+    if field.lost_focus() {
+        filter.searching = false;
+        if ui.input(|i| i.key_pressed(Key::Escape)) {
+            filter.search_query.clear();
+        }
+    }
+}
+
+/// The line over the top of every screen.
+pub fn show_titlebar(
+    ui: &mut Ui,
+    ctx: &egui::Context,
+    status: &CaptureStatus,
+    daemon_online: bool,
     page: TitlebarPage<'_>,
 ) -> TitlebarAction {
     let mut action = TitlebarAction::None;
-    // Gear, optional trash, window controls and a little room to drag.
     let webcam_on = daemon_online && status.webcam == WebcamStatus::On;
-    let reserved_right = if webcam_on { 256.0 } else { 230.0 };
+    let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), TITLEBAR_H), Sense::hover());
+    let dark = match &page {
+        TitlebarPage::Library(filter) => filter.bar_shade,
+        TitlebarPage::Clip => 0.0,
+        TitlebarPage::Empty | TitlebarPage::Settings => 1.0,
+    };
+    let on_picture = dark < 1.0;
+    ui.painter().rect_filled(bar, 0.0, BG_CANVAS.gamma_multiply(dark));
+    if on_picture {
+        // White lines have to be seen on a white sky, too.
+        let shade = bar.with_max_y(bar.bottom() + 36.0);
+        let painter = ui.painter().with_clip_rect(shade);
+        paint_fade(&painter, shade, Color32::from_black_alpha(200), Color32::TRANSPARENT, false);
+    }
+    let quiet = if on_picture { TEXT_ON_PICTURE } else { TEXT_SECONDARY };
+    let inner = bar.shrink2(vec2(14.0, 10.0));
+    let mut bar_ui = ui.new_child(UiBuilder::new().max_rect(inner).layout(Layout::left_to_right(Align::Center)));
+    let ui = &mut bar_ui;
 
-    Frame::new()
-        .fill(BG_TITLEBAR)
-        .inner_margin(Margin::symmetric(14, 10))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.set_height(28.0);
+    let mut filter = None;
+    let on_settings = matches!(page, TitlebarPage::Settings);
+    match page {
+        TitlebarPage::Empty | TitlebarPage::Library(_) => {
+            // In line with the pictures below.
+            ui.add_space(if bar.width() < 1000.0 { 0.0 } else { 16.0 });
+            paint_brand_mark(ui, 26.0);
+            ui.add_space(4.0);
+        }
+        TitlebarPage::Clip | TitlebarPage::Settings => {
+            let back = Button::new(ButtonKind::Secondary, "Clips").icon(VectorIcon::BackArrow).height(28.0);
+            if ui.add(back).clicked() {
+                action = TitlebarAction::BackToLibrary;
+            }
+        }
+    }
+    if let TitlebarPage::Library(state) = page {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        for (kind, label) in [
+            (ClipTypeFilter::All, "All"),
+            (ClipTypeFilter::Clips, "Clips"),
+            (ClipTypeFilter::Sessions, "Sessions"),
+            (ClipTypeFilter::Exports, "Exports"),
+        ] {
+            if tab(ui, label, state.clip_type == kind, quiet) {
+                state.clip_type = kind;
+            }
+        }
+        ui.spacing_mut().item_spacing.x = 8.0;
+        filter = Some(state);
+    }
 
-                if matches!(page, TitlebarPage::Library) {
-                    paint_brand_mark(ui, 26.0);
-                    ui.label(
-                        RichText::new(APP_NAME.to_uppercase())
-                            .font(semibold(14.0))
-                            .color(TEXT_PRIMARY),
-                    );
-                    ui.add_space(8.0);
-                } else {
-                    let back = Button::new(ButtonKind::Secondary, "Library")
-                        .icon(VectorIcon::BackArrow)
-                        .height(28.0);
-                    if ui.add(back).clicked() {
-                        action = TitlebarAction::BackToLibrary;
-                    }
-                    ui.add_space(4.0);
-                }
+    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        let red = Color32::from_rgb(0xB4, 0x2B, 0x2B);
+        if ghost_icon_button(ui, VectorIcon::Close, 26.0, quiet, red, "Quit").clicked() {
+            action = TitlebarAction::Close;
+        }
+        let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+        let (icon, tip) = if maximized {
+            (VectorIcon::Restore, "Restore")
+        } else {
+            (VectorIcon::Maximize, "Maximize")
+        };
+        if ghost_icon_button(ui, icon, 26.0, quiet, BG_HOVER, tip).clicked() {
+            action = TitlebarAction::ToggleMaximize;
+        }
+        if ghost_icon_button(ui, VectorIcon::Minimize, 26.0, quiet, BG_HOVER, "Minimize").clicked() {
+            action = TitlebarAction::Minimize;
+        }
+        // Space keeps the window's own buttons apart from ours.
+        ui.add_space(6.0);
+        let gear = if on_settings { TEXT_PRIMARY } else { quiet };
+        if ghost_icon_button(ui, VectorIcon::SettingsGear, 28.0, gear, BG_HOVER, "Settings").clicked() {
+            action = TitlebarAction::OpenSettings;
+        }
+        if let Some(filter) = filter {
+            search(ui, filter, quiet);
+        }
 
-                let room = |ui: &Ui| (ui.available_width() - reserved_right).max(0.0);
-                match page {
-                    TitlebarPage::Clip { game, meta } => {
-                        let avail = room(ui);
-                        let game_w = (avail * 0.6).max(60.0).min(avail);
-                        if game_w > 0.0 {
-                            let g = fit_text(ui, game, semibold(15.0), TEXT_PRIMARY, game_w);
-                            let (r, _) = ui.allocate_exact_size(
-                                egui::vec2(g.size().x + 6.0, 28.0),
-                                egui::Sense::hover(),
-                            );
-                            paint_text_left(ui, g, r.left(), r.center().y);
-                        }
-                        let meta_w = room(ui);
-                        if meta_w >= 40.0 {
-                            let g = fit_text(ui, meta, mono(11.5), TEXT_SECONDARY, meta_w);
-                            let (r, _) = ui.allocate_exact_size(
-                                egui::vec2(g.size().x, 28.0),
-                                egui::Sense::hover(),
-                            );
-                            paint_text_left(ui, g, r.left(), r.center().y + 1.0);
-                        }
-                    }
-                    TitlebarPage::Settings | TitlebarPage::Library => {
-                        if matches!(page, TitlebarPage::Settings) {
-                            ui.label(
-                                RichText::new("Settings")
-                                    .font(semibold(15.0))
-                                    .color(TEXT_PRIMARY),
-                            );
-                            ui.add_space(8.0);
-                        }
-                        let (color, text) = format_status_pill(status, daemon_online, clip_hotkey);
-                        let max_w = room(ui).max(70.0);
-                        let pill = status_pill(ui, color, &text, max_w, true);
-                        let menu = ui.make_persistent_id("capture_menu");
-                        if pill.clicked() {
-                            ui.memory_mut(|m| m.toggle_popup(menu));
-                            if ui.memory(|m| m.is_popup_open(menu)) {
-                                action = TitlebarAction::RefreshTargets;
-                            }
-                        }
-                        let close = PopupCloseBehavior::CloseOnClick;
-                        popup_below_widget(ui, menu, &pill, close, |ui| {
-                            let menu_w = CAPTURE_MENU_W
-                                .min((ctx.screen_rect().width() - 32.0).max(200.0));
-                            ui.set_width(menu_w);
-                            ui.style_mut().wrap_mode = Some(TextWrapMode::Truncate);
-                            let mut picked = source.clone();
-                            ScrollArea::vertical().max_height(500.0).show(ui, |ui| {
-                                target_menu(ui, &mut picked, targets);
-                            });
-                            if picked != *source {
-                                action = TitlebarAction::Capture(picked);
-                            }
-                        });
-                        if !ui.memory(|m| m.is_popup_open(menu)) {
-                            let tip = if daemon_online && !status.daemon_elevated {
-                                if let Some(app) = status.elevated_target.as_deref() {
-                                    format!(
-                                        "Windows blocks hotkeys while {app} runs as Administrator. \
-                                         Click to change source, or restart Metal TV as Administrator."
-                                    )
-                                } else {
-                                    "Choose what to capture".to_string()
-                                }
-                            } else {
-                                "Choose what to capture".to_string()
-                            };
-                            pill.on_hover_text(tip);
-                        }
-                    }
-                }
-
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let close = ghost_icon_button(
-                        ui,
-                        VectorIcon::Close,
-                        26.0,
-                        TEXT_SECONDARY,
-                        egui::Color32::from_rgb(0xB4, 0x2B, 0x2B),
-                        "Quit",
-                    );
-                    if close.clicked() {
-                        action = TitlebarAction::Close;
-                    }
-                    let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
-                    let (icon, tip) = if maximized {
-                        (VectorIcon::Restore, "Restore")
-                    } else {
-                        (VectorIcon::Maximize, "Maximize")
-                    };
-                    if ghost_icon_button(ui, icon, 26.0, TEXT_SECONDARY, BG_HOVER, tip).clicked() {
-                        action = TitlebarAction::ToggleMaximize;
-                    }
-                    let min = ghost_icon_button(
-                        ui,
-                        VectorIcon::Minimize,
-                        26.0,
-                        TEXT_SECONDARY,
-                        BG_HOVER,
-                        "Minimize",
-                    );
-                    if min.clicked() {
-                        action = TitlebarAction::Minimize;
-                    }
-                    let divider_x = min.rect.left() - 7.0;
-                    ui.painter().vline(
-                        divider_x,
-                        min.rect.shrink(4.0).y_range(),
-                        Stroke::new(1.0_f32, BORDER_ACTIVE),
-                    );
-                    ui.add_space(6.0);
-                    let on_settings = matches!(page, TitlebarPage::Settings);
-                    if icon_button(ui, VectorIcon::SettingsGear, 28.0, on_settings, "Settings")
-                        .clicked()
-                    {
-                        action = TitlebarAction::OpenSettings;
-                    }
-                    if matches!(page, TitlebarPage::Clip { .. })
-                        && icon_button(ui, VectorIcon::Trash, 28.0, false, "Delete clip").clicked()
-                    {
-                        action = TitlebarAction::DeleteClip;
-                    }
-
-                    // Only the empty space between left and right items moves the window.
-                    let drag_w = ui.available_width().max(0.0);
-                    if drag_w > 4.0 {
-                        let (area, drag) = ui.allocate_exact_size(
-                            egui::vec2(drag_w, 28.0),
-                            egui::Sense::click_and_drag(),
-                        );
-                        if drag.double_clicked() {
-                            action = TitlebarAction::ToggleMaximize;
-                        } else if drag.drag_started() {
-                            ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
-                        }
-                        if webcam_on {
-                            // On top of the drag area, which still gets clicks and drags here.
-                            let rect = egui::Rect::from_center_size(
-                                area.right_center() - egui::vec2(11.0, 0.0),
-                                egui::vec2(18.0, 18.0),
-                            );
-                            let icon = ui.interact(rect, ui.id().with("webcam"), egui::Sense::hover());
-                            icon.widget_info(|| {
-                                egui::WidgetInfo::labeled(egui::WidgetType::Label, true, WEBCAM_ON)
-                            });
-                            paint_icon(ui.painter(), rect, VectorIcon::Webcam, TEXT_PRIMARY);
-                            icon.on_hover_text(WEBCAM_ON);
-                        }
-                    }
-                });
-            });
-        });
+        // Only the empty space between left and right items moves the window.
+        let drag_w = ui.available_width().max(0.0);
+        if drag_w > 4.0 {
+            let (area, drag) = ui.allocate_exact_size(vec2(drag_w, 28.0), Sense::click_and_drag());
+            if drag.double_clicked() {
+                action = TitlebarAction::ToggleMaximize;
+            } else if drag.drag_started() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+            }
+            if webcam_on {
+                // On top of the drag area, which still gets clicks and drags here.
+                let rect = Rect::from_center_size(area.right_center() - vec2(11.0, 0.0), vec2(18.0, 18.0));
+                let icon = ui.interact(rect, ui.id().with("webcam"), Sense::hover());
+                icon.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, WEBCAM_ON));
+                paint_icon(ui.painter(), rect, VectorIcon::Webcam, TEXT_PRIMARY);
+                icon.on_hover_text(WEBCAM_ON);
+            }
+        }
+    });
 
     action
 }

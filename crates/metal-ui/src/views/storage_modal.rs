@@ -1,9 +1,9 @@
 use crate::icons::VectorIcon;
 use crate::theme::{
-    format_bytes, mono, semibold, STATUS_DANGER, TEXT_PRIMARY, TEXT_SECONDARY,
+    format_bytes, mono, BG_CONTROL, STATUS_DANGER, TEXT_SECONDARY,
 };
 use crate::widgets::{
-    elide_middle, form_row, hint, modal, primary_button, secondary_button, toggle, Button,
+    dialog_title, elide_middle, flush_left, form_row, hint, modal, primary_button, secondary_button, toggle, Button,
     ButtonKind,
 };
 use egui::RichText;
@@ -27,10 +27,10 @@ pub fn show_storage_modal(
 ) -> StorageModalAction {
     let (mut action, dismissed) = modal(ctx, "storage_modal", 440.0, |ui| {
         let mut action = StorageModalAction::None;
-        ui.label(RichText::new("Storage").font(semibold(18.0)).color(TEXT_PRIMARY));
+        dialog_title(ui, "Storage");
         let noun = if clip_count == 1 { "clip" } else { "clips" };
         ui.label(
-            RichText::new(format!("{clip_count} {noun} • {} used", format_bytes(used_bytes)))
+            RichText::new(format!("{clip_count} {noun}, {} used", format_bytes(used_bytes)))
                 .color(TEXT_SECONDARY),
         );
         ui.label(
@@ -48,6 +48,8 @@ pub fn show_storage_modal(
             }
             if let Some(gb) = cap_gb.as_mut() {
                 ui.add_space(6.0);
+                // Plain text wouldn't show that it can be changed.
+                ui.visuals_mut().widgets.inactive.weak_bg_fill = BG_CONTROL;
                 ui.add(egui::DragValue::new(gb).range(1..=2000).suffix(" GB"));
             }
         });
@@ -73,7 +75,7 @@ pub fn show_storage_modal(
         }
 
         ui.add_space(14.0);
-        ui.horizontal(|ui| {
+        flush_left(ui, 12.0, |ui| {
             let open = Button::new(ButtonKind::Secondary, "Open Folder").icon(VectorIcon::Folder);
             if ui.add(open).clicked() {
                 action = StorageModalAction::OpenFolder;

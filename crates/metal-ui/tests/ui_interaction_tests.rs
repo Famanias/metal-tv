@@ -100,16 +100,19 @@ fn library_clip_card_and_filters_are_clickable() {
     run_frame(&ctx, &mut app, vec![]);
     assert!(!app.clips.is_empty());
 
-    // Click "Sessions" filter button in toolbar (~x=395, y=77)
-    click_at(&ctx, &mut app, Pos2::new(395.0, 77.0));
+    // Click "Sessions" in the title bar
+    click_at(&ctx, &mut app, Pos2::new(189.0, 25.0));
     assert_eq!(app.filter.clip_type, ClipTypeFilter::Sessions);
 
-    // Click "All" filter button (~x=287, y=77)
-    click_at(&ctx, &mut app, Pos2::new(287.0, 77.0));
+    click_at(&ctx, &mut app, Pos2::new(126.0, 25.0));
+    assert_eq!(app.filter.clip_type, ClipTypeFilter::Clips);
+
+    // Click "All"
+    click_at(&ctx, &mut app, Pos2::new(84.0, 25.0));
     assert_eq!(app.filter.clip_type, ClipTypeFilter::All);
 
-    // Click first clip card thumbnail (~x=200, y=220)
-    click_at(&ctx, &mut app, Pos2::new(200.0, 220.0));
+    // Click the first clip below the big picture
+    click_at(&ctx, &mut app, Pos2::new(120.0, 560.0));
     assert!(
         matches!(app.route, ActiveRoute::Viewer(_)),
         "Clicking a clip card should open Viewer"
@@ -129,7 +132,7 @@ fn viewer_prep_share_and_close_are_clickable() {
     run_frame(&ctx, &mut app, vec![]);
     assert!(!app.show_prep_share);
 
-    // Click "Prep & Share" amber button (bottom-right of viewer card: ~x=1205, y=675)
+    // Click the amber "Share" button (lower right: ~x=1213, y=688)
     // Open via state check after clicking across the button area
     for y in [655.0_f32, 670.0, 685.0, 700.0, 715.0] {
         if app.show_prep_share {
@@ -139,7 +142,7 @@ fn viewer_prep_share_and_close_are_clickable() {
     }
     assert!(
         app.show_prep_share,
-        "Clicking Prep & Share button in viewer should open Prep & Share modal"
+        "Clicking Share in the viewer should open the Share panel"
     );
 }
 
@@ -152,11 +155,11 @@ fn titlebar_click_with_drag_jitter_and_library_footer_and_settings_rail_work() {
     apply_theme(&ctx);
     run_frame(&ctx, &mut app, vec![]);
 
-    // 1. Click library card FOOTER (y=365 is below the 16:9 thumbnail)
-    click_at(&ctx, &mut app, Pos2::new(120.0, 365.0));
+    // 1. Click the title of the first card (its lower left corner)
+    click_at(&ctx, &mut app, Pos2::new(80.0, 640.0));
     assert!(
         matches!(app.route, ActiveRoute::Viewer(_)),
-        "Clicking the clip card footer should open Viewer"
+        "Clicking the title on a clip card should open Viewer"
     );
 
     // 2. Click Settings gear with 2px pointer jitter between press and release
@@ -195,8 +198,8 @@ fn titlebar_click_with_drag_jitter_and_library_footer_and_settings_rail_work() {
         "2px jitter on Settings gear must still click Settings"
     );
 
-    // 3. Click left-rail "Audio Tracks" tab in Settings (~x=90, y=120)
-    click_at(&ctx, &mut app, Pos2::new(90.0, 120.0));
+    // 3. Click left-rail "Sound" tab in Settings (~x=90, y=173)
+    click_at(&ctx, &mut app, Pos2::new(90.0, 173.0));
     assert_eq!(
         app.settings_ui.active_section,
         SettingsSection::AudioTracks
@@ -225,40 +228,19 @@ fn settings_left_rail_tabs_switch_sections_and_browse_triggers_picker_hook() {
     run_frame(&ctx, &mut app, vec![]);
     assert_eq!(app.settings_ui.active_section, SettingsSection::CaptureVideo);
 
-    // Click Audio Tracks
-    click_at(&ctx, &mut app, Pos2::new(90.0, 120.0));
+    // Click Sound
+    click_at(&ctx, &mut app, Pos2::new(90.0, 173.0));
     assert_eq!(app.settings_ui.active_section, SettingsSection::AudioTracks);
 
-    // Click Hotkeys (next rail row below Audio Tracks)
-    for y in [156.0_f32, 162.0, 168.0, 174.0] {
-        if app.settings_ui.active_section == SettingsSection::Hotkeys {
-            break;
-        }
-        click_at(&ctx, &mut app, Pos2::new(90.0, y));
-    }
+    // Click Hotkeys, then Storage, each one row further down
+    click_at(&ctx, &mut app, Pos2::new(90.0, 248.0));
     assert_eq!(app.settings_ui.active_section, SettingsSection::Hotkeys);
-
-    // Click Storage (next rail row below Hotkeys)
-    for y in [194.0_f32, 202.0, 210.0, 218.0] {
-        if app.settings_ui.active_section == SettingsSection::Storage {
-            break;
-        }
-        click_at(&ctx, &mut app, Pos2::new(90.0, y));
-    }
+    click_at(&ctx, &mut app, Pos2::new(90.0, 323.0));
     assert_eq!(app.settings_ui.active_section, SettingsSection::Storage);
 
-    // Click Browse button on Storage card (right end of the Save Folder row)
-    for x in (940..=1020).step_by(20) {
-        if *hook_called.lock().unwrap() {
-            break;
-        }
-        for y in [114.0_f32, 124.0, 134.0, 144.0] {
-            if *hook_called.lock().unwrap() {
-                break;
-            }
-            click_at(&ctx, &mut app, Pos2::new(x as f32, y));
-        }
-    }
+    // Click Browse, at the right end of the Save Folder row
+    let browse = find_text_center(&ctx, &mut app, "Browse").expect("Browse should render");
+    click_at(&ctx, &mut app, browse);
     assert!(
         *hook_called.lock().unwrap(),
         "Clicking Browse on Storage tab must trigger folder picker hook"
@@ -554,7 +536,7 @@ fn deleting_a_clip_requires_confirmation() {
     let (ctx, mut app) = open_first_clip(dir.path());
     let file = app.clips[0].file_path.clone();
     let count = app.clips.len();
-    let trash = Pos2::new(1108.0, 24.0);
+    let trash = Pos2::new(73.0, 541.0);
 
     click_at(&ctx, &mut app, trash);
     assert!(app.pending_delete.is_some(), "Trash should ask first");
@@ -581,13 +563,13 @@ fn deleting_a_clip_requires_confirmation() {
 fn trim_handle_stays_grabbed_through_a_fast_drag() {
     let dir = tempdir().unwrap();
     let (ctx, mut app) = open_first_clip(dir.path());
-    let y = 558.0;
+    let y = 605.0;
 
     // One large jump per frame: the pointer is nowhere near the handle by the second frame.
     drag(
         &ctx,
         &mut app,
-        &[Pos2::new(29.0, y), Pos2::new(300.0, y), Pos2::new(640.0, y)],
+        &[Pos2::new(38.0, y), Pos2::new(300.0, y), Pos2::new(640.0, y)],
     );
     let v = app.viewer.as_ref().unwrap();
     assert!(
@@ -615,9 +597,9 @@ fn clicking_the_timeline_seeks_and_exports_keep_only_their_own_bookmarks() {
     use metal_ui::editing::events_in;
     let dir = tempdir().unwrap();
     let (ctx, mut app) = open_first_clip(dir.path());
-    // The first clip is 120 s with a bookmark at 30 s. The strip runs from x=34 to x=1246.
-    let x = 34.0 + (1246.0 - 34.0) * 0.25;
-    click_at(&ctx, &mut app, Pos2::new(x + 5.0, 550.0));
+    // The first clip is 120 s with a bookmark at 30 s. The strip runs from x=32 to x=1248.
+    let x = 32.0 + (1248.0 - 32.0) * 0.25;
+    click_at(&ctx, &mut app, Pos2::new(x + 5.0, 590.0));
     assert!((app.viewer.as_ref().unwrap().playhead_secs - 30.5).abs() < 0.3);
 
     let clip = &app.clips[0];
@@ -638,13 +620,10 @@ fn settings_with_a_duplicate_hotkey_are_not_saved() {
     let ctx = egui::Context::default();
     apply_theme(&ctx);
     let save = |app: &mut MetalApp| {
-        for y in (250..=460).step_by(8) {
-            if app.settings_ui.feedback_message.is_some() {
-                break;
-            }
-            click_at(&ctx, app, Pos2::new(290.0, y as f32));
-        }
-        app.settings_ui.feedback_message.take().expect("Save Settings was not found")
+        run_frame(&ctx, app, vec![]);
+        let button = find_text_center(&ctx, app, "Save Settings").expect("Save Settings was not found");
+        click_at(&ctx, app, button);
+        app.settings_ui.feedback_message.take().expect("Save Settings did nothing")
     };
     assert!(save(&mut app).starts_with("Not saved: F8 is used for both"));
     assert!(!app.config_path.exists());
@@ -673,18 +652,12 @@ fn the_status_opens_a_menu_that_changes_only_the_capture_target() {
     apply_theme(&ctx);
     run_frame(&ctx, &mut app, vec![]);
 
-    click_at(&ctx, &mut app, Pos2::new(200.0, 24.0));
+    let status = find_text_center(&ctx, &mut app, "Recorder is offline").expect("no status");
+    click_at(&ctx, &mut app, status);
     assert!(ctx.memory(|m| m.any_popup_open()));
     assert_eq!(app.config.capture_source, CaptureSource::Auto, "only opened so far");
-    // Where the window's row is, whatever is above it.
-    let row = (40..300).step_by(8).find(|y| {
-        click_at(&ctx, &mut app, Pos2::new(260.0, *y as f32));
-        if !ctx.memory(|m| m.any_popup_open()) && app.config.capture_source == CaptureSource::Auto {
-            click_at(&ctx, &mut app, Pos2::new(200.0, 24.0));
-        }
-        app.config.capture_source != CaptureSource::Auto
-    });
-    assert!(row.is_some(), "the window can't be picked");
+    let row = find_text_center(&ctx, &mut app, "Brave — brave.exe").expect("the window isn't listed");
+    click_at(&ctx, &mut app, row);
     let picked = CaptureSource::Window { hwnd: 42, title: "Brave".into(), exe: "brave.exe".into() };
     assert_eq!(app.config.capture_source, picked);
     assert!(!ctx.memory(|m| m.any_popup_open()), "it closes once something is picked");
@@ -807,7 +780,7 @@ fn audio_tracks_voice_app_and_microphone_pickers_select_and_save() {
     // Open the Input Device dropdown (it renders on the row labeled "Input Device") and pick headset mic.
     let input_row =
         find_text_center(&ctx, &mut app, "Input Device").expect("Input Device row should render");
-    click_at(&ctx, &mut app, Pos2::new(input_row.x + 250.0, input_row.y));
+    click_at(&ctx, &mut app, Pos2::new(1170.0, input_row.y));
     assert!(ctx.memory(|m| m.any_popup_open()), "Input Device dropdown should open");
     assert!(
         find_text_center(&ctx, &mut app, "USB Condenser Mic • Default").is_some(),
@@ -819,21 +792,18 @@ fn audio_tracks_voice_app_and_microphone_pickers_select_and_save() {
     assert_eq!(app.config.mic_device_id.as_deref(), Some("mic-headset"));
     assert_eq!(app.config.mic_device_name.as_deref(), Some("Wireless Headset Mic"));
 
-    // Scroll Settings down so Save Settings is inside the 760px viewport, then save.
-    scroll_at(&ctx, &mut app, Pos2::new(500.0, 400.0), -600.0);
     let save_btn = find_text_center(&ctx, &mut app, "Save Settings")
-        .expect("Save Settings button should be visible after scrolling");
+        .expect("Save Settings button should always be visible");
     click_at(&ctx, &mut app, save_btn);
     let saved = AppConfig::load_or_default(&app.config_path).unwrap();
     assert_eq!(saved.voice_app.as_deref(), Some("Zoom.exe"));
     assert_eq!(saved.mic_device_id.as_deref(), Some("mic-headset"));
     assert_eq!(saved.mic_device_name.as_deref(), Some("Wireless Headset Mic"));
 
-    // Scroll back up to Input Device and switch back to Windows Default Input.
-    scroll_at(&ctx, &mut app, Pos2::new(500.0, 400.0), 600.0);
+    // Switch back to Windows Default Input.
     let input_row =
         find_text_center(&ctx, &mut app, "Input Device").expect("Input Device row should render");
-    click_at(&ctx, &mut app, Pos2::new(input_row.x + 250.0, input_row.y));
+    click_at(&ctx, &mut app, Pos2::new(1170.0, input_row.y));
     assert!(ctx.memory(|m| m.any_popup_open()));
     let default_item = find_text_center(&ctx, &mut app, "Windows Default Input")
         .expect("Windows Default Input should be in dropdown");
@@ -960,7 +930,7 @@ fn audio_tracks_mic_test_records_plays_back_replays_and_auto_stops() {
     // 4. Switching Input Device stops playback and clears the old microphone's recording.
     let input_row =
         find_text_center(&ctx, &mut app, "Input Device").expect("Input Device row should render");
-    click_at(&ctx, &mut app, Pos2::new(input_row.x + 250.0, input_row.y));
+    click_at(&ctx, &mut app, Pos2::new(1170.0, input_row.y));
     let headset_item = find_text_center(&ctx, &mut app, "Wireless Headset Mic")
         .expect("Headset mic should be in dropdown");
     click_at(&ctx, &mut app, headset_item);
@@ -1101,6 +1071,33 @@ fn borderless_window_resize_handles_all_corners_and_edges_unless_maximized() {
         );
     }
 
+    // The big picture and the video touch the edges of the window, but don't get in the way there.
+    seed_qa_clips(dir.path()).unwrap();
+    app.refresh_library();
+    for viewer in [false, true] {
+        if viewer {
+            let id = app.clips[0].id.clone();
+            app.open_clip_viewer(&id);
+        }
+        run_frame_sized(&ctx, &mut app, size, false, vec![]);
+        for (pos, direction) in [
+            (Pos2::new(1278.0, 300.0), ResizeDirection::East),
+            (Pos2::new(2.0, 300.0), ResizeDirection::West),
+            (Pos2::new(640.0, 2.0), ResizeDirection::North),
+        ] {
+            let button = |pressed| Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            run_frame_sized(&ctx, &mut app, size, false, vec![Event::PointerMoved(pos)]);
+            let press = run_frame_sized(&ctx, &mut app, size, false, vec![button(true)]);
+            assert!(viewport_commands(&press).contains(&ViewportCommand::BeginResize(direction)), "{pos:?}");
+            run_frame_sized(&ctx, &mut app, size, false, vec![button(false)]);
+        }
+    }
+
     // Maximized window must NOT emit BeginResize or resize cursors on corners/edges.
     for (pos, _) in probes {
         let out = run_frame_sized(
@@ -1199,7 +1196,7 @@ fn all_views_render_cleanly_at_min_size_and_ultrawide() {
         let out = run_frame_sized(&ctx, &mut app, size, false, vec![]);
         assert!(!out.shapes.is_empty());
 
-        // Viewer: trim, edit, blur, and Prep & Share modal
+        // Viewer: trim, edit, blur, and the Share panel
         let first_id = app.clips[0].id.clone();
         app.open_clip_viewer(&first_id);
         if let Some(vs) = app.viewer.as_mut() {
@@ -1310,12 +1307,14 @@ fn the_webcam_is_placed_by_dragging_and_with_the_arrow_keys() {
 fn the_webcam_switch_needs_a_camera_only_to_turn_on() {
     let dir = tempdir().unwrap();
     let (ctx, mut app) = open_webcam_settings(dir.path(), false);
+    // The switch is above the picture.
+    scroll_at(&ctx, &mut app, Pos2::new(700.0, 500.0), 200.0);
     let switch = |ctx: &egui::Context, app: &mut MetalApp| {
         // Turning it off made the page shorter, which takes a frame to settle.
         run_frame(ctx, app, vec![]);
         let row = find_text_center(ctx, app, "Record Webcam").expect("no switch");
-        // Right-aligned in the card, which ends 820 points into the page.
-        let x = (900..1100).step_by(8).map(|x| x as f32);
+        // At the right end of its row.
+        let x = (1100..1250).step_by(8).map(|x| x as f32);
         let was = app.config.webcam_enabled;
         for x in x {
             click_at(ctx, app, Pos2::new(x, row.y));
