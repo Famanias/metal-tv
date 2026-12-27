@@ -12,3 +12,4 @@ pub mod models;
 pub mod sanitize;
 pub mod share;
 pub mod traits;
+pub mod webcam;

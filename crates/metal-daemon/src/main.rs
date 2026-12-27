@@ -329,6 +329,7 @@ fn main() {
                         spawn_toast(&st.config, "Recording Didn't Start", &e, key, true);
                     }
                 }
+                DaemonEvent::Hotkey(HotkeyAction::ToggleWebcam) => {}
                 DaemonEvent::SaveFinished { replay, error } => {
                     st.finish_save(replay, error);
                     st.sync_state();

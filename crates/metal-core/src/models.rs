@@ -267,6 +267,31 @@ pub struct CaptureTargets {
     pub microphones: Vec<AudioDeviceTarget>,
     #[serde(default)]
     pub voice_apps: Vec<VoiceAppTarget>,
+    #[serde(default)]
+    pub webcams: Vec<WebcamTarget>,
+}
+
+/// A camera that can be picked.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WebcamTarget {
+    pub id: String,
+    pub name: String,
+}
+
+/// What the webcam is doing right now.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", content = "why", rename_all = "snake_case")]
+pub enum WebcamStatus {
+    /// Off in Settings, or nothing is being captured. The camera is closed.
+    #[default]
+    Off,
+    /// Turned off with the hotkey. The camera is closed.
+    Paused,
+    Starting,
+    /// The camera is open and gets recorded.
+    On,
+    /// It can't be recorded, and why. Capture goes on without it, and it's tried again.
+    Problem(String),
 }
 
 /// Whether the microphone is being recorded at this moment.
@@ -399,6 +424,8 @@ pub struct CaptureStatus {
     /// standard user (Windows UIPI). `None` when the recorder is elevated or nothing blocks keys.
     #[serde(default)]
     pub elevated_target: Option<String>,
+    #[serde(default)]
+    pub webcam: WebcamStatus,
 }
 
 impl Default for CaptureStatus {
@@ -422,6 +449,7 @@ impl Default for CaptureStatus {
             waiting_for: None,
             library_version: 0,
             hotkey_errors: Vec::new(),
+            webcam: WebcamStatus::Off,
             bookmarks: 0,
             mic: MicState::Off,
             mic_db: None,

@@ -1,4 +1,5 @@
 use crate::brand::{APPDATA_DIR_NAME, SAVE_DIR_NAME};
+use crate::webcam::WebcamSpot;
 use crate::models::{CaptureSource, EncoderKind, ResolutionPreset};
 use crate::share::ShareConfig;
 use serde::{Deserialize, Serialize};
@@ -160,6 +161,16 @@ pub struct AppConfig {
     pub drive_videos_only: bool,
     /// New clips upload to Google Drive by themselves only once they're favorites.
     pub drive_favorites_only: bool,
+    /// Records the webcam into clips and recordings.
+    pub webcam_enabled: bool,
+    /// Windows' ID of the chosen camera; `None` uses the first one.
+    pub webcam_device_id: Option<String>,
+    /// Name of the chosen camera, shown while it's unplugged.
+    pub webcam_device_name: Option<String>,
+    pub webcam_spot: WebcamSpot,
+    pub webcam_in_screenshots: bool,
+    /// Turns the webcam off and on while playing. Empty is off.
+    pub webcam_hotkey: String,
 }
 
 impl Default for AppConfig {
@@ -214,6 +225,12 @@ impl Default for AppConfig {
             check_for_updates: true,
             drive_videos_only: false,
             drive_favorites_only: false,
+            webcam_enabled: false,
+            webcam_device_id: None,
+            webcam_device_name: None,
+            webcam_spot: WebcamSpot::default(),
+            webcam_in_screenshots: false,
+            webcam_hotkey: String::new(),
         }
     }
 }

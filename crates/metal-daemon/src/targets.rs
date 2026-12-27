@@ -371,6 +371,7 @@ pub fn enumerate_targets(detector: &GameDetector) -> CaptureTargets {
         displays,
         microphones,
         voice_apps,
+        webcams: crate::camera::list_cameras(),
     }
 }
 

@@ -10,15 +10,17 @@ pub enum HotkeyAction {
     Bookmark,
     Screenshot,
     SaveGif,
+    ToggleWebcam,
 }
 
 impl HotkeyAction {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::SaveClip,
         Self::ToggleRecording,
         Self::Bookmark,
         Self::Screenshot,
         Self::SaveGif,
+        Self::ToggleWebcam,
     ];
 
     pub fn label(self) -> &'static str {
@@ -28,6 +30,7 @@ impl HotkeyAction {
             Self::Bookmark => "Add Bookmark",
             Self::Screenshot => "Take Screenshot",
             Self::SaveGif => "Save GIF",
+            Self::ToggleWebcam => "Turn Webcam Off / On",
         }
     }
 
@@ -38,6 +41,7 @@ impl HotkeyAction {
             Self::Bookmark => &config.bookmark_hotkey,
             Self::Screenshot => &config.screenshot_hotkey,
             Self::SaveGif => &config.gif_hotkey,
+            Self::ToggleWebcam => &config.webcam_hotkey,
         }
     }
 
@@ -48,6 +52,7 @@ impl HotkeyAction {
             Self::Bookmark => &mut config.bookmark_hotkey,
             Self::Screenshot => &mut config.screenshot_hotkey,
             Self::SaveGif => &mut config.gif_hotkey,
+            Self::ToggleWebcam => &mut config.webcam_hotkey,
         }
     }
 }

@@ -449,3 +449,26 @@ fn capture_status_elevation_fields_are_backwards_compatible() {
     assert!(!decoded.daemon_elevated);
     assert_eq!(decoded.elevated_target.as_deref(), Some("Marvel Rivals"));
 }
+
+#[test]
+fn the_webcam_always_fits_on_the_picture() {
+    use metal_core::webcam::WebcamSpot;
+    let hd = (1920, 1080);
+    let cam = (1280, 720);
+    assert_eq!(WebcamSpot::default().place(hd, cam), (1440, 810, 480, 270));
+    let spot = |x, y, width| WebcamSpot { x, y, width };
+    assert_eq!(spot(0.0, 0.0, 0.25).place(hd, cam), (0, 0, 480, 270));
+    assert_eq!(spot(0.5, 0.5, 0.25).place(hd, cam), (720, 405, 480, 270));
+    assert_eq!(spot(0.0, 1.0, 0.25).place(hd, (640, 480)), (0, 720, 480, 360), "keeps its shape");
+    for bad in [spot(-3.0, 9.0, 50.0), spot(f32::NAN, f32::INFINITY, f32::NAN)] {
+        for frame in [hd, (160, 90), (1080, 1920), (64, 2000), (1, 1)] {
+            for cam in [cam, (480, 640), (0, 0)] {
+                let (x, y, w, h) = bad.place(frame, cam);
+                assert!(w > 0 && h > 0 && x + w <= frame.0 && y + h <= frame.1);
+            }
+        }
+    }
+    // Settings from before the webcam.
+    let old: AppConfig = toml::from_str("fps = 30").unwrap();
+    assert!(!old.webcam_enabled && !old.webcam_in_screenshots);
+}
