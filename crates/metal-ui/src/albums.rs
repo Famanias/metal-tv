@@ -87,13 +87,15 @@ fn sync(dir: &Path, wanted: &Links) -> windows::core::Result<()> {
 
 fn sync_here(dir: &Path, wanted: &Links) -> windows::core::Result<()> {
     let key = |path: &Path| path.to_string_lossy().to_lowercase();
-    let targets: BTreeMap<String, String> = wanted.iter().map(|(l, v)| (key(l), key(v))).collect();
+    // One place can be written in several ways, such as `C:\Users\RUNNER~1`.
+    let place = |video: &Path| key(&std::fs::canonicalize(video).unwrap_or_else(|_| video.into()));
+    let targets: BTreeMap<String, String> = wanted.iter().map(|(l, v)| (key(l), place(v))).collect();
     let folders = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path());
     for folder in folders.filter(|p| p.is_dir()) {
         let mut removed = false;
         for link in std::fs::read_dir(&folder).into_iter().flatten().flatten().map(|e| e.path()) {
             let Some(target) = our_target(&link) else { continue };
-            if targets.get(&key(&link)) != Some(&key(&target)) {
+            if targets.get(&key(&link)) != Some(&place(&target)) {
                 removed |= std::fs::remove_file(&link).is_ok();
             }
         }
@@ -182,9 +184,13 @@ mod tests {
         );
         let target = |link: &str| {
             unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap() };
-            our_target(&dir.join(link))
+            std::fs::canonicalize(our_target(&dir.join(link)).unwrap()).unwrap()
         };
-        assert_eq!(target("Freunde ❤ 東京/Ace_ 1_2.lnk"), Some(a.file_path.clone()));
+        assert_eq!(target("Freunde ❤ 東京/Ace_ 1_2.lnk"), std::fs::canonicalize(&a.file_path).unwrap());
+        let made = |link: &str| std::fs::metadata(dir.join(link)).unwrap().modified().unwrap();
+        let before = made("Best/Ace_ 1_2 (2).lnk");
+        update(&[b.clone(), a.clone()]);
+        assert_eq!(made("Best/Ace_ 1_2 (2).lnk"), before, "nothing changed, so it isn't made again");
 
         // Someone's own files stay, also a shortcut to the same clip.
         std::fs::write(dir.join("Best/notes.txt"), "mine").unwrap();
@@ -207,9 +213,11 @@ mod tests {
         assert!(dir.join("Empty").exists());
 
         // The video's file got another name.
-        a.file_path = root.path().join("Game").join("clutch.mp4");
+        let renamed = a.file_path.with_file_name("clutch.mp4");
+        std::fs::rename(&a.file_path, &renamed).unwrap();
+        a.file_path = renamed;
         update(&[b.clone(), a.clone()]);
-        assert_eq!(target("Best/Clutch.lnk"), Some(a.file_path.clone()));
+        assert_eq!(target("Best/Clutch.lnk"), std::fs::canonicalize(&a.file_path).unwrap());
 
         update(&[]);
         assert_eq!(files(&dir), ["Best/mine.lnk", "Best/notes.txt"]);
