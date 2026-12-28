@@ -130,13 +130,13 @@ switch ($Mode) {
         if (-not $chain) { throw "No frames of $Game. Check its name in Task Manager > Details." }
         $column = @('MsBetweenPresents', 'FrameTime') | Where-Object { $chain.Group[0].PSObject.Properties[$_] } | Select-Object -First 1
         if (-not $column) { throw 'This PresentMon has no frame time column that the script knows.' }
-        $times = @($chain.Group | ForEach-Object { Parse $_.$column } | Where-Object { $_ -gt 0 } | Sort-Object -Descending)
-        $slowest = $times | Select-Object -First ([Math]::Max(1, [Math]::Floor($times.Count / 100)))
+        $frameMs = @($chain.Group | ForEach-Object { Parse $_.$column } | Where-Object { $_ -gt 0 } | Sort-Object -Descending)
+        $slowest = $frameMs | Select-Object -First ([Math]::Max(1, [Math]::Floor($frameMs.Count / 100)))
         $row = [ordered]@{
             Time    = Get-Date -Format s
             App     = $App
-            Frames  = $times.Count
-            AvgFps  = Num (1000 / ($times | Measure-Object -Average).Average)
+            Frames  = $frameMs.Count
+            AvgFps  = Num (1000 / ($frameMs | Measure-Object -Average).Average)
             Low1Fps = Num (1000 / ($slowest | Measure-Object -Average).Average)
         }
         Save-Row 'runs.csv' (Join-Row $row $usage)
