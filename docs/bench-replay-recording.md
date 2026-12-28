@@ -4,13 +4,7 @@
 
 ## Why
 
-Instant replay and full recording don't share anything today:
-
-- `Engine::start_replay` and `Engine::start_recording` (`crates/metal-daemon/src/engine.rs`) each call `open_real_session`.
-- `open_real_session` makes a new `WgcCapture` and new audio captures every time.
-- `CaptureSession::start` (`crates/metal-daemon/src/recorder.rs`) then starts a new `ffmpeg.exe` with its own encoder.
-
-So with both on, the game is captured twice and encoded twice. That this costs about twice as much is **a guess until this has been run**. The code only shows that the work is done twice, not what it costs on your PC.
+Instant replay and full recording share one capture and one `ffmpeg.exe` (`Engine::capture` in `crates/metal-daemon/src/engine.rs`), so having both on should cost about as much as one of them. Up to version 0.4.4 each had its own, and the game was captured and encoded twice. How much sharing saves **hasn't been measured yet**. For versions up to 0.4.4, use the script as it was then: this one expects one encoder.
 
 ## Before you start
 
@@ -52,8 +46,8 @@ They go to a new folder in `%USERPROFILE%\metal-tv-benchmark`:
 
 ## Reading them
 
-- **Encoders running** should be 0, 1, 1 and 2. Any other number makes the run invalid.
-- To see what a state costs, subtract **neither**. If **both** minus **neither** is about the sum of **replay only** and **recording only** (each minus **neither**), the two don't share any cost.
+- **Encoders running** should be 0, 1, 1 and 1. Any other number makes the run invalid.
+- To see what a state costs, subtract **neither**. If **both** minus **neither** is about the sum of **replay only** and **recording only** (each minus **neither**), the two don't share any cost. If it's close to either one alone, they share nearly all of it.
 - Compare the difference with the range in brackets. If the ranges overlap, run more rounds before concluding anything.
 - An empty value or `n/a` means it couldn't be measured, not zero.
 - The measuring itself uses a little CPU, equally in all four states.

@@ -33,7 +33,7 @@
    $rec = Start-Process "$env:TEMP\metal-timing\release\metal-daemon.exe" --time-capture -PassThru
    ```
 
-4. Play for a minute with the game in front. Don't press F9: a recording runs beside the replay and logs its own lines.
+4. Play for a minute with the game in front. A recording uses the same capture as the replay, so pressing F9 adds no lines.
 5. Stop the recorder and show the results. Then open Metal TV as usual.
 
    ```powershell
