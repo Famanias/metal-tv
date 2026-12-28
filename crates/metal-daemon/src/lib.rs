@@ -1,4 +1,5 @@
 pub mod camera;
+pub mod capture_timing;
 pub mod engine;
 pub mod events;
 pub mod hud;
