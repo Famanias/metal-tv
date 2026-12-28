@@ -67,6 +67,14 @@ Use clips you can miss for tests that delete or rename.
   2. Set Windows' display scaling to 150%, then maximise the window. Do it on a 4K screen if you have one.
   - **Expect:** everything is sharp, nothing overlaps, and the window can still be resized at all four edges once it isn't maximised.
 
+- [ ] **A-Preview. A clip plays in its card**
+  1. In the library's grid, rest the mouse on a clip below the big picture for a second. Take one with a trim and a hidden part, too.
+  - **Expect:** it plays in its card without sound and starts over at the end. Only the part you kept plays, and what's hidden stays covered.
+  2. Move to another card, scroll, right-click a card, and click another program.
+  - **Expect:** the preview stops at once each time, and never plays while a menu is open or Metal TV isn't the window in use.
+  3. Keep a preview playing while a game runs on another screen.
+  - **Expect:** the game stays as smooth as before.
+
 ## B. Window and status
 
 - [ ] **B1. Choose what to capture**
@@ -103,6 +111,12 @@ Use clips you can miss for tests that delete or rename.
   1. Go to Settings > **Capture**, turn on **Start With Windows**, and click **Save Settings**.
   2. Sign out of Windows and in again.
   - **Expect:** the Metal TV icon is in the tray, and clicking it opens the app.
+
+- [ ] **B6. Shortcuts page**
+  1. Press **?**, close the page with Esc, and press F1. Then go to Settings > **Hotkeys** and click **All shortcuts**.
+  - **Expect:** the same page each time, with your own recorder keys under **While you play**. `?` also works on your keyboard's layout.
+  2. Try every key on it once.
+  - **Expect:** each does what the page says.
 
 ## C. In a real game
 
@@ -265,6 +279,36 @@ Set the capture target to **Auto-Detect Active Game Window** first (see B1).
   - **Expect:** "GIF copied. Paste it with Ctrl+V."
   2. Paste it into Discord.
   - **Expect:** it moves by itself.
+
+- [ ] **D8. Watch and trim with the keyboard**
+  1. Open a clip with sound. Press Space, the arrow keys, comma and period. Hold an arrow key down.
+  - **Expect:** play and pause, 5 seconds back or forward, and one frame at a time. Holding keeps skipping without the app getting stuck.
+  2. While it plays, press I, and a bit later O.
+  - **Expect:** the orange handles jump to those moments, and the part between them plays over and over.
+  3. Click in the note and type a sentence with spaces, commas and the letters i, o, p and f.
+  - **Expect:** the text appears, and nothing happens to the clip.
+
+- [ ] **D9. From clip to clip**
+  1. In the library, pick a game at **All games** and open the second clip. Press Page Down and Page Up, and click the arrows next to **Clips**.
+  - **Expect:** you go through the clips of that game in the library's order. At the first and last one, one arrow is grey and the key says so over the video.
+  2. Hide a part in one clip, press Page Down straight away, and go back to the library.
+  - **Expect:** the part is covered in that clip's picture.
+
+- [ ] **D10. Full screen**
+  1. Make the window a size of your own, not maximized. Open a clip and press F.
+  - **Expect:** only the video, over the whole screen and the taskbar, without a border or round corners. The controls and the mouse pointer go after 2 seconds and come back when you move the mouse.
+  2. Click once, then double-click.
+  - **Expect:** one click pauses. The double-click leaves full screen without pausing or playing in between, and the window is exactly where and as large as it was.
+  3. Maximize the window. Double-click the video, and press Esc.
+  - **Expect:** the window is maximized again, the clip is still open, and **Restore** gives the size from step 1.
+  4. Do step 3 on a second screen, if you have one, also with another display scaling.
+  - **Expect:** full screen opens on the screen the window is on.
+  5. Go into full screen, press Alt+F4, click **Confirm**, and open Metal TV again.
+  - **Expect:** a normal window, not full screen.
+
+- [ ] **D11. Save a picture**
+  1. Open a clip with a hidden part, pause, and press P.
+  - **Expect:** a message at the bottom with the file's name. **Show in folder** opens **Screenshots** in your clips folder with the picture selected. It's as large as the video, shows the same moment, and the hidden part is covered.
 
 ## E. Sharing
 
