@@ -17,6 +17,9 @@ const THUMBNAIL_SUFFIX: &str = ".thumb.jpg";
 const WAVEFORM_SUFFIX: &str = ".peaks";
 const EDIT_SUFFIX: &str = ".edit.json";
 
+/// Folder for screenshots inside the clips folder. The library only looks at videos.
+pub const SCREENSHOTS_DIR: &str = "Screenshots";
+
 /// Files kept beside a clip, named `<clip>.mp4<suffix>`. Delete and rename both work from this
 /// list, so a new kind of file only has to be added here.
 pub const COMPANION_SUFFIXES: [&str; 5] =

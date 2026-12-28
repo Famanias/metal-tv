@@ -9,7 +9,7 @@ use metal_core::models::AudioTrack;
 use metal_ffmpeg::discovery::FfmpegPaths;
 use metal_ffmpeg::job_object::JobObject;
 use metal_ffmpeg::preview::{
-    decode_single_frame_rgba, spawn_audio_preview, spawn_video_preview,
+    decode_single_frame_rgba, spawn_audio_preview, spawn_small_preview, spawn_video_preview,
 };
 use metal_ffmpeg::render::{fit, Picture, Size};
 use std::collections::{HashMap, VecDeque};
@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TryRecvError};
 use std::sync::Arc;
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Sizes to decode for. In steps, so that resizing the window doesn't start over all the time.
 const ROOMS: [Size; 4] = [(854, 480), (1280, 720), (1920, 1080), (2560, 1440)];
@@ -69,7 +69,7 @@ impl Timeline {
 
     /// Preview size, shaped like the export: the first part decides.
     pub fn canvas(&self) -> Size {
-        let room = (self.room.0.max(ROOMS[0].0), self.room.1.max(ROOMS[0].1));
+        let room = if self.room == (0, 0) { ROOMS[0] } else { self.room };
         let first = self.segments.first().and_then(|s| self.sources.get(&s.source));
         match (self.frame, first) {
             // Never larger than the video itself: that costs more and shows nothing more.
@@ -444,6 +444,86 @@ fn feed_sound(mut feed: Feed, timeline: &Timeline, gate: &Gate) {
     }
 }
 
+/// Enough to see what happens in a clip.
+const SMALL_FPS: u32 = 30;
+
+/// Plays a range over and over, small and without sound, in one low-priority FFmpeg at a time.
+/// Dropping it ends that at once.
+pub struct SilentLoop {
+    pictures: Receiver<ColorImage>,
+    job: Arc<JobObject>,
+}
+
+impl SilentLoop {
+    /// Calls `arrived` whenever there's a picture to show, and once it has ended.
+    pub fn start(
+        paths: FfmpegPaths,
+        timeline: Timeline,
+        range: (f64, f64),
+        arrived: impl Fn() + Send + 'static,
+    ) -> Option<Self> {
+        let job = Arc::new(JobObject::in_background().ok()?);
+        let (tx, pictures) = sync_channel(1);
+        let decodes_in = Arc::clone(&job);
+        std::thread::spawn(move || {
+            feed_silently(&paths, &decodes_in, Arc::new(timeline), range, &tx, &arrived);
+            drop(tx);
+            arrived();
+        });
+        Some(Self { pictures, job })
+    }
+
+    /// The next picture if it's due. `Disconnected` once there won't be any more.
+    pub fn poll(&self) -> Result<ColorImage, TryRecvError> {
+        self.pictures.try_recv()
+    }
+}
+
+impl Drop for SilentLoop {
+    fn drop(&mut self) {
+        self.job.stop();
+    }
+}
+
+fn feed_silently(
+    paths: &FfmpegPaths,
+    job: &JobObject,
+    timeline: Arc<Timeline>,
+    range: (f64, f64),
+    tx: &SyncSender<ColorImage>,
+    arrived: &impl Fn(),
+) {
+    let size = timeline.canvas();
+    let mut buf = vec![0u8; (size.0 * size.1 * 4) as usize];
+    let mut due = Instant::now();
+    let pieces = Pieces { timeline: Arc::clone(&timeline), at: range.0, range, looping: true };
+    for piece in pieces {
+        let Some(picture) = timeline.picture(&piece.source) else { return };
+        let picture = Picture { fps: SMALL_FPS, ..picture };
+        let spawned = spawn_small_preview(paths, job, &piece.source, piece.start, &picture);
+        let Ok((mut child, mut frames)) = spawned else { return };
+        let count = (piece.secs * f64::from(SMALL_FPS) - 0.01).ceil().max(1.0) as u32;
+        let mut shown = 0;
+        while shown < count && frames.read_exact(&mut buf).is_ok() {
+            // Goes on from here after waiting for FFmpeg, instead of rushing to catch up.
+            due = due.max(Instant::now());
+            std::thread::sleep(due - Instant::now());
+            if tx.send(opaque(size, &buf)).is_err() {
+                return;
+            }
+            arrived();
+            due += Duration::from_secs(1) / SMALL_FPS;
+            shown += 1;
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        // Trying a broken video over and over would keep the PC busy for nothing.
+        if shown == 0 {
+            return;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -468,6 +548,7 @@ mod tests {
         assert_eq!(shown((1920, 1032), 60, whole, (1920, 1080)), ((1920, 1032), 60));
         assert_eq!(shown((1920, 1032), 60, whole, (2560, 1440)), ((1920, 1032), 60));
         assert_eq!(shown((2560, 1440), 144, whole, (1280, 720)), ((1280, 720), 60));
+        assert_eq!(shown((1920, 1080), 60, whole, (420, 236)), ((420, 236), 60), "a card in the library");
         assert_eq!(shown((1920, 1080), 24, tall, (1920, 1080)), ((608, 1080), 30));
     }
 

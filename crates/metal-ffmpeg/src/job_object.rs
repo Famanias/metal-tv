@@ -7,8 +7,9 @@ use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
     SetInformationJobObject, TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_PRIORITY_CLASS,
 };
+use windows::Win32::System::Threading::BELOW_NORMAL_PRIORITY_CLASS;
 
 pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -32,10 +33,21 @@ unsafe impl Sync for JobObject {}
 
 impl JobObject {
     pub fn new() -> Result<Self, JobError> {
+        Self::with(JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default())
+    }
+
+    /// Whatever runs in it lets a game go first.
+    pub fn in_background() -> Result<Self, JobError> {
+        let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_PRIORITY_CLASS;
+        info.BasicLimitInformation.PriorityClass = BELOW_NORMAL_PRIORITY_CLASS.0;
+        Self::with(info)
+    }
+
+    fn with(mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION) -> Result<Self, JobError> {
         unsafe {
             let handle = CreateJobObjectW(None, None)?;
-            let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            info.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
             SetInformationJobObject(
                 handle,
                 JobObjectExtendedLimitInformation,
