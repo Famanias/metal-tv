@@ -1,5 +1,6 @@
 use crate::drive::{DriveBadge, DriveLink};
 use crate::big_picture::BigPicture;
+use crate::hover::HoverPreview;
 use crate::icons::{ghost_icon_button, icon_button, paint_icon, VectorIcon};
 use crate::theme::{
     format_bytes, format_duration, format_when, mono, semibold, ACCENT_AMBER, BG_CANVAS, BG_CONTROL, BG_HOVER,
@@ -196,6 +197,11 @@ pub fn filter_clips<'a>(
         SortBy::Game => found.sort_by_cached_key(|c| c.game.to_lowercase()),
     }
     found
+}
+
+/// The clips the library shows, in its order.
+pub fn shown_clips<'a>(clips: &'a [ClipMetadata], filter: &LibraryFilterState, drive: &DriveLink) -> Vec<&'a ClipMetadata> {
+    filter_clips(clips, filter, drive.connected.then_some(&drive.cloud))
 }
 
 pub const SEARCH_FIELD: &str = "library_search";
@@ -801,6 +807,7 @@ fn clip_card(
     // It grows into the gap around it, and no further.
     let rect = place.expand(t * (CARD_GAP * 0.5 - 1.0));
     paint_thumbnail(ui, pictures, clip, rect);
+    pictures.hover.show(ui, clip, &resp, place, rect);
 
     // Clear of the amber line that comes with the details.
     let inner = rect.shrink2(vec2(12.0, 11.0 + 2.0 * t));
@@ -1022,6 +1029,7 @@ const HERO_BUTTON_H: f32 = 34.0;
 pub struct Pictures<'a> {
     pub thumbs: &'a mut HashMap<PathBuf, TextureHandle>,
     pub big: &'a mut BigPicture,
+    pub hover: &'a mut HoverPreview,
     /// The clip whose pictures may still show what's hidden by now, so they aren't used.
     pub uncovered: Option<String>,
 }

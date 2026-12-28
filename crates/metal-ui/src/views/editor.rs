@@ -7,7 +7,7 @@ use crate::theme::{
     TEXT_PRIMARY, TEXT_SECONDARY,
 };
 use crate::views::viewer::{format_timestamp_precise, ViewerAction, ViewerState};
-use crate::widgets::{fit_text, paint_image_cover, paint_text_left, Button, ButtonKind};
+use crate::widgets::{fit_text, keys_are_free, paint_image_cover, paint_text_left, Button, ButtonKind};
 use egui::{
     vec2, Align, Color32, CornerRadius, Key, Layout, Modifiers, Pos2, Rect, Sense, Stroke,
     StrokeKind, Ui, UiBuilder,
@@ -381,9 +381,8 @@ fn scrollbar(ui: &mut Ui, inner: Rect, state: &mut ViewerState, total: f64) {
 fn toolbar(ui: &mut Ui, clip: &ClipMetadata, state: &mut ViewerState, action: &mut ViewerAction) {
     ui.spacing_mut().item_spacing.x = 4.0;
     let button = |text, icon| Button::new(ButtonKind::Secondary, text).icon(icon).height(TOOLBAR_H);
-    // Shortcuts stay out of the way while something is being typed.
-    let typing = ui.memory(|m| m.focused().is_some());
-    let pressed = |ui: &Ui, key| !typing && ui.input_mut(|i| i.consume_key(Modifiers::NONE, key));
+    let free = keys_are_free(ui.ctx());
+    let pressed = |ui: &Ui, key| free && ui.input_mut(|i| i.consume_key(Modifiers::NONE, key));
     let several = state.edit.segments.len() > 1;
 
     if ui.add(button("Split", VectorIcon::Scissors)).on_hover_text("Cut at the playhead (S)").clicked()

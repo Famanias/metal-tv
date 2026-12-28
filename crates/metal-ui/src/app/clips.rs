@@ -182,6 +182,7 @@ impl MetalApp {
         }
         // Release the file before removing it.
         self.player = None;
+        self.hover.stop();
         let (tx, rx) = channel();
         let (store, recycle, one) = (self.store.clone(), self.jobs.desktop.recycle, clips.len() == 1);
         if !one {

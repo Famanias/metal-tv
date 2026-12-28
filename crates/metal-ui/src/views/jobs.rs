@@ -12,6 +12,8 @@ use crate::widgets::{
     dialog_title, fit_text, modal, paint_text_left, primary_button, secondary_button, Button, ButtonKind,
 };
 use metal_core::brand::APP_NAME;
+use metal_core::library::SCREENSHOTS_DIR;
+use std::path::Path;
 use egui::{vec2, Align, Color32, FontId, Layout, Margin, Rect, RichText, Sense, Ui};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,6 +23,8 @@ pub enum JobAction {
     Dismiss(u64),
     CopyLink(u64),
     ClearNotice,
+    ShowPicture,
+    ClearPicture,
 }
 
 const ROW_H: f32 = 32.0;
@@ -94,8 +98,14 @@ pub fn show_job(ui: &mut Ui, job: &JobView) -> Option<JobAction> {
 }
 
 /// Takes no space at all while there's nothing to show.
-pub fn show_jobs_strip(ctx: &egui::Context, jobs: &[JobView], notice: Option<&str>) -> Option<JobAction> {
-    if jobs.is_empty() && notice.is_none() {
+/// `picture` is one that was just saved.
+pub fn show_jobs_strip(
+    ctx: &egui::Context,
+    jobs: &[JobView],
+    notice: Option<&str>,
+    picture: Option<&Path>,
+) -> Option<JobAction> {
+    if jobs.is_empty() && notice.is_none() && picture.is_none() {
         return None;
     }
     let mut action = None;
@@ -109,6 +119,17 @@ pub fn show_jobs_strip(ctx: &egui::Context, jobs: &[JobView], notice: Option<&st
                     let icon = VectorIcon::Close;
                     if ghost_icon_button(ui, icon, 28.0, TEXT_SECONDARY, BG_HOVER, "Dismiss").clicked() {
                         action = Some(JobAction::ClearNotice);
+                    }
+                });
+            }
+            if let Some(picture) = picture {
+                let name = picture.file_name().unwrap_or_default().to_string_lossy();
+                row(ui, &format!("Picture saved in {SCREENSHOTS_DIR}: {name}"), TEXT_PRIMARY, |ui| {
+                    if ghost_icon_button(ui, VectorIcon::Close, 28.0, TEXT_SECONDARY, BG_HOVER, "Dismiss").clicked() {
+                        action = Some(JobAction::ClearPicture);
+                    }
+                    if secondary_button(ui, "Show in folder").clicked() {
+                        action = Some(JobAction::ShowPicture);
                     }
                 });
             }

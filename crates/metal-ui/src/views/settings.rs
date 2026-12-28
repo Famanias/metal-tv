@@ -17,7 +17,7 @@ use crate::views::webcam_card::show_webcam_card;
 use crate::widgets::{
     combo, combo_width, fit_poster, fit_text, form_row, hint, paint_focus, paint_text_left, poster_label,
     primary_button, rows, secondary_button, section_label, segmented, segmented_fit, status_pill, toggle, toggle_row,
-    CONTROL_H,
+    Button, ButtonKind, CONTROL_H,
 };
 use egui::{vec2, Align, DragValue, FontId, Layout, Margin, Pos2, Rect, RichText, Sense, Stroke, TextureHandle, Ui, Vec2};
 use metal_core::brand::APP_NAME;
@@ -316,6 +316,7 @@ pub enum SettingsAction {
     CheckForUpdates,
     InstallUpdate,
     RestartAsAdmin,
+    ShowShortcuts,
 }
 
 const CONTENT_MAX_W: f32 = 980.0;
@@ -453,6 +454,14 @@ pub fn show_settings(
                     ) {
                         action = SettingsAction::RestartAsAdmin;
                     }
+                    ui.add_space(CARD_GAP);
+                    card(ui, "IN THIS WINDOW", |ui| {
+                        form_row(ui, "Keys for watching and editing clips", |ui| {
+                            if ui.add(Button::new(ButtonKind::Secondary, "All shortcuts").icon(VectorIcon::Keyboard)).clicked() {
+                                action = SettingsAction::ShowShortcuts;
+                            }
+                        });
+                    });
                 }
                 SettingsSection::Storage => show_storage_card(ui, config, &mut action),
                 SettingsSection::Share => {

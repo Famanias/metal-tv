@@ -146,6 +146,13 @@ pub fn paint_focus(ui: &Ui, resp: &Response, rect: Rect) {
     }
 }
 
+/// Whether a key pressed now is a shortcut, and not meant for a text field, a button that has the
+/// keyboard, a menu or a dialog.
+pub fn keys_are_free(ctx: &egui::Context) -> bool {
+    !ctx.is_context_menu_open()
+        && ctx.memory(|m| m.focused().is_none() && !m.any_popup_open() && m.top_modal_layer().is_none())
+}
+
 pub fn modal_frame() -> Frame {
     Frame::new()
         .fill(BG_SURFACE)
