@@ -61,6 +61,49 @@ Use clips you can miss for tests that delete or rename.
   4. Close Metal TV and open it again.
   - **Expect:** the clip is back, with its tag, note and edits.
 
+- [ ] **A7. Select several clips**
+  1. In the library, hold the left button on an empty spot, such as the edge beside the clips or a date heading, and drag over some clips. Go on to the bottom edge of the window.
+  - **Expect:** a box that selects every clip it touches, and the list scrolls along. The line above the clips says how many are selected and how big they are.
+  2. Ctrl+click a clip, then Shift+click another. Press Ctrl+A, then Esc.
+  - **Expect:** the same as in File Explorer. While something is selected, a plain click selects too. Esc ends it, and a click opens a clip again.
+  3. Do step 1 in list view. Then drag the window by its title bar, and resize it at each edge.
+  - **Expect:** all of that still works, and no box appears.
+
+- [ ] **A8. Delete several and undo**
+  1. Select three clips you can miss, one of them with a tag and a note. Press Delete, then click **Delete Clips**.
+  - **Expect:** one question for all three. Then "3 clips deleted" with **Undo** for about 8 seconds.
+  2. Click **Undo**, or press Ctrl+Z.
+  - **Expect:** all three are back with their pictures, tags and notes, and nothing of them is left in the Recycle Bin.
+
+- [ ] **A9. Copy several**
+  1. Select three clips, one of them with a hidden part or muted sound. Click **Copy**, or press Ctrl+C, and press Ctrl+V in a folder in File Explorer.
+  - **Expect:** two files appear, and Metal TV says that one wasn't copied and why.
+
+- [ ] **A10. Drag clips out**
+  1. Drag a clip out of the window into a Discord chat, then into a folder in File Explorer.
+  - **Expect:** Discord attaches the video. The folder gets a copy, and the clip is still in the library.
+  2. Select three clips and drag one of them into the folder.
+  - **Expect:** all three are copied.
+  3. Put a File Explorer window on top of part of Metal TV and drag a clip onto it.
+  - **Expect:** the clip is copied there, too.
+  4. Drag a clip out, back over Metal TV, and let go. Then drag one out and press Esc.
+  - **Expect:** nothing happens, no "Drop to import" appears, and the next click in Metal TV works as usual.
+  5. Drag a clip with a hidden part out of the window.
+  - **Expect:** it can't be dropped anywhere, and Metal TV says why.
+  6. Do step 1 again with Metal TV maximised, on to a second screen or the taskbar, and once while it runs as Administrator.
+
+- [ ] **A11. Drag onto an album**
+  1. Drag a clip a little way.
+  - **Expect:** a strip with your albums appears, away from the mouse.
+  2. Let go on one of them. Do it again on **New album**.
+  - **Expect:** the clip is in that album. New album asks for a name.
+
+- [ ] **A12. New clips**
+  1. After updating Metal TV, open the library.
+  - **Expect:** your old clips have no white dot.
+  2. Press F8 in a game and look at the library.
+  - **Expect:** the new clip has a white dot, which goes away once you've opened it.
+
 - [ ] **A-Look. Your own clips in the new look**
   1. Open the library with your real clips, and scroll to the end and back quickly.
   - **Expect:** titles can be read on every picture, also on bright ones. The pictures come in while you scroll, without stuttering.
