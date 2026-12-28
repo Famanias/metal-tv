@@ -93,6 +93,12 @@ fn ring_buffer_evicts_oldest_and_flushes_atomically() {
     let written = ring.flush_to_file(&dest).unwrap();
     assert_eq!(written, 14);
     assert_eq!(std::fs::read(&dest).unwrap(), b"INITFRAG2FRAG3");
+
+    // A clip is written from a clone, while new video goes on arriving.
+    let saving = ring.clone();
+    ring.push_fragment(b"FRAG4".to_vec());
+    saving.flush_to_file(&dest).unwrap();
+    assert_eq!(std::fs::read(&dest).unwrap(), b"INITFRAG2FRAG3");
 }
 
 #[test]

@@ -1,7 +1,9 @@
+use metal_core::config::REPLAY_SECS;
 use metal_core::models::SessionEvent;
 use std::collections::VecDeque;
 use std::io::Write;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use thiserror::Error;
 
@@ -19,9 +21,11 @@ pub enum RingError {
 /// Evicts oldest fragments by BOTH elapsed wall-clock duration (`buffer_seconds`) AND a safety
 /// fragment-count cap so hardware encoders with longer GOPs never over-retain beyond `buffer_seconds`.
 #[derive(Debug)]
+/// A clone shares the fragments, so it takes no time and hardly any memory.
+#[derive(Clone)]
 pub struct FragmentRingBuffer {
     init_segment: Option<Vec<u8>>,
-    fragments: VecDeque<(Instant, Vec<u8>)>,
+    fragments: VecDeque<(Instant, Arc<Vec<u8>>)>,
     /// Moments marked for the next clip. Kept here so they go when the replay starts over.
     marks: Vec<(Instant, SessionEvent)>,
     max_fragments: usize,
@@ -31,7 +35,7 @@ pub struct FragmentRingBuffer {
 impl FragmentRingBuffer {
     /// Creates a ring buffer bounded to `buffer_seconds`.
     pub fn new(buffer_seconds: u32) -> Self {
-        let secs = buffer_seconds.max(2);
+        let secs = buffer_seconds.clamp(2, *REPLAY_SECS.end());
         // The capture pipeline emits one fragment per second.
         let max_fragments = secs as usize;
         Self {
@@ -52,7 +56,7 @@ impl FragmentRingBuffer {
     }
 
     pub fn push_fragment_at(&mut self, now: Instant, bytes: Vec<u8>) {
-        self.fragments.push_back((now, bytes));
+        self.fragments.push_back((now, Arc::new(bytes)));
         let mut evicted = None;
         while self.fragments.len() > self.max_fragments {
             evicted = self.fragments.pop_front();

@@ -685,6 +685,39 @@ fn the_status_opens_a_menu_that_changes_only_the_capture_target() {
     assert_eq!(app.config.fps, fps + 1, "what's being changed stays as it is");
 }
 
+#[test]
+fn the_replay_can_have_any_length_within_its_limits() {
+    let dir = tempdir().unwrap();
+    let mut app = MetalApp::new(Some(dir.path().to_path_buf()));
+    app.route = ActiveRoute::Settings;
+    app.config.buffer_seconds = 95;
+    let ctx = egui::Context::default();
+    apply_theme(&ctx);
+    run_frame(&ctx, &mut app, vec![]);
+    let type_at = |app: &mut MetalApp, field: &str, text: &str| {
+        let at = find_text_center(&ctx, app, field).unwrap_or_else(|| panic!("no {field}"));
+        click_at(&ctx, app, at);
+        run_frame(&ctx, app, vec![]);
+        run_frame(&ctx, app, vec![Event::Text(text.into())]);
+        let enter = |pressed| Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        run_frame(&ctx, app, vec![enter(true)]);
+        run_frame(&ctx, app, vec![enter(false)]);
+        app.config.buffer_seconds
+    };
+    assert_eq!(type_at(&mut app, "35 s", "50"), 110);
+    assert_eq!(type_at(&mut app, "50 s", "7"), 67);
+    app.config.buffer_seconds = 6 * 60 + 40;
+    assert_eq!(type_at(&mut app, "6 min", "12"), 12 * 60 + 40);
+    assert_eq!(type_at(&mut app, "12 min", "99"), 20 * 60, "the longest there is");
+    assert_eq!(type_at(&mut app, "20 min", "0"), 10, "the shortest there is");
+}
+
 fn scroll_at(ctx: &egui::Context, app: &mut MetalApp, pos: Pos2, delta_y: f32) {
     run_frame(ctx, app, vec![Event::PointerMoved(pos)]);
     run_frame(

@@ -122,11 +122,11 @@ impl ReplayHandle {
         }
 
         let raw = dest.with_extension("fmp4.tmp");
-        let marks = {
-            let ring = self.ring.lock().unwrap();
-            ring.flush_to_file(&raw)?;
-            ring.marks()
-        };
+        // From a clone: a long replay takes seconds to write, and new video has to get in meanwhile.
+        let ring = self.ring.lock().unwrap().clone();
+        ring.flush_to_file(&raw)?;
+        let marks = ring.marks();
+        drop(ring);
         match remux(&self.ffmpeg_path, &raw, dest) {
             Ok(size) => {
                 let _ = std::fs::remove_file(&raw);
@@ -406,9 +406,7 @@ impl CaptureSession {
 
     /// Marks this moment for the next clip.
     pub fn mark(&self, event: SessionEvent) {
-        // Taken first: saving a clip can hold the lock for a while.
-        let now = Instant::now();
-        self.ring.lock().unwrap().add_mark(now, event);
+        self.ring.lock().unwrap().add_mark(Instant::now(), event);
     }
 
     /// The captured window was closed.
