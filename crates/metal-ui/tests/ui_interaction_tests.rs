@@ -652,6 +652,12 @@ fn settings_with_a_duplicate_hotkey_are_not_saved() {
 
 #[test]
 fn the_status_opens_a_menu_that_changes_only_the_capture_target() {
+    status_menu(false);
+    status_menu(true);
+}
+
+/// With clips the status is in the bar at the top. Without any it's at the bottom.
+fn status_menu(clips: bool) {
     use metal_core::{config::AppConfig, models::CaptureSource};
     let dir = tempdir().unwrap();
     let mut app = MetalApp::new(Some(dir.path().to_path_buf()));
@@ -666,15 +672,20 @@ fn the_status_opens_a_menu_that_changes_only_the_capture_target() {
     // Being changed on the settings page, and not saved yet.
     let fps = app.config.fps;
     app.config.fps = fps + 1;
+    if clips {
+        app.clips = vec![Default::default()];
+    }
     let ctx = egui::Context::default();
     apply_theme(&ctx);
     run_frame(&ctx, &mut app, vec![]);
 
     let status = find_text_center(&ctx, &mut app, "Recorder is offline").expect("no status");
+    assert_eq!(status.y < 48.0, clips);
     click_at(&ctx, &mut app, status);
     assert!(ctx.memory(|m| m.any_popup_open()));
     assert_eq!(app.config.capture_source, CaptureSource::Auto, "only opened so far");
     let row = find_text_center(&ctx, &mut app, "Brave — brave.exe").expect("the window isn't listed");
+    assert_eq!(row.y > status.y, clips, "the menu opens into the window");
     click_at(&ctx, &mut app, row);
     let picked = CaptureSource::Window { hwnd: 42, title: "Brave".into(), exe: "brave.exe".into() };
     assert_eq!(app.config.capture_source, picked);

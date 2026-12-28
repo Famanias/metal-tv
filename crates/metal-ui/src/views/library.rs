@@ -388,8 +388,8 @@ const FILTER_H: f32 = 52.0;
 const CARD_GAP: f32 = 8.0;
 const LIST_ROW_H: f32 = 60.0;
 const MENU_W: f32 = 190.0;
-/// Room below the last clip, so the recorder's status never covers it.
-const BOTTOM: f32 = 64.0;
+/// Room below the last clip.
+const BOTTOM: f32 = 16.0;
 /// Dark enough behind an icon to see it on a white picture.
 const PLATE: Color32 = Color32::from_black_alpha(190);
 

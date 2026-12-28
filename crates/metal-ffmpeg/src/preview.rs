@@ -1,12 +1,27 @@
 use crate::discovery::FfmpegPaths;
 use crate::job_object::{JobError, JobObject};
 use crate::render::{seek_args, Picture, Size};
+use std::fs::File;
 use std::io::Read;
+use std::os::windows::io::{FromRawHandle, OwnedHandle};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
+use windows::Win32::Foundation::HANDLE;
+use windows::Win32::System::Pipes::CreatePipe;
+
+/// A pipe with room for `bytes`: its end to read from, and the one for a program to write to.
+fn wide_pipe(bytes: u32) -> Result<(File, OwnedHandle), JobError> {
+    let (mut read, mut write) = (HANDLE::default(), HANDLE::default());
+    unsafe {
+        CreatePipe(&mut read, &mut write, None, bytes)?;
+        Ok((File::from_raw_handle(read.0), OwnedHandle::from_raw_handle(write.0)))
+    }
+}
 
 /// Spawns an FFmpeg process that writes raw RGBA frames of `picture` to `stdout`, starting from
 /// the frame at `start_secs`. At another speed than 1 the frames are spread or squeezed in time.
+/// The frames come from the file that's returned: full HD at 60 a second is 500 MB, about four times
+/// what fits through the usual small pipe in that time.
 pub fn spawn_video_preview(
     paths: &FfmpegPaths,
     job: &JobObject,
@@ -14,7 +29,8 @@ pub fn spawn_video_preview(
     start_secs: f64,
     speed: f64,
     picture: &Picture,
-) -> Result<Child, JobError> {
+) -> Result<(Child, File), JobError> {
+    let (frames, pipe) = wide_pipe(4 << 20)?;
     let mut filter = "sws_flags=fast_bilinear;".to_owned();
     if speed == 1.0 {
         filter += &picture.filters("0:v:0", "v");
@@ -31,9 +47,9 @@ pub fn spawn_video_preview(
         .args(["-filter_complex", &filter, "-map", "[v]"])
         .args(["-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"])
         .stdin(Stdio::null())
-        .stdout(Stdio::piped())
+        .stdout(Stdio::from(pipe))
         .stderr(Stdio::null());
-    job.spawn_hidden(&mut cmd)
+    Ok((job.spawn_hidden(&mut cmd)?, frames))
 }
 
 /// Decodes the one frame at `timestamp_secs`, for scrubbing and frame-stepping while paused.
@@ -44,8 +60,9 @@ pub fn decode_single_frame_rgba(
     timestamp_secs: f64,
     picture: &Picture,
 ) -> Option<Vec<u8>> {
-    let child = spawn_video_preview(paths, job, media_path, timestamp_secs, 1.0, picture).ok()?;
-    read_one_frame(child, picture.out)
+    let (child, frames) =
+        spawn_video_preview(paths, job, media_path, timestamp_secs, 1.0, picture).ok()?;
+    read_one_frame(child, frames, picture.out)
 }
 
 /// Decodes the key frame just before `secs`, cropped to `size`. Much quicker than an exact frame,
@@ -70,13 +87,14 @@ pub fn decode_thumb_rgba(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    read_one_frame(job.spawn_hidden(&mut cmd).ok()?, size)
+    let mut child = job.spawn_hidden(&mut cmd).ok()?;
+    let frame = child.stdout.take()?;
+    read_one_frame(child, frame, size)
 }
 
-fn read_one_frame(mut child: Child, (w, h): Size) -> Option<Vec<u8>> {
-    let mut stdout = child.stdout.take()?;
+fn read_one_frame(mut child: Child, mut frames: impl Read, (w, h): Size) -> Option<Vec<u8>> {
     let mut buf = vec![0u8; (w * h * 4) as usize];
-    let ok = stdout.read_exact(&mut buf).is_ok();
+    let ok = frames.read_exact(&mut buf).is_ok();
     let _ = child.kill();
     let _ = child.wait();
     ok.then_some(buf)

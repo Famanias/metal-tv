@@ -5,6 +5,7 @@ use crate::theme::{
     format_bytes, mono, ACCENT_AMBER, BG_CANVAS, BG_CONTROL, BG_HOVER, BG_SURFACE, BORDER_ACTIVE,
     TEXT_FAINT, TEXT_MUTED, TEXT_ON_PICTURE, TEXT_PRIMARY, TEXT_SECONDARY,
 };
+use crate::playback::room_for;
 use crate::player::ClipPlayer;
 use crate::views::blur::{blur_card, show_blur_overlay, BlurUi};
 use crate::views::details::{show_details, DetailsAction};
@@ -51,6 +52,8 @@ pub struct ViewerState {
     pub looping: bool,
     /// Only for watching. Exports stay at normal speed.
     pub speed: f64,
+    /// What the video is decoded for: how large it is on screen.
+    pub room: (u32, u32),
     pub tracks: Vec<AudioTrack>,
     pub target: ExportTarget,
     pub frame: FrameShape,
@@ -79,11 +82,19 @@ pub struct ViewerState {
 }
 
 impl ViewerState {
+    /// Keeps the video as sharp as its place in `area` can show. Call before the player is used.
+    pub fn follow_window(&mut self, area: Rect, pixels_per_point: f32) {
+        let editing = self.is_editing().then_some(self.tracks.len());
+        let video = places(area, editing, self.blur.open).video.size() * pixels_per_point;
+        self.room = room_for(video.x, video.y);
+    }
+
     pub fn for_clip(clip: &ClipMetadata) -> Self {
         let dur = clip.duration_secs.max(0.2);
         Self {
             clip_id: clip.id.clone(),
             clip_secs: clip.duration_secs,
+            room: (0, 0),
             playhead_secs: 0.0,
             hover_secs: None,
             trim_start_secs: 0.0,

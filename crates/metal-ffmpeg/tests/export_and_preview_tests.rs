@@ -153,8 +153,7 @@ fn real_ffmpeg_probe_thumbnail_export_and_preview() {
         out: (160, 90),
         fps: 15,
     };
-    let mut vchild = spawn_video_preview(&paths, &job, &src_mp4, 0.0, 1.0, &picture).unwrap();
-    let mut vout = vchild.stdout.take().unwrap();
+    let (mut vchild, mut vout) = spawn_video_preview(&paths, &job, &src_mp4, 0.0, 1.0, &picture).unwrap();
     let mut frame = vec![0u8; 160 * 90 * 4];
     vout.read_exact(&mut frame).unwrap();
     let _ = vchild.kill();
@@ -266,23 +265,28 @@ fn the_preview_at_every_speed_has_the_right_length_and_hides_every_picture() {
         fps: 30,
     };
     for speed in [0.25, 0.5, 1.0, 1.5, 2.0] {
-        let output = |mut child: std::process::Child| {
+        let output = |mut from: Box<dyn Read>| {
             let mut bytes = Vec::new();
-            child.stdout.take().unwrap().read_to_end(&mut bytes).unwrap();
+            from.read_to_end(&mut bytes).unwrap();
             bytes
         };
         // The clip is 2 seconds long.
         let secs = 2.0 / speed;
-        let rgba = spawn_video_preview(&paths, &job, &source, 0.0, speed, &picture).unwrap();
-        let rgba = output(rgba);
+        let (mut child, rgba) =
+            spawn_video_preview(&paths, &job, &source, 0.0, speed, &picture).unwrap();
+        let rgba = output(Box::new(rgba));
+        let _ = child.wait();
         let frames = rgba.len() as f64 / f64::from(w * h * 4);
         assert!((frames - secs * 30.0).abs() <= 2.0, "{speed}x: {frames} pictures");
         for (i, px) in rgba.chunks_exact(4).enumerate() {
             let x = i as u32 % w;
             assert!(x >= w / 2 - 2 || px[..3].iter().all(|c| *c < 8), "{speed}x: {px:?} at {x}");
         }
-        let pcm = spawn_audio_preview(&paths, &job, &source, 0.0, speed, &[0, 1]).unwrap();
-        let heard = output(pcm).len() as f64 / (48_000.0 * 2.0 * 8.0);
+        let mut child =
+            spawn_audio_preview(&paths, &job, &source, 0.0, speed, &[0, 1]).unwrap();
+        let pcm = output(Box::new(child.stdout.take().unwrap()));
+        let _ = child.wait();
+        let heard = pcm.len() as f64 / (48_000.0 * 2.0 * 8.0);
         assert!((heard - secs).abs() < 0.15, "{speed}x: {heard} seconds of sound");
     }
 }
@@ -313,13 +317,13 @@ fn the_preview_never_shows_a_picture_from_after_a_cut() {
     for speed in [0.25, 0.5, 1.0, 1.5, 2.0] {
         for first in 40..44 {
             let start = f64::from(first) / 60.0;
-            let mut child =
+            let (mut child, mut pictures) =
                 spawn_video_preview(&paths, &job, &source, start, speed, &picture).unwrap();
             // As many as playback takes for a part this long.
             let plays = (67.0 / 60.0 - start) / speed;
             let frames = (plays * 30.0 - 0.01).ceil() as usize;
             let mut rgba = vec![0u8; frames * (w * h * 4) as usize];
-            child.stdout.take().unwrap().read_exact(&mut rgba).unwrap();
+            pictures.read_exact(&mut rgba).unwrap();
             let _ = child.kill();
             let _ = child.wait();
             let shown = rgba.chunks_exact(4).any(|px| px[0] > 60);

@@ -2,7 +2,7 @@ use metal_core::edit::Segment;
 use metal_core::models::{AudioTrack, TrackKind};
 use metal_ffmpeg::discovery::discover_ffmpeg;
 use metal_ui::audio_player::{TrackMixer, SAMPLE_RATE};
-use metal_ui::playback::{Playback, Source, Timeline, PREVIEW_FPS};
+use metal_ui::playback::{Playback, Source, Timeline};
 use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -98,8 +98,8 @@ fn plays_across_cuts_and_a_loop(speed: f64) {
     while mixer.clock() < (total + 1.8) / speed {
         if let Some(p) = playback.poll() {
             let first = *started.get_or_insert_with(Instant::now);
-            let middle = (p.size.1 / 2 * p.size.0 + p.size.0 / 2) as usize * 4;
-            shown.push((first.elapsed().as_secs_f64(), p.due, p.at, p.rgba[middle]));
+            let middle = p.image.height() / 2 * p.image.width() + p.image.width() / 2;
+            shown.push((first.elapsed().as_secs_f64(), p.due, p.at, p.image.pixels[middle].r()));
         }
         assert!(opened.elapsed().as_secs() < 30, "playback stands still");
         std::thread::sleep(Duration::from_millis(2));
@@ -129,7 +129,7 @@ fn plays_across_cuts_and_a_loop(speed: f64) {
         shown[i].0 - shown[i - 1].0
     };
     let cuts = [1.5, 2.7, total].map(|t| gap(t / speed) * 1000.0);
-    let usual = 1000.0 / f64::from(PREVIEW_FPS);
+    let usual = 1000.0 / f64::from(timeline.fps());
     println!("gap between pictures at the cuts: {cuts:.0?} ms (usually {usual:.0} ms)");
     println!("sound stood still for {:.0} ms in all; first picture after {:.0} ms",
         stalled * 1000.0, (started.unwrap() - opened).as_secs_f64() * 1000.0);

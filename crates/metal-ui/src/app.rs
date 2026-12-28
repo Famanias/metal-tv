@@ -29,7 +29,7 @@ use crate::views::settings::{
 };
 use crate::views::storage_modal::{show_storage_modal, StorageModalAction};
 use crate::updates::{install_blocker, recorder_running, stop_recorder, Updates};
-use crate::views::titlebar::{show_status, show_titlebar, TitlebarAction, TitlebarPage, TITLEBAR_H};
+use crate::views::titlebar::{show_status, show_titlebar, Recorder, TitlebarAction, TitlebarPage, TITLEBAR_H};
 use crate::views::update_bar::{show_update_bar, UpdateBarAction};
 use crate::views::viewer::{clip_picture, show_viewer, ViewerAction, ViewerState};
 use crate::win_shell::{
@@ -1078,15 +1078,14 @@ impl MetalApp {
         };
         let place = egui::Rect::from_min_size(min, size);
         let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(place).layout(layout));
-        let action = show_status(
-            &mut ui,
-            &self.status,
-            self.daemon_online,
-            &self.config.clip_hotkey,
-            &self.config.capture_source,
-            &self.settings_ui.targets,
-            max_width,
-        );
+        let recorder = Recorder {
+            status: &self.status,
+            online: self.daemon_online,
+            clip_hotkey: &self.config.clip_hotkey,
+            source: &self.config.capture_source,
+            targets: &self.settings_ui.targets,
+        };
+        let action = show_status(&mut ui, recorder, max_width, egui::AboveOrBelow::Above);
         let ctx = ui.ctx().clone();
         self.apply_titlebar_action(&ctx, action);
     }
@@ -1149,10 +1148,17 @@ impl MetalApp {
         let bar = egui::Area::new(egui::Id::new("metal_titlebar")).fixed_pos(ctx.screen_rect().min)
             // A click on the bar itself would keep the window from being resized at its top.
             .sense(egui::Sense::hover());
+        let recorder = Recorder {
+            status: &self.status,
+            online: self.daemon_online,
+            clip_hotkey: &self.config.clip_hotkey,
+            source: &self.config.capture_source,
+            targets: &self.settings_ui.targets,
+        };
         let action = bar
             .show(ctx, |ui| {
                 ui.set_width(ctx.screen_rect().width());
-                show_titlebar(ui, ctx, &self.status, self.daemon_online, page)
+                show_titlebar(ui, ctx, recorder, page)
             })
             .inner;
         self.apply_titlebar_action(ctx, action);
@@ -1215,7 +1221,6 @@ impl MetalApp {
             .show(ctx, |ui| match self.route.clone() {
                 ActiveRoute::Library if self.hidden => {}
                 ActiveRoute::Library => {
-                    let area = ui.max_rect();
                     if self.clips.is_empty() {
                         // Videos put into the folder in the meantime.
                         let focused = ctx.input(|i| i.focused);
@@ -1236,7 +1241,7 @@ impl MetalApp {
                             EmptyStateAction::None => {}
                         }
                         let corner = corner + egui::vec2(12.0, 17.0);
-                        self.show_status_at(ui, corner, area.width() * 0.6, true);
+                        self.show_status_at(ui, corner, ui.max_rect().width() * 0.6, true);
                     } else {
                         let uncovered = self.uncovered().map(str::to_owned);
                         let drive = self.drive.connected.then_some(&self.drive);
@@ -1258,8 +1263,6 @@ impl MetalApp {
                         let action =
                             show_library(ui, &visible, &totals, &mut self.filter, pictures, drive);
                         self.apply_library_action(action);
-                        let corner = area.left_bottom() + egui::vec2(16.0, -16.0);
-                        self.show_status_at(ui, corner, area.width() - 40.0, false);
                     }
                 }
                 ActiveRoute::Viewer(id) => {
@@ -1267,6 +1270,9 @@ impl MetalApp {
                         let exporting = jobs.iter().any(|j| j.clip_id == id && j.is_active());
                         if self.viewer.is_none() {
                             self.open_clip_viewer(&clip.id);
+                        }
+                        if let Some(vs) = self.viewer.as_mut() {
+                            vs.follow_window(ui.max_rect(), ctx.pixels_per_point());
                         }
                         let ready = self.player.as_ref();
                         if !ready.is_some_and(|p| p.is_same_clip(&clip.file_path)) {
