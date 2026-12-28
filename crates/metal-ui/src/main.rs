@@ -10,6 +10,7 @@ use metal_ui::startup::{
     MIN_SIZE, TRAY_FLAG, USUAL_SIZE, WAIT_PID_FLAG,
 };
 use metal_ui::updates::{remove_startup_entry, UpdateStatus};
+use metal_ui::views::full_screen::FullScreen;
 use metal_ui::views::rename_modal::Renaming;
 use metal_ui::views::library::{DriveFilter, DRIVE_FILTER_MENU};
 use metal_ui::views::settings::SettingsSection;
@@ -65,7 +66,8 @@ fn main() -> eframe::Result<()> {
             .with_resizable(true)
             .with_decorations(false)
             .with_transparent(false)
-            .with_active(!in_tray),
+            // A QA capture mustn't take the keyboard from whatever is in use.
+            .with_active(!in_tray && qa_screen.is_none()),
         // QA captures need a predictable size and must not read or overwrite the real window state.
         persist_window: qa_screen.is_none(),
         persistence_path: clips_dir.as_ref().map(|dir| dir.join("qa-window.ron")),
@@ -110,13 +112,16 @@ fn main() -> eframe::Result<()> {
                         }
                         app.route = ActiveRoute::Library;
                     }
-                    "viewer" => {
+                    "viewer" | "full-screen" => {
                         if app.clips.is_empty() {
                             let _ = seed_qa_clips(&app.config.clips_dir);
                             app.refresh_library();
                         }
                         if let Some(first_id) = app.clips.first().map(|c| c.id.clone()) {
                             app.open_clip_viewer(&first_id);
+                        }
+                        if screen == "full-screen" {
+                            app.full_screen = FullScreen::in_window();
                         }
                     }
                     "viewer-blur" | "viewer-edit" | "add-clip" => {
@@ -171,6 +176,7 @@ fn main() -> eframe::Result<()> {
                             app.export_current_clip(Then::Keep);
                         }
                     }
+                    "shortcuts" => app.show_shortcuts = true,
                     "settings-updates" => {
                         app.route = ActiveRoute::Settings;
                         app.settings_ui.active_section = SettingsSection::Updates;

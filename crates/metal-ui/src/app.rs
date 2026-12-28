@@ -2,11 +2,13 @@ use crate::albums::AlbumFolders;
 use crate::audio_player::TrackMixer;
 use crate::big_picture::BigPicture;
 use crate::drive::DriveLink;
+use crate::hover::{play_clip, HoverPreview};
 use crate::ipc_client::{shut_down_recorder, BackgroundDaemonClient, DaemonIpcClient};
 use crate::jobs::{Desktop, ExportJob, JobQueue, JobState, Then};
 use crate::mic_test::{MicTestPhase, MicTester};
 use crate::player::ClipPlayer;
 use crate::recycle::recycle;
+use crate::save_frame::save_frame;
 use crate::share::check_setup;
 use crate::share::secrets::{Secret, SecretStore};
 use crate::startup::{is_hidden, set_launch_on_startup, WindowMemory};
@@ -18,9 +20,10 @@ use crate::views::delete_modal::{show_delete_modal, DeleteModalAction};
 use crate::views::details::{add_tag, known_spelling, note_id, ClipEdit, DetailsAction};
 use crate::views::elevation_bar::{show_elevation_bar, ElevationBarAction};
 use crate::views::empty_state::{show_empty_state, EmptyStateAction};
+use crate::views::full_screen::{FullScreen, FIRST_CLIP, LAST_CLIP};
 use crate::views::jobs::{show_jobs_strip, show_quit_modal, JobAction, QuitModalAction};
 use crate::views::library::{
-    filter_clips, get_or_load_thumbnail, show_library, LibraryAction, LibraryFilterState, LibraryTotals,
+    get_or_load_thumbnail, show_library, shown_clips, LibraryAction, LibraryFilterState, LibraryTotals,
     Pictures,
 };
 use crate::views::prep_share::{show_prep_share_modal, PrepShareAction, SharePlatform};
@@ -28,6 +31,7 @@ use crate::views::rename_modal::{show_rename_modal, RenameModalAction, Renaming}
 use crate::views::settings::{
     rail_width, show_settings, show_settings_rail, SettingsAction, SettingsSection, SettingsUiState,
 };
+use crate::views::shortcuts::show_shortcuts;
 use crate::views::storage_modal::{show_storage_modal, StorageModalAction};
 use crate::updates::{install_blocker, recorder_running, stop_recorder, Updates};
 use crate::views::titlebar::{show_status, show_titlebar, Recorder, TitlebarAction, TitlebarPage, TITLEBAR_H};
@@ -37,6 +41,7 @@ use crate::win_shell::{
     copy_text_to_clipboard, launch_elevated_self, open_url, pick_folder_dialog, pick_videos_dialog,
     reveal_in_explorer, spawn_sibling_daemon,
 };
+use crate::widgets::keys_are_free;
 use crate::window_resize::handle_window_resize;
 use metal_cloud::state::{state_path, CloudState};
 use metal_core::config::{default_config_path, AppConfig};
@@ -133,6 +138,7 @@ pub struct MetalApp {
     pub library_version: u64,
     pub thumbs: HashMap<PathBuf, egui::TextureHandle>,
     big_picture: BigPicture,
+    pub hover: HoverPreview,
     album_folders: AlbumFolders,
     /// The window is in the tray, so nothing is drawn that takes memory.
     hidden: bool,
@@ -166,6 +172,21 @@ pub struct MetalApp {
     pub window: Option<WindowMemory>,
     elevation_rx: Option<std::sync::mpsc::Receiver<Result<(), String>>>,
     dismissed_elevated_target: Option<String>,
+    pub full_screen: FullScreen,
+    pub show_shortcuts: bool,
+    /// The clips as the library last showed the open one among them, by ID.
+    order: Vec<String>,
+    /// The picture that was saved last, until its message goes.
+    pub saved_picture: Option<(PathBuf, Instant)>,
+    picture_rx: Option<std::sync::mpsc::Receiver<Result<PathBuf, String>>>,
+}
+
+/// The nearest clip before (-1) or after (1) `id` that's still there.
+fn neighbour(order: &[String], clips: &[ClipMetadata], id: &str, by: isize) -> Option<String> {
+    let at = order.iter().position(|other| other == id)?;
+    let there = |id: &&String| clips.iter().any(|c| c.id == **id);
+    let found = if by < 0 { order[..at].iter().rev().find(there) } else { order[at + 1..].iter().find(there) };
+    found.cloned()
 }
 
 impl MetalApp {
@@ -224,6 +245,7 @@ impl MetalApp {
             library_version: 0,
             thumbs: HashMap::new(),
             big_picture: BigPicture::default(),
+            hover: HoverPreview::default(),
             album_folders: AlbumFolders::default(),
             hidden: false,
             was_focused: true,
@@ -254,6 +276,11 @@ impl MetalApp {
             window: None,
             elevation_rx: None,
             dismissed_elevated_target: None,
+            full_screen: FullScreen::default(),
+            show_shortcuts: false,
+            order: Vec::new(),
+            saved_picture: None,
+            picture_rx: None,
         };
         if let Some(backup) = unreadable {
             app.settings_ui.feedback_message = Some(format!(
@@ -457,6 +484,84 @@ impl MetalApp {
         self.count_storage();
         self.album_folders.follow(&self.config.clips_dir, &self.clips);
         self.start_library_enrichment();
+        self.follow_order();
+    }
+
+    /// Follows what the library shows. A clip that no longer fits the filter since it was opened
+    /// keeps its place.
+    fn follow_order(&mut self) {
+        let Some(open) = &self.viewer else { return };
+        let shown = shown_clips(&self.clips, &self.filter, &self.drive);
+        if shown.iter().any(|c| c.id == open.clip_id) {
+            self.order = shown.into_iter().map(|c| c.id.clone()).collect();
+        }
+    }
+
+    /// Whether there's a clip before and after the open one.
+    fn ends(&self) -> (bool, bool) {
+        let id = self.viewer.as_ref().map_or("", |vs| &vs.clip_id);
+        let there = |by| neighbour(&self.order, &self.clips, id, by).is_some();
+        (there(-1), there(1))
+    }
+
+    /// Opens the clip before (-1) or after (1) the open one.
+    fn open_other_clip(&mut self, ctx: &egui::Context, by: isize) {
+        let Some(vs) = self.viewer.as_mut() else { return };
+        let Some(id) = neighbour(&self.order, &self.clips, &vs.clip_id, by) else {
+            vs.say(ctx, if by < 0 { FIRST_CLIP } else { LAST_CLIP });
+            return;
+        };
+        let uncovered = self.uncovered().map(str::to_owned);
+        self.open_clip_viewer(&id);
+        self.filter.selected_clip_id = Some(id);
+        // The thumbnail of the clip that was left may show what's hidden by now, and only the open
+        // clip's is made again. The scan makes the missing ones.
+        if let Some(left) = self.clips.iter_mut().find(|c| Some(&c.id) == uncovered.as_ref()) {
+            let thumb = FsLibraryStore::thumbnail_path_for(&left.file_path);
+            let _ = std::fs::remove_file(&thumb);
+            left.thumbnail_path = None;
+            self.thumbs.remove(&thumb);
+            self.reload_library();
+        }
+    }
+
+    /// Saves what's on screen as a picture, on another thread.
+    fn save_picture(&mut self, ctx: &egui::Context) {
+        let open = self.viewer.as_ref().zip(self.player.as_ref()).filter(|_| self.picture_rx.is_none());
+        let Some((vs, player)) = open else { return };
+        let game = self.clips.iter().find(|c| c.id == vs.clip_id).map_or("", |c| &c.game).to_owned();
+        let (timeline, at) = ((*player.timeline()).clone(), vs.playhead_secs);
+        let (library, ctx) = (self.config.clips_dir.clone(), ctx.clone());
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.picture_rx = Some(rx);
+        std::thread::spawn(move || {
+            let _ = tx.send(save_frame(timeline, at, &library, &game));
+            ctx.request_repaint();
+        });
+    }
+
+    fn poll_picture(&mut self, ctx: &egui::Context) {
+        const SAID_FOR: Duration = Duration::from_secs(12);
+        // In full screen its message can't be seen yet.
+        if let Some((_, at)) = self.saved_picture.as_mut().filter(|_| self.full_screen.is_on()) {
+            *at = Instant::now();
+        }
+        self.saved_picture.take_if(|(_, at)| at.elapsed() > SAID_FOR);
+        let Some(result) = self.picture_rx.as_ref().and_then(|rx| rx.try_recv().ok()) else { return };
+        self.picture_rx = None;
+        let said = match result {
+            Ok(path) => {
+                self.saved_picture = Some((path, Instant::now()));
+                "Picture saved in Screenshots"
+            }
+            Err(e) => {
+                self.notice = Some(format!("The picture couldn't be saved: {e}"));
+                "The picture couldn't be saved"
+            }
+        };
+        if let Some(vs) = self.viewer.as_mut() {
+            vs.say(ctx, said);
+        }
     }
 
     fn count_storage(&mut self) {
@@ -586,6 +691,7 @@ impl MetalApp {
             }
             viewer.thumbnail_of = Some((viewer.edit.blur.clone(), viewer.edit.thumbnail_at));
             self.viewer = Some(viewer);
+            self.follow_order();
             self.open_player(&clip);
             self.route = ActiveRoute::Viewer(clip.id);
         }
@@ -798,6 +904,12 @@ impl MetalApp {
                 }
             }
             JobAction::ClearNotice => self.notice = None,
+            JobAction::ShowPicture => {
+                if let Some((file, _)) = &self.saved_picture {
+                    self.notice = (self.jobs.desktop.show_file)(file).err();
+                }
+            }
+            JobAction::ClearPicture => self.saved_picture = None,
         }
     }
 
@@ -1145,6 +1257,7 @@ impl MetalApp {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
             }
             TitlebarAction::Close => self.ask_quit = true,
+            TitlebarAction::OtherClip(by) => self.open_other_clip(ctx, by),
             TitlebarAction::None => {}
         }
     }
@@ -1212,6 +1325,13 @@ impl MetalApp {
         self.poll_updates(ctx);
         self.poll_elevation_restart(ctx);
         self.sync_mic_test(ctx);
+        self.poll_picture(ctx);
+        let help = |i: &mut egui::InputState| {
+            [egui::Key::F1, egui::Key::Questionmark].map(|key| i.consume_key(egui::Modifiers::NONE, key)).contains(&true)
+        };
+        if (self.show_shortcuts || keys_are_free(ctx)) && ctx.input_mut(help) {
+            self.show_shortcuts = !self.show_shortcuts;
+        }
 
         let open_clip = match &self.route {
             ActiveRoute::Viewer(id) => self.clips.iter().find(|c| c.id == *id).cloned(),
@@ -1220,9 +1340,14 @@ impl MetalApp {
         if std::mem::take(&mut self.new_titles) {
             load_script_fonts(ctx, self.clips.iter().flat_map(|c| [&*c.title, &*c.game]));
         }
+        let full = self.full_screen.is_on() && open_clip.is_some();
+        if full {
+            self.full_screen.follow_mouse(ctx);
+        }
+        let ends = self.ends();
         let page = match (&self.route, &open_clip) {
             (ActiveRoute::Settings, _) => TitlebarPage::Settings,
-            (ActiveRoute::Viewer(_), Some(_)) => TitlebarPage::Clip,
+            (ActiveRoute::Viewer(_), Some(_)) => TitlebarPage::Clip { ends },
             _ if self.clips.is_empty() => TitlebarPage::Empty,
             _ => TitlebarPage::Library(&mut self.filter),
         };
@@ -1237,16 +1362,17 @@ impl MetalApp {
             source: &self.config.capture_source,
             targets: &self.settings_ui.targets,
         };
-        let action = bar
-            .show(ctx, |ui| {
-                ui.set_width(ctx.screen_rect().width());
-                show_titlebar(ui, ctx, recorder, page)
-            })
-            .inner;
+        let titlebar = |ui: &mut egui::Ui| {
+            ui.set_width(ctx.screen_rect().width());
+            show_titlebar(ui, ctx, recorder, page)
+        };
+        let action = if full { TitlebarAction::None } else { bar.show(ctx, titlebar).inner };
         self.apply_titlebar_action(ctx, action);
         self.take_dropped(ctx);
 
-        if let Some(action) = show_jobs_strip(ctx, &jobs, self.notice.as_deref()) {
+        let picture = self.saved_picture.as_ref().map(|(path, _)| path.as_path());
+        let strip = (!full).then(|| show_jobs_strip(ctx, &jobs, self.notice.as_deref(), picture));
+        if let Some(action) = strip.flatten() {
             self.apply_job_action(action);
         }
 
@@ -1254,7 +1380,7 @@ impl MetalApp {
         match show_elevation_bar(
             ctx,
             &self.status,
-            self.daemon_online,
+            self.daemon_online && !full,
             &self.config.clip_hotkey,
             self.dismissed_elevated_target.as_deref(),
             self.settings_ui.restarting_as_admin,
@@ -1269,7 +1395,8 @@ impl MetalApp {
             ElevationBarAction::None => {}
         }
 
-        match show_update_bar(ctx, &self.updates, blocker) {
+        let update = if full { UpdateBarAction::None } else { show_update_bar(ctx, &self.updates, blocker) };
+        match update {
             UpdateBarAction::Install => self.updates.begin_install(),
             UpdateBarAction::Later => self.updates.dismissed = true,
             UpdateBarAction::None => {}
@@ -1297,8 +1424,10 @@ impl MetalApp {
         }
         if self.route != ActiveRoute::Library {
             self.big_picture.clear();
+            self.hover.stop();
         }
 
+        let mut other_clip = None;
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(BG_CANVAS).inner_margin(margins.unwrap_or_default()))
             .show(ctx, |ui| match self.route.clone() {
@@ -1325,7 +1454,7 @@ impl MetalApp {
                     } else {
                         let uncovered = self.uncovered().map(str::to_owned);
                         let drive = self.drive.connected.then_some(&self.drive);
-                        let visible = filter_clips(&self.clips, &self.filter, drive.map(|d| &d.cloud));
+                        let visible = shown_clips(&self.clips, &self.filter, &self.drive);
                         let folder = self.config.clips_dir.file_name().and_then(|s| s.to_str());
                         let totals = LibraryTotals {
                             clips: &self.clips,
@@ -1338,10 +1467,15 @@ impl MetalApp {
                         let pictures = Pictures {
                             thumbs: &mut self.thumbs,
                             big: &mut self.big_picture,
+                            hover: &mut self.hover,
                             uncovered,
                         };
                         let action =
                             show_library(ui, &visible, &totals, &mut self.filter, pictures, drive);
+                        let (clips, open) = (&self.clips, self.viewer.as_ref());
+                        self.hover.follow(ctx, |id, size| {
+                            play_clip(ctx, clips.iter().find(|c| c.id == id)?, clips, open, size)
+                        });
                         self.apply_library_action(action);
                     }
                 }
@@ -1352,7 +1486,7 @@ impl MetalApp {
                             self.open_clip_viewer(&clip.id);
                         }
                         if let Some(vs) = self.viewer.as_mut() {
-                            vs.follow_window(ui.max_rect(), ctx.pixels_per_point());
+                            vs.follow_window(ui.max_rect(), ctx.pixels_per_point(), full);
                         }
                         let ready = self.player.as_ref();
                         if !ready.is_some_and(|p| p.is_same_clip(&clip.file_path)) {
@@ -1413,7 +1547,12 @@ impl MetalApp {
                             player,
                             &mut self.thumbs,
                             &mut self.blur_presets,
+                            &self.full_screen,
+                            ends,
                         );
+                        if matches!(act, ViewerAction::TogglePlay | ViewerAction::Seek(_)) {
+                            self.full_screen.wake(ctx);
+                        }
                         match act {
                             // Playing starts at the top of the next frame.
                             ViewerAction::TogglePlay if !vs.playing => player.stop_playback(),
@@ -1433,6 +1572,11 @@ impl MetalApp {
                             }
                             ViewerAction::SaveTrim => self.export_current_clip(Then::Keep),
                             ViewerAction::OpenPrepShare => self.open_share(),
+                            ViewerAction::OtherClip(by) => other_clip = Some(by),
+                            ViewerAction::FullScreen => {
+                                self.full_screen.set(ctx, !self.full_screen.is_on());
+                            }
+                            ViewerAction::SavePicture => self.save_picture(ctx),
                             ViewerAction::TogglePlay | ViewerAction::None => {}
                         }
                         if !dragging {
@@ -1492,6 +1636,7 @@ impl MetalApp {
                         SettingsAction::CheckForUpdates => self.updates.check_now(),
                         SettingsAction::InstallUpdate => self.updates.begin_install(),
                         SettingsAction::RestartAsAdmin => self.begin_elevated_restart(),
+                        SettingsAction::ShowShortcuts => self.show_shortcuts = true,
                         SettingsAction::SaveAndSync => {
                             let mut save_res = self
                                 .config
@@ -1583,6 +1728,13 @@ impl MetalApp {
                     self.sync_mic_test(ctx);
                 }
             });
+        // Not before the clip that's left is saved.
+        if let Some(by) = other_clip {
+            self.open_other_clip(ctx, by);
+        }
+        if !matches!(self.route, ActiveRoute::Viewer(_)) {
+            self.full_screen.set(ctx, false);
+        }
 
         if self.show_add_clip {
             let open = open_clip.as_ref().zip(self.viewer.as_mut());
@@ -1757,7 +1909,13 @@ impl MetalApp {
             }
         }
 
-        handle_window_resize(ctx);
+        if self.show_shortcuts && show_shortcuts(ctx, &self.config) {
+            self.show_shortcuts = false;
+        }
+
+        if !full {
+            handle_window_resize(ctx);
+        }
     }
 
     /// Keeps the live microphone test aligned with the active page, toggle, and chosen input.
@@ -1813,6 +1971,7 @@ impl eframe::App for MetalApp {
         if self.hidden {
             self.mic_test.reset();
             self.big_picture.clear();
+            self.hover.stop();
             self.thumbs.clear();
             return;
         }
@@ -1837,7 +1996,7 @@ impl eframe::App for MetalApp {
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         if let Some(window) = self.window.as_mut() {
-            window.keep(storage);
+            window.keep(storage, self.full_screen.is_on());
         }
     }
 }

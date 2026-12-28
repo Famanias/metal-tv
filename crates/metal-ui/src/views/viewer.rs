@@ -13,17 +13,19 @@ use crate::views::editor::{
     editor_height, marker_name, paint_frames, paint_playhead, paint_waveform, show_editor, show_markers, track_color, EditorUi,
     Scale,
 };
+use crate::views::full_screen::{play_look, show_full_screen, FullScreen, SAVE_PICTURE};
 use crate::views::library::get_or_load_thumbnail;
 use crate::views::titlebar::TITLEBAR_H;
+use crate::views::viewer_keys::viewer_keys;
 use crate::widgets::{
-    combo, combo_width, fit_text, hint, paint_fade, paint_focus, paint_image_contain, paint_text_left, poster_label,
+    combo, combo_width, fit_text, hint, keys_are_free, paint_fade, paint_focus, paint_image_contain, paint_text_left, poster_label,
     segmented, Button, ButtonKind,
 };
 use egui::{
     vec2, Align, Color32, CornerRadius, FontId, Layout, Pos2, Rect, Sense, Stroke, TextureHandle, Ui,
     UiBuilder,
 };
-use metal_core::edit::{snap_to_frame, BlurBox, BlurPreset, EditList, FrameShape, Segment};
+use metal_core::edit::{BlurBox, BlurPreset, EditList, FrameShape, Segment};
 use metal_core::models::{AudioTrack, ClipMetadata, EncoderKind, ExportTarget, TrackKind};
 use metal_ffmpeg::animation::{AnimationFormat, MAX_ANIMATION_SECS};
 use metal_ffmpeg::render::fit;
@@ -79,13 +81,20 @@ pub struct ViewerState {
     pub note_saved: String,
     /// Saving the draft went wrong, so it isn't tried again on every frame.
     pub note_failed: bool,
+    /// The video was clicked then, which may still become a double-click.
+    pub clicked_at: Option<f64>,
+    /// When an arrow key last skipped.
+    pub skipped_at: f64,
+    /// A few words over the video, and when they came.
+    pub said: Option<(String, f64)>,
 }
 
 impl ViewerState {
     /// Keeps the video as sharp as its place in `area` can show. Call before the player is used.
-    pub fn follow_window(&mut self, area: Rect, pixels_per_point: f32) {
+    pub fn follow_window(&mut self, area: Rect, pixels_per_point: f32, full_screen: bool) {
         let editing = self.is_editing().then_some(self.tracks.len());
-        let video = places(area, editing, self.blur.open).video.size() * pixels_per_point;
+        let video = if full_screen { area } else { places(area, editing, self.blur.open).video };
+        let video = video.size() * pixels_per_point;
         self.room = room_for(video.x, video.y);
     }
 
@@ -119,6 +128,9 @@ impl ViewerState {
             note_draft: clip.note.clone(),
             note_saved: clip.note.clone(),
             note_failed: false,
+            clicked_at: None,
+            skipped_at: 0.0,
+            said: None,
         }
     }
 
@@ -138,6 +150,11 @@ pub enum ViewerAction {
     OpenPrepShare,
     AddClip,
     SavePresets,
+    /// The clip before (-1) or after (1) this one in the library.
+    OtherClip(isize),
+    /// Into full screen, or out of it.
+    FullScreen,
+    SavePicture,
 }
 
 pub fn format_timestamp_precise(secs: f64) -> String {
@@ -235,9 +252,40 @@ pub fn show_viewer(
     player: &mut ClipPlayer,
     thumbs: &mut HashMap<PathBuf, TextureHandle>,
     presets: &mut Vec<BlurPreset>,
+    full: &FullScreen,
+    ends: (bool, bool),
 ) -> (ViewerAction, Option<DetailsAction>) {
     let mut action = ViewerAction::None;
     let before = (state.trim_start_secs, state.trim_end_secs, state.tracks.clone());
+    viewer_keys(ctx, clip, state, full.is_on(), &mut action);
+    let about = if full.is_on() {
+        let picture = clip_picture(ctx, clip, player, thumbs);
+        show_full_screen(ui, clip, state, picture.as_ref(), full, ends, &mut action);
+        None
+    } else {
+        show_page(ui, clip, state, encoder, exporting, mixer, player, thumbs, presets, &mut action)
+    };
+    if before != (state.trim_start_secs, state.trim_end_secs, state.tracks.clone()) {
+        // An older export no longer sounds the same, or isn't the same stretch.
+        state.exported = None;
+    }
+    (action, about)
+}
+
+/// The video with everything around it.
+#[allow(clippy::too_many_arguments)]
+fn show_page(
+    ui: &mut Ui,
+    clip: &ClipMetadata,
+    state: &mut ViewerState,
+    encoder: EncoderKind,
+    exporting: bool,
+    mixer: &TrackMixer,
+    player: &mut ClipPlayer,
+    thumbs: &mut HashMap<PathBuf, TextureHandle>,
+    presets: &mut Vec<BlurPreset>,
+    action: &mut ViewerAction,
+) -> Option<DetailsAction> {
 
     let area = ui.max_rect();
     ui.allocate_rect(area, Sense::hover());
@@ -246,43 +294,80 @@ pub fn show_viewer(
 
     // Video
     ui.painter().rect_filled(video, 0.0, Color32::BLACK);
-    if let Some(tex) = clip_picture(ctx, clip, player, thumbs) {
+    if let Some(tex) = clip_picture(ui.ctx(), clip, player, thumbs) {
         paint_image_contain(ui, &tex, video, CornerRadius::ZERO);
     }
     if state.blur.open {
+        state.clicked_at = None;
         show_blur_overlay(ui, picture_rect(video, state, player), state);
-    } else if ui.interact(video, egui::Id::new(VIDEO), Sense::click()).clicked() {
-        state.playing = !state.playing;
-        action = ViewerAction::TogglePlay;
+    } else {
+        video_clicks(ui, video, state, action);
     }
-    let about = show_column(ui, column, clip, state, encoder, exporting, mixer, player, &mut action);
-    control_row(ui, controls, clip, state, &mut action);
+    paint_said(ui, video, state);
+    let about = show_column(ui, column, clip, state, encoder, exporting, mixer, player, action);
+    control_row(ui, controls, clip, state, action);
 
-    let typing = ui.memory(|m| m.focused().is_some());
-    if !typing && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z)) {
+    if keys_are_free(ui.ctx()) && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z)) {
         state.undo();
     }
     if state.is_editing() {
-        show_editor(ui, timeline, clip, state, player, &mut action);
+        show_editor(ui, timeline, clip, state, player, action);
     } else {
-        show_timeline(ui, timeline, clip, state, player, &mut action);
+        show_timeline(ui, timeline, clip, state, player, action);
     }
 
     if state.blur.open {
         let mut tools = child(ui, tools, Layout::top_down(Align::Min));
         if blur_card(&mut tools, &clip.game, state, presets) {
-            action = ViewerAction::SavePresets;
+            *action = ViewerAction::SavePresets;
         }
     }
-
-    if before != (state.trim_start_secs, state.trim_end_secs, state.tracks.clone()) {
-        // An older export no longer sounds the same, or isn't the same stretch.
-        state.exported = None;
-    }
-    (action, about)
+    about
 }
 
 pub const VIDEO: &str = "video_stage";
+
+/// A double-click is for full screen. A single one plays or pauses, once it's sure to be one.
+pub fn video_clicks(ui: &Ui, video: Rect, state: &mut ViewerState, action: &mut ViewerAction) {
+    let resp = ui.interact(video, egui::Id::new(VIDEO), Sense::click());
+    let now = ui.input(|i| i.time);
+    if resp.double_clicked() {
+        state.clicked_at = None;
+        *action = ViewerAction::FullScreen;
+    } else if resp.clicked() && !resp.triple_clicked() {
+        state.clicked_at = Some(now);
+    }
+    let Some(at) = state.clicked_at else { return };
+    let left = at + ui.ctx().options(|o| o.input_options.max_double_click_delay) - now;
+    if left > 0.0 {
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(left));
+        return;
+    }
+    state.clicked_at = None;
+    state.playing = !state.playing;
+    *action = ViewerAction::TogglePlay;
+}
+
+const SAID_SECS: f64 = 1.8;
+
+/// What `ViewerState::say` was told, at the top of the video.
+pub fn paint_said(ui: &Ui, video: Rect, state: &mut ViewerState) {
+    let now = ui.input(|i| i.time);
+    let Some((text, since)) = &state.said else { return };
+    let left = since + SAID_SECS - now;
+    if left <= 0.0 {
+        state.said = None;
+        return;
+    }
+    let text = fit_text(ui, text, FontId::proportional(14.0), TEXT_PRIMARY, video.width() - 48.0);
+    let plate = Rect::from_center_size(
+        Pos2::new(video.center().x, video.top() + 28.0),
+        text.size() + vec2(28.0, 14.0),
+    );
+    ui.painter().rect_filled(plate, 4.0, Color32::from_black_alpha(200));
+    paint_text_left(ui, text, plate.left() + 14.0, plate.center().y);
+    ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(left));
+}
 
 /// The picture the video is at, or the clip's thumbnail until there is one.
 pub fn clip_picture(
@@ -424,7 +509,7 @@ fn control_row(ui: &mut Ui, row: Rect, clip: &ClipMetadata, state: &mut ViewerSt
     let mut tools = child(ui, row.with_min_x(start), Layout::left_to_right(Align::Center));
     clip_tools(&mut tools, clip, state, roomy, action);
     // The space around the last one doesn't count.
-    let width = tools.min_rect().width() - if roomy { 10.0 } else { 6.0 };
+    let width = tools.min_rect().width() - 6.0;
     if (width - known).abs() > 0.5 {
         ui.data_mut(|d| d.insert_temp(id, width));
         ui.ctx().request_discard("the clip's tools changed their width");
@@ -432,28 +517,17 @@ fn control_row(ui: &mut Ui, row: Rect, clip: &ClipMetadata, state: &mut ViewerSt
 }
 
 fn transport(ui: &mut Ui, clip: &ClipMetadata, state: &mut ViewerState, roomy: bool, action: &mut ViewerAction) {
-    let frame_step = 1.0 / f64::from(clip.fps.max(30));
     ui.spacing_mut().item_spacing.x = if roomy { 8.0 } else { 2.0 };
-    let (icon, tip) = if state.playing {
-        (VectorIcon::Pause, "Pause")
-    } else {
-        (VectorIcon::Play, "Play")
-    };
+    let (icon, tip) = play_look(state.playing);
     if ghost_icon_button(ui, icon, 30.0, TEXT_PRIMARY, BG_HOVER, tip).clicked() {
         state.playing = !state.playing;
         *action = ViewerAction::TogglePlay;
     }
-    if ghost_icon_button(ui, VectorIcon::StepBack, 30.0, TEXT_PRIMARY, BG_HOVER, "Back one frame").clicked() {
-        state.playing = false;
-        let back = snap_to_frame(state.playhead_secs - frame_step, clip.fps);
-        state.playhead_secs = back.max(state.range().0);
-        *action = ViewerAction::Seek(state.playhead_secs);
+    if ghost_icon_button(ui, VectorIcon::StepBack, 30.0, TEXT_PRIMARY, BG_HOVER, "Back one frame (,)").clicked() {
+        state.step_frame(clip, -1.0, action);
     }
-    if ghost_icon_button(ui, VectorIcon::StepForward, 30.0, TEXT_PRIMARY, BG_HOVER, "Forward one frame").clicked() {
-        state.playing = false;
-        let on = snap_to_frame(state.playhead_secs + frame_step, clip.fps);
-        state.playhead_secs = on.min(state.range().1);
-        *action = ViewerAction::Seek(state.playhead_secs);
+    if ghost_icon_button(ui, VectorIcon::StepForward, 30.0, TEXT_PRIMARY, BG_HOVER, "Forward one frame (.)").clicked() {
+        state.step_frame(clip, 1.0, action);
     }
     let (loop_color, loop_tip) = if state.looping {
         (TEXT_PRIMARY, "Loop trimmed range: on")
@@ -540,6 +614,13 @@ fn clip_tools(ui: &mut Ui, clip: &ClipMetadata, state: &mut ViewerState, roomy: 
             state.thumbnail_of = None;
         }
     });
+    // Without a word, or a window of the usual size has no room for the others'.
+    if ghost_icon_button(ui, VectorIcon::Camera, 30.0, TEXT_PRIMARY, BG_HOVER, SAVE_PICTURE).clicked() {
+        *action = ViewerAction::SavePicture;
+    }
+    if ghost_icon_button(ui, VectorIcon::FullScreen, 30.0, TEXT_PRIMARY, BG_HOVER, "Full screen (F)").clicked() {
+        *action = ViewerAction::FullScreen;
+    }
 }
 
 fn show_timeline(
@@ -594,20 +675,8 @@ fn show_timeline(
                 state.drag.unwrap_or(TimelineDrag::Playhead)
             };
             match target {
-                TimelineDrag::TrimStart => {
-                    state.trim_start_secs = secs.min(state.trim_end_secs - 0.2).max(0.0);
-                    if state.playhead_secs < state.trim_start_secs {
-                        state.playhead_secs = state.trim_start_secs;
-                        *action = ViewerAction::Seek(state.playhead_secs);
-                    }
-                }
-                TimelineDrag::TrimEnd => {
-                    state.trim_end_secs = secs.max(state.trim_start_secs + 0.2).min(total);
-                    if state.playhead_secs > state.trim_end_secs {
-                        state.playhead_secs = state.trim_end_secs;
-                        *action = ViewerAction::Seek(state.playhead_secs);
-                    }
-                }
+                TimelineDrag::TrimStart => state.trim_from(secs, action),
+                TimelineDrag::TrimEnd => state.trim_to(secs, total, action),
                 TimelineDrag::Playhead => {
                     state.playhead_secs = secs;
                     *action = ViewerAction::Seek(secs);

@@ -3,6 +3,7 @@ use crate::theme::{
     format_buffer_length, ACCENT_AMBER, BG_CANVAS, BG_HOVER, STATUS_DANGER, STATUS_LIVE, TEXT_MUTED,
     TEXT_ON_PICTURE, TEXT_PRIMARY, TEXT_SECONDARY,
 };
+use crate::views::full_screen::other_clip_buttons;
 use crate::views::library::{search_box, ClipTypeFilter, LibraryFilterState, SEARCH_FIELD};
 use crate::views::settings::target_menu;
 use crate::widgets::{fit_text, paint_fade, paint_focus, paint_text_left, status_pill, Button, ButtonKind};
@@ -19,6 +20,8 @@ pub enum TitlebarAction {
     RefreshTargets,
     Capture(CaptureSource),
     BackToLibrary,
+    /// The clip before (-1) or after (1) the open one.
+    OtherClip(isize),
     OpenSettings,
     Minimize,
     ToggleMaximize,
@@ -204,7 +207,8 @@ pub enum TitlebarPage<'a> {
     /// Before there are any clips, so there's nothing to filter or search.
     Empty,
     Library(&'a mut LibraryFilterState),
-    Clip,
+    /// Whether there's a clip before and after this one.
+    Clip { ends: (bool, bool) },
     Settings,
 }
 
@@ -257,7 +261,7 @@ pub fn show_titlebar(
     let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), TITLEBAR_H), Sense::hover());
     let dark = match &page {
         TitlebarPage::Library(filter) => filter.bar_shade,
-        TitlebarPage::Clip | TitlebarPage::Empty | TitlebarPage::Settings => 1.0,
+        TitlebarPage::Clip { .. } | TitlebarPage::Empty | TitlebarPage::Settings => 1.0,
     };
     let on_picture = dark < 1.0;
     ui.painter().rect_filled(bar, 0.0, BG_CANVAS.gamma_multiply(dark));
@@ -281,10 +285,15 @@ pub fn show_titlebar(
             paint_brand_mark(ui, 26.0);
             ui.add_space(4.0);
         }
-        TitlebarPage::Clip | TitlebarPage::Settings => {
+        TitlebarPage::Clip { .. } | TitlebarPage::Settings => {
             let back = Button::new(ButtonKind::Secondary, "Clips").icon(VectorIcon::BackArrow).height(28.0);
             if ui.add(back).clicked() {
                 action = TitlebarAction::BackToLibrary;
+            }
+            if let TitlebarPage::Clip { ends } = page {
+                if let Some(by) = other_clip_buttons(ui, 28.0, ends) {
+                    action = TitlebarAction::OtherClip(by);
+                }
             }
         }
     }

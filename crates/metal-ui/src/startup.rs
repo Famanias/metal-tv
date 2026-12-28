@@ -95,14 +95,14 @@ impl WindowMemory {
         Some(Self { hwnd: hwnd.0 as isize, good })
     }
 
-    /// Call when eframe has just saved the window.
-    pub fn keep(&mut self, storage: &mut dyn eframe::Storage) {
+    /// Call when eframe has just saved the window. The next start mustn't open in full screen.
+    pub fn keep(&mut self, storage: &mut dyn eframe::Storage, full_screen: bool) {
         let minimised = unsafe { IsIconic(HWND(self.hwnd as *mut c_void)) }.as_bool();
-        self.keep_unless(minimised, storage);
+        self.keep_unless(minimised || full_screen, storage);
     }
 
-    fn keep_unless(&mut self, minimised: bool, storage: &mut dyn eframe::Storage) {
-        if minimised {
+    fn keep_unless(&mut self, unusual: bool, storage: &mut dyn eframe::Storage) {
+        if unusual {
             // Empty means none, so the next start uses the usual size.
             storage.set_string(WINDOW_KEY, self.good.clone().unwrap_or_default());
         } else {
