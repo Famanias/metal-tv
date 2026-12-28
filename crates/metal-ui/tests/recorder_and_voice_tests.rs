@@ -421,6 +421,8 @@ fn a_new_clip_wakes_the_window_at_once() {
             _ => IpcResponse::Status {
                 status: Box::new(CaptureStatus {
                     library_version: saved.load(Ordering::SeqCst),
+                    // Run as Administrator, the app swaps a recorder that isn't.
+                    daemon_elevated: true,
                     ..CaptureStatus::default()
                 }),
             },
