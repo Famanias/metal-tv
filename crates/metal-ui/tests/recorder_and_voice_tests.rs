@@ -387,7 +387,8 @@ fn teaching_a_voice_ends_with_something_to_save() {
     assert_eq!(tester.phase(), MicTestPhase::Teaching);
     let deadline = Instant::now() + std::time::Duration::from_secs(60);
     let mut lesson = None;
-    while lesson != Some(Lesson::Done) {
+    // Done can show a moment before the microphone has stopped, and the voice comes after that.
+    while lesson != Some(Lesson::Done) || tester.phase() == MicTestPhase::Teaching {
         assert!(Instant::now() < deadline, "stuck at {lesson:?}");
         lesson = tester.poll_snapshot().lesson;
         std::thread::sleep(std::time::Duration::from_millis(5));
