@@ -380,24 +380,33 @@ fn scrollbar(ui: &mut Ui, inner: Rect, state: &mut ViewerState, total: f64) {
 
 fn toolbar(ui: &mut Ui, clip: &ClipMetadata, state: &mut ViewerState, action: &mut ViewerAction) {
     ui.spacing_mut().item_spacing.x = 4.0;
-    let button = |text, icon| Button::new(ButtonKind::Secondary, text).icon(icon).height(TOOLBAR_H);
+    let roomy = ui.available_width() > 620.0;
+    // Without room for its words, a button is only its icon.
+    let button = |ui: &mut Ui, text, icon, tip: &str| {
+        if roomy {
+            let button = Button::new(ButtonKind::Secondary, text).icon(icon).height(TOOLBAR_H);
+            return ui.add(button).on_hover_text(tip);
+        }
+        let color = if ui.is_enabled() { TEXT_PRIMARY } else { BORDER_ACTIVE };
+        ghost_icon_button(ui, icon, TOOLBAR_H, color, BG_HOVER, tip)
+    };
     let free = keys_are_free(ui.ctx());
     let pressed = |ui: &Ui, key| free && ui.input_mut(|i| i.consume_key(Modifiers::NONE, key));
     let several = state.edit.segments.len() > 1;
 
-    if ui.add(button("Split", VectorIcon::Scissors)).on_hover_text("Cut at the playhead (S)").clicked()
+    if button(ui, "Split", VectorIcon::Scissors, "Cut at the playhead (S)").clicked()
         || pressed(ui, Key::S)
     {
         state.split(clip);
     }
     let delete = ui
-        .add_enabled(several, button("Delete part", VectorIcon::Trash))
-        .on_hover_text("Delete the selected part (Del)")
+        .add_enabled_ui(several, |ui| button(ui, "Delete part", VectorIcon::Trash, "Delete the selected part (Del)"))
+        .inner
         .on_disabled_hover_text("Split the clip first");
     if delete.clicked() || pressed(ui, Key::Delete) {
         state.delete_selected();
     }
-    if ui.add(button("Add clip", VectorIcon::Plus)).on_hover_text("Join another clip on").clicked() {
+    if button(ui, "Add clip", VectorIcon::Plus, "Join another clip on").clicked() {
         *action = ViewerAction::AddClip;
     }
     ui.add_space(4.0);
