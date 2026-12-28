@@ -1,3 +1,4 @@
+use crate::capture_timing::{timed, CaptureTiming};
 use crate::wasapi::ensure_mta;
 use metal_core::traits::CaptureBackend;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -152,6 +153,7 @@ pub struct WgcCapture {
     current: Vec<u8>,
     source_size: SourceSize,
     wgc: Option<WgcPipeline>,
+    timing: Option<CaptureTiming>,
 }
 
 pub type DesktopCapture = WgcCapture;
@@ -199,6 +201,7 @@ impl WgcCapture {
             current: vec![0u8; (width * height * 4) as usize],
             source_size,
             wgc,
+            timing: CaptureTiming::if_enabled(width, height, fps),
         })
     }
 
@@ -356,22 +359,28 @@ impl WgcCapture {
             let Some((_, _, staging)) = &wgc.staging else {
                 return Ok(());
             };
+            let bytes = sw as usize * sh as usize * 4;
             unsafe {
-                wgc.context.CopyResource(staging, &texture);
                 let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-                wgc.context
-                    .Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
+                // The copy is only queued here. `Map` waits until the graphics card has done it.
+                timed(&mut self.timing, "GPU to memory", bytes, || {
+                    wgc.context.CopyResource(staging, &texture);
+                    wgc.context
+                        .Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
+                })?;
                 let pitch = mapped.RowPitch as usize;
                 if !mapped.pData.is_null() && pitch >= sw as usize * 4 && sh > 0 {
                     let src =
                         std::slice::from_raw_parts(mapped.pData.cast::<u8>(), pitch * sh as usize);
-                    fit_bgra(
-                        src,
-                        pitch,
-                        (sw as usize, sh as usize),
-                        &mut self.current,
-                        (self.width as usize, self.height as usize),
-                    );
+                    timed(&mut self.timing, "copy or resize", bytes, || {
+                        fit_bgra(
+                            src,
+                            pitch,
+                            (sw as usize, sh as usize),
+                            &mut self.current,
+                            (self.width as usize, self.height as usize),
+                        );
+                    });
                 }
                 wgc.context.Unmap(staging, 0);
             }
@@ -471,10 +480,14 @@ impl CaptureBackend for WgcCapture {
                 tracing::debug!("WGC frame skipped: {e}");
             }
         } else {
-            self.capture_gdi();
+            let mut timing = self.timing.take();
+            timed(&mut timing, "GDI screen copy", self.current.len(), || self.capture_gdi());
+            self.timing = timing;
         }
-        out.clear();
-        out.extend_from_slice(&self.current);
+        timed(&mut self.timing, "copy to queue", self.current.len(), || {
+            out.clear();
+            out.extend_from_slice(&self.current);
+        });
         true
     }
 }

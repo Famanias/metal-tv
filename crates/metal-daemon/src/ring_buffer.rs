@@ -1,3 +1,4 @@
+use crate::frame_counts::FrameCounts;
 use metal_core::config::REPLAY_SECS;
 use metal_core::models::SessionEvent;
 use std::collections::VecDeque;
@@ -25,7 +26,7 @@ pub enum RingError {
 #[derive(Clone)]
 pub struct FragmentRingBuffer {
     init_segment: Option<Vec<u8>>,
-    fragments: VecDeque<(Instant, Arc<Vec<u8>>)>,
+    fragments: VecDeque<(Instant, Arc<Vec<u8>>, FrameCounts)>,
     /// Moments marked for the next clip. Kept here so they go when the replay starts over.
     marks: Vec<(Instant, SessionEvent)>,
     max_fragments: usize,
@@ -56,14 +57,23 @@ impl FragmentRingBuffer {
     }
 
     pub fn push_fragment_at(&mut self, now: Instant, bytes: impl Into<Arc<Vec<u8>>>) {
-        self.fragments.push_back((now, bytes.into()));
+        self.push_counted_fragment_at(now, bytes, FrameCounts::default());
+    }
+
+    pub fn push_counted_fragment_at(
+        &mut self,
+        now: Instant,
+        bytes: impl Into<Arc<Vec<u8>>>,
+        frames: FrameCounts,
+    ) {
+        self.fragments.push_back((now, bytes.into(), frames));
         let mut evicted = None;
         while self.fragments.len() > self.max_fragments {
             evicted = self.fragments.pop_front();
         }
         // Always keep at least 1 fragment, but evict any older than `max_duration`
         while self.fragments.len() > 1 {
-            if let Some((oldest_ts, _)) = self.fragments.front() {
+            if let Some((oldest_ts, ..)) = self.fragments.front() {
                 if now.saturating_duration_since(*oldest_ts) > self.max_duration {
                     evicted = self.fragments.pop_front();
                     continue;
@@ -71,7 +81,7 @@ impl FragmentRingBuffer {
             }
             break;
         }
-        if let Some((gone, _)) = evicted {
+        if let Some((gone, ..)) = evicted {
             self.marks.retain(|(at, _)| *at > gone);
         }
     }
@@ -95,14 +105,23 @@ impl FragmentRingBuffer {
         self.fragments.len()
     }
 
+    /// What happened to the frames of the buffered video.
+    pub fn frame_counts(&self) -> FrameCounts {
+        let mut total = FrameCounts::default();
+        for (_, _, frames) in &self.fragments {
+            total += *frames;
+        }
+        total
+    }
+
     /// When the newest fragment arrived.
     pub fn last_arrival(&self) -> Option<Instant> {
-        self.fragments.back().map(|(at, _)| *at)
+        self.fragments.back().map(|(at, ..)| *at)
     }
 
     pub fn total_bytes(&self) -> usize {
         let init = self.init_segment.as_ref().map_or(0, Vec::len);
-        let frags: usize = self.fragments.iter().map(|(_, b)| b.len()).sum();
+        let frags: usize = self.fragments.iter().map(|(_, b, _)| b.len()).sum();
         init + frags
     }
 
@@ -119,7 +138,7 @@ impl FragmentRingBuffer {
         let mut file = std::fs::File::create(&tmp)?;
         file.write_all(init)?;
         let mut written = init.len() as u64;
-        for (_, frag) in &self.fragments {
+        for (_, frag, _) in &self.fragments {
             file.write_all(frag)?;
             written += frag.len() as u64;
         }

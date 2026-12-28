@@ -142,6 +142,28 @@ fn ffmpeg() -> FfmpegPaths {
     discover_ffmpeg().expect("ffmpeg.exe required")
 }
 
+/// Runs `work` and returns what it logged on this thread.
+fn logged(work: impl FnOnce()) -> String {
+    let log = tempfile::NamedTempFile::new().unwrap();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(Mutex::new(log.reopen().unwrap()))
+        .finish();
+    tracing::subscriber::with_default(subscriber, work);
+    std::fs::read_to_string(log.path()).unwrap()
+}
+
+/// Whether `log` has the line that benchmarks read, with believable numbers.
+fn reports_frames(log: &str, what: &str, file: &Path) -> bool {
+    let start = format!("{what} frames: ");
+    let end = format!(" repeated: {}", file.display());
+    log.lines().any(|line| {
+        let counts = line.split_once(&start).and_then(|(_, rest)| rest.strip_suffix(&end));
+        let written = counts.and_then(|c| c.split_once(" written, ")?.0.parse::<u64>().ok());
+        written.is_some_and(|n| n > 0)
+    })
+}
+
 /// Ticks like the daemon does until `done`, failing after `secs`.
 fn tick_until(engine: &mut Engine, secs: u64, mut done: impl FnMut(&mut Engine) -> bool) {
     let deadline = Instant::now() + Duration::from_secs(secs);
@@ -190,7 +212,10 @@ fn saved_clip_is_filed_under_its_game_and_marked_as_ours() {
 
     let job = engine.begin_save(None).unwrap();
     assert!(engine.is_saving() && job.is_replay());
-    let clip = job.run().unwrap();
+    let mut clip = None;
+    let log = logged(|| clip = job.run().ok());
+    let clip = clip.expect("saved");
+    assert!(reports_frames(&log, "Clip", &clip.file_path), "{log}");
     engine.finish_save(true, None);
 
     assert!(!engine.is_saving());
@@ -253,7 +278,10 @@ fn recording_refuses_a_second_start_and_survives_its_window_closing() {
         std::thread::sleep(Duration::from_millis(50));
     };
     assert!(!job.is_replay());
-    let clip = job.run().unwrap();
+    let mut clip = None;
+    let log = logged(|| clip = job.run().ok());
+    let clip = clip.expect("saved");
+    assert!(reports_frames(&log, "Recording", &clip.file_path), "{log}");
     assert!(clip.is_full_recording && clip.made_by_us);
     assert!(probe_media(&ffmpeg, &clip.file_path).unwrap().duration_secs > 1.0);
     assert_ne!(engine.status.state, CaptureState::Recording);

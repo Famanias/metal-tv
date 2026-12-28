@@ -1,6 +1,8 @@
 pub mod camera;
+pub mod capture_timing;
 pub mod engine;
 pub mod events;
+pub mod frame_counts;
 pub mod hud;
 pub mod ipc_server;
 pub mod mic;

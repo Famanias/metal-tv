@@ -16,25 +16,6 @@ pub enum Fmp4Event {
     Fragment(Vec<u8>),
 }
 
-/// When the video in `fragment` starts, counted from the start of the capture `init` belongs to.
-pub fn fragment_start(init: &[u8], fragment: &[u8]) -> Option<Duration> {
-    // Video is the first track, so the first box of each kind is its.
-    let body = |data: &[u8], name: &[u8; 4]| {
-        let at = data.windows(4).position(|w| w == name)?;
-        data.get(at + 4..at + 28).map(<[u8]>::to_vec)
-    };
-    let u32_at = |b: &[u8], at: usize| u32::from_be_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]]);
-    // Version 1 of a box has 64-bit times.
-    let mdhd = body(init, b"mdhd")?;
-    let timescale = u32_at(&mdhd, if mdhd[0] == 1 { 20 } else { 12 });
-    let tfdt = body(fragment, b"tfdt")?;
-    let mut time = u64::from(u32_at(&tfdt, 4));
-    if tfdt[0] == 1 {
-        time = (time << 32) | u64::from(u32_at(&tfdt, 8));
-    }
-    (timescale > 0).then(|| Duration::from_secs_f64(time as f64 / f64::from(timescale)))
-}
-
 impl Fmp4Parser {
     pub fn new() -> Self {
         Self::default()
@@ -119,4 +100,52 @@ impl Fmp4Parser {
 
         events
     }
+}
+
+/// The boxes directly inside `bytes`, as type and content. Stops at one that doesn't fit.
+fn boxes(mut bytes: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
+    std::iter::from_fn(move || {
+        let len = u32::from_be_bytes(bytes.get(..4)?.try_into().ok()?) as usize;
+        let content = bytes.get(8..len)?;
+        let kind = &bytes[4..8];
+        bytes = &bytes[len..];
+        Some((kind, content))
+    })
+}
+
+/// When the video in `fragment` starts, counted from the start of the capture `init` belongs to.
+/// Video is the first track, so the first box of each kind is its.
+pub fn fragment_start(init: &[u8], fragment: &[u8]) -> Option<Duration> {
+    let find = |bytes, path: &[&[u8; 4]]| {
+        path.iter().try_fold(bytes, |bytes, name| Some(boxes(bytes).find(|(k, _)| k == *name)?.1))
+    };
+    let number = |b: &[u8], at| Some(u32::from_be_bytes(b.get(at..at + 4)?.try_into().ok()?));
+    // Version 1 of a box has 64-bit times.
+    let mdhd = find(init, &[b"moov", b"trak", b"mdia", b"mdhd"])?;
+    let timescale = number(mdhd, if mdhd.first() == Some(&1) { 20 } else { 12 })?;
+    let tfdt = find(fragment, &[b"moof", b"traf", b"tfdt"])?;
+    let mut time = u64::from(number(tfdt, 4)?);
+    if tfdt[0] == 1 {
+        time = (time << 32) | u64::from(number(tfdt, 8)?);
+    }
+    (timescale > 0).then(|| Duration::from_secs_f64(time as f64 / f64::from(timescale)))
+}
+
+/// How many video frames a fragment holds. Video is the first track of everything we capture.
+pub fn video_frame_count(fragment: &[u8]) -> u64 {
+    const VIDEO_TRACK: [u8; 4] = 1u32.to_be_bytes();
+    // `tfhd` and `trun` start with a version and flags, 4 bytes together.
+    let field = |content: &[u8]| content.get(4..8)?.try_into().ok();
+    let Some((b"moof", moof)) = boxes(fragment).next() else {
+        return 0;
+    };
+    boxes(moof)
+        .filter(|(kind, _)| kind == b"traf")
+        .filter(|(_, traf)| {
+            boxes(traf).any(|(kind, tfhd)| kind == b"tfhd" && field(tfhd) == Some(VIDEO_TRACK))
+        })
+        .flat_map(|(_, traf)| boxes(traf))
+        .filter(|(kind, _)| kind == b"trun")
+        .filter_map(|(_, trun)| Some(u64::from(u32::from_be_bytes(field(trun)?))))
+        .sum()
 }

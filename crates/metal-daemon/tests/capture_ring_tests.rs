@@ -1,12 +1,26 @@
 use metal_core::models::{EncoderKind, ResolutionPreset, SessionEvent, TrackKind};
 use metal_core::traits::{AudioBackend, CaptureBackend};
+use metal_daemon::frame_counts::FrameCounts;
 use metal_daemon::pipe_feeder::DropOldestQueue;
 use metal_daemon::recorder::CaptureSession;
 use metal_daemon::ring_buffer::FragmentRingBuffer;
-use metal_ffmpeg::discovery::discover_ffmpeg;
+use metal_ffmpeg::discovery::{discover_ffmpeg, FfmpegPaths};
 use metal_ffmpeg::probe::probe_media;
+use std::path::Path;
 use std::time::{Duration, Instant};
 use tempfile::tempdir;
+
+/// How many video frames a file really has.
+fn frames_in(paths: &FfmpegPaths, file: &Path) -> u64 {
+    let ffprobe = paths.ffprobe.as_ref().expect("ffprobe.exe required");
+    let out = std::process::Command::new(ffprobe)
+        .args(["-v", "error", "-select_streams", "v:0", "-count_packets"])
+        .args(["-show_entries", "stream=nb_read_packets", "-of", "default=nk=1:nw=1"])
+        .arg(file)
+        .output()
+        .unwrap();
+    String::from_utf8(out.stdout).unwrap().trim().parse().unwrap()
+}
 
 struct FakeVideo {
     width: u32,
@@ -141,6 +155,18 @@ fn ring_buffer_forgets_marks_with_their_fragment() {
 }
 
 #[test]
+fn ring_buffer_counts_only_the_frames_it_still_holds() {
+    let mut ring = FragmentRingBuffer::new(2);
+    let base = Instant::now();
+    assert_eq!(ring.frame_counts(), FrameCounts::default());
+    for (i, dropped) in [100, 20, 3].into_iter().enumerate() {
+        let frames = FrameCounts { written: 30, dropped, repeated: 1 };
+        ring.push_counted_fragment_at(base + Duration::from_secs(i as u64), vec![0], frames);
+    }
+    assert_eq!(ring.frame_counts(), FrameCounts { written: 60, dropped: 23, repeated: 2 });
+}
+
+#[test]
 fn drop_oldest_queue_caps_size() {
     let q = DropOldestQueue::new(2);
     q.push(1);
@@ -229,8 +255,9 @@ fn evicted_ring_buffer_remux_rebases_timestamps_to_zero() {
     std::thread::sleep(Duration::from_millis(4500));
     let dir = tempdir().unwrap();
     let out_mp4 = dir.path().join("rebased_clip.mp4");
-    let bytes = session.flush_clip(&out_mp4).unwrap();
-    assert!(bytes > 1024);
+    let saved = session.replay_handle().unwrap().flush_clip(&out_mp4).unwrap();
+    assert!(saved.size_bytes > 1024);
+    assert_eq!(saved.frames.written, frames_in(&paths, &out_mp4), "the clip's own frames");
     session.stop();
 
     let probe = probe_media(&paths, &out_mp4).unwrap();

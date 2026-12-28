@@ -211,11 +211,11 @@ impl SaveJob {
         let mut duration_secs = f64::from(self.config.buffer_seconds);
         let is_full_recording = !self.is_replay();
         let mut marks = Vec::new();
-        let size_bytes = match self.source {
+        let (size_bytes, frames) = match self.source {
             SaveSource::Replay(replay) => {
-                let (size, found) = replay.flush_clip(&self.dest).map_err(|e| e.to_string())?;
-                marks = found;
-                size
+                let saved = replay.flush_clip(&self.dest).map_err(|e| e.to_string())?;
+                marks = saved.marks;
+                (saved.size_bytes, saved.frames)
             }
             SaveSource::Recording { capture, file, stopped, elapsed } => {
                 duration_secs = elapsed.as_secs_f64();
@@ -229,15 +229,19 @@ impl SaveJob {
                 if let Some(capture) = Arc::into_inner(capture) {
                     capture.session.finish();
                 }
-                if let Err(e) = file.close() {
+                let (frames, written) = file.close();
+                if let Err(e) = written {
                     tracing::error!("Recording cut short: {e}");
                     failure.get_or_insert(e.to_string());
                 }
                 let raw = recording_work_path(&self.dest);
-                finalize_recording(&self.ffmpeg.ffmpeg, &raw, &self.dest)
-                    .map_err(|e| failure.unwrap_or_else(|| e.to_string()))?
+                let size = finalize_recording(&self.ffmpeg.ffmpeg, &raw, &self.dest)
+                    .map_err(|e| failure.unwrap_or_else(|| e.to_string()))?;
+                (size, frames)
             }
         };
+        let what = if is_full_recording { "Recording" } else { "Clip" };
+        tracing::info!("{what} frames: {frames}: {}", self.dest.display());
 
         let mut clip = ClipMetadata {
             id: uuid::Uuid::new_v4().to_string(),
