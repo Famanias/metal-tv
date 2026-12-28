@@ -6,7 +6,7 @@ use crate::theme::{
     BG_SURFACE, BORDER_ACTIVE, STATUS_DANGER, TEXT_FAINT, TEXT_MUTED, TEXT_ON_PICTURE, TEXT_PRIMARY,
     TEXT_SECONDARY,
 };
-use crate::views::details::{collections, favorite_look, same_tag};
+use crate::views::details::{albums, favorite_look, same_tag};
 use crate::widgets::{
     combo, combo_width, fit_poster, fit_text, hint, paint_fade, paint_focus, paint_image_cover,
     paint_text_left, poster_label, Button, ButtonKind, CONTROL_H,
@@ -42,7 +42,7 @@ pub struct LibraryFilterState {
     pub search_query: String,
     pub clip_type: ClipTypeFilter,
     pub selected_game: Option<String>,
-    pub selected_collection: Option<String>,
+    pub selected_album: Option<String>,
     pub favorites_only: bool,
     /// Back to `All` when Google Drive is disconnected.
     pub drive: DriveFilter,
@@ -64,7 +64,7 @@ impl Default for LibraryFilterState {
             search_query: String::new(),
             clip_type: ClipTypeFilter::All,
             selected_game: None,
-            selected_collection: None,
+            selected_album: None,
             favorites_only: false,
             drive: DriveFilter::All,
             grid_mode: true,
@@ -86,7 +86,7 @@ pub enum LibraryAction {
     Copy(String),
     ShowInFolder(String),
     Rename(String),
-    AddToCollection(String),
+    AddToAlbum(String),
     UploadToDrive(String),
     Delete(String),
     OpenStorageModal,
@@ -135,7 +135,7 @@ pub fn filter_clips<'a>(
                 .is_none_or(|g| c.game.eq_ignore_ascii_case(g))
         })
         .filter(|c| {
-            let picked = filter.selected_collection.as_deref();
+            let picked = filter.selected_album.as_deref();
             picked.is_none_or(|name| c.tags.iter().any(|t| same_tag(t, name)))
         })
         .filter(|c| c.favorite || !filter.favorites_only)
@@ -307,16 +307,16 @@ fn show_filter_controls(
     });
 
     let current = filter
-        .selected_collection
+        .selected_album
         .as_deref()
-        .unwrap_or("All collections")
+        .unwrap_or("All albums")
         .to_owned();
-    combo("collection_filter_combo", combo_width(ui, &current, combo_max), &current).show_ui(ui, |ui| {
-        let picked = &mut filter.selected_collection;
-        if ui.selectable_label(picked.is_none(), "All collections").clicked() {
+    combo("album_filter_combo", combo_width(ui, &current, combo_max), &current).show_ui(ui, |ui| {
+        let picked = &mut filter.selected_album;
+        if ui.selectable_label(picked.is_none(), "All albums").clicked() {
             *picked = None;
         }
-        let names = collections(clips);
+        let names = albums(clips);
         if names.is_empty() {
             hint(ui, "Right-click a clip to add it to one.");
         }
@@ -527,7 +527,7 @@ fn clip_menu(ui: &mut Ui, clip: &ClipMetadata, drive: Option<&CloudState>) -> Li
             (VectorIcon::Clipboard, "Copy", LibraryAction::Copy),
             (VectorIcon::Folder, "Show in folder", LibraryAction::ShowInFolder),
             (VectorIcon::Pencil, "Rename", LibraryAction::Rename),
-            (VectorIcon::Plus, "Add to collection", LibraryAction::AddToCollection),
+            (VectorIcon::Plus, "Add to album", LibraryAction::AddToAlbum),
             (star, favorite, LibraryAction::ToggleFavorite),
         ],
         &[(VectorIcon::Trash, "Delete", LibraryAction::Delete)],
@@ -847,7 +847,7 @@ fn show_no_matches(ui: &mut Ui, filter: &mut LibraryFilterState) {
             filter.search_query.clear();
             filter.clip_type = ClipTypeFilter::All;
             filter.selected_game = None;
-            filter.selected_collection = None;
+            filter.selected_album = None;
             filter.favorites_only = false;
             filter.drive = DriveFilter::All;
         }
