@@ -220,7 +220,7 @@ If the script doesn't work, use the same order, scenes and number of runs.
 - **Frame rate:** start PresentMon by itself in an administrator Terminal, and open the file it makes in a spreadsheet:
 
   ```powershell
-  C:\Bench\PresentMon.exe --process_name Marvel-Win64-Shipping.exe --output_file C:\Bench\run1.csv --delay 10 --timed 60 --terminate_after_timed
+  C:\Bench\PresentMon.exe --process_name Marvel-Win64-Shipping.exe --output_file C:\Bench\run1.csv --delay 10 --timed 60 --terminate_after_timed --no_track_gpu --no_track_input --no_track_display
   ```
 
   The average frame rate is 1000 divided by the average of the `MsBetweenPresents` column. The 1% low is 1000 divided by the average of its largest 1%.

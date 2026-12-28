@@ -119,7 +119,7 @@ switch ($Mode) {
         $csv = Join-Path $Out ('frames-{0}-{1:yyyyMMdd-HHmmss}.csv' -f $App, (Get-Date))
         "Ready: $App. Press F11 in the game when the scene starts."
         Wait-Key $F11
-        $arguments = "--process_name `"$Game`" --output_file `"$csv`" --timed $Seconds --terminate_after_timed --no_console_stats --stop_existing_session"
+        $arguments = "--process_name `"$Game`" --output_file `"$csv`" --timed $Seconds --terminate_after_timed --no_console_stats --stop_existing_session --no_track_gpu --no_track_input --no_track_display"
         $said = Join-Path $Out 'presentmon'
         $capture = Start-Process $PresentMon $arguments -PassThru -WindowStyle Hidden -RedirectStandardOutput "$said.txt" -RedirectStandardError "$said-errors.txt"
         $usage = Get-Usage { -not $capture.HasExited }
