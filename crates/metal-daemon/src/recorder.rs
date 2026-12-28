@@ -1,3 +1,4 @@
+use crate::capture_timing::{timed, CaptureTiming};
 use crate::frame_counts::{FrameCounts, FrameTally};
 use crate::pipe_feeder::{DropOldestQueue, OutboundNamedPipe};
 use crate::ring_buffer::{FragmentRingBuffer, RingError};
@@ -328,6 +329,7 @@ impl CaptureSession {
         let stop_vpipe = Arc::clone(&stop);
         let epoch_vpipe = Arc::clone(&epoch);
         let tally_vpipe = Arc::clone(&tally);
+        let mut timing = CaptureTiming::if_enabled(size.0, size.1, pipe_cfg.fps);
         handles.push(std::thread::spawn(move || {
             if v_pipe.wait_for_client().is_ok() {
                 let _ = epoch_vpipe.set(Instant::now());
@@ -336,10 +338,15 @@ impl CaptureSession {
                         break;
                     };
                     tally_vpipe.lock().unwrap().write(number);
-                    if v_pipe.write_all(&frame).is_err() {
+                    // Includes waiting for FFmpeg to read: the pipe holds less than a frame.
+                    let written = timed(&mut timing, "pipe to FFmpeg", frame.len(), || {
+                        v_pipe.write_all(&frame)
+                    });
+                    if written.is_err() {
                         break;
                     }
                 }
+                drop(timing);
                 if let Some((number, _)) = v_queue.try_pop() {
                     tally_vpipe.lock().unwrap().end_before(number);
                 }
