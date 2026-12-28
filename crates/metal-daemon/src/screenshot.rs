@@ -1,10 +1,8 @@
 use crate::engine::spawn_toast;
 use metal_core::config::AppConfig;
+pub use metal_core::library::SCREENSHOTS_DIR;
 use std::path::PathBuf;
 use std::sync::Arc;
-
-/// Folder for screenshots inside the clips folder. The library only looks at videos.
-pub const SCREENSHOTS_DIR: &str = "Screenshots";
 
 /// One captured picture, at the size of its source.
 #[derive(Clone)]

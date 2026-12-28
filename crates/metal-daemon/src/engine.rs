@@ -195,6 +195,7 @@ impl SaveJob {
             thumbnail_path: None,
             is_full_recording,
             made_by_us: true,
+            is_new: true,
             ..ClipMetadata::default()
         };
 
@@ -915,6 +916,7 @@ pub fn recover_recordings(found: Vec<PathBuf>, clips_dir: &Path, ffmpeg: &Ffmpeg
             thumbnail_path: None,
             is_full_recording: true,
             made_by_us: true,
+            is_new: true,
             ..ClipMetadata::default()
         };
         let store = FsLibraryStore::new(clips_dir.to_path_buf());

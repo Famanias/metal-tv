@@ -124,7 +124,7 @@ fn star_on_a_card_saves_without_opening_the_clip() {
     let dir = tempdir().unwrap();
     let (ctx, mut app) = seeded(dir.path());
     // On the big picture of the newest clip, and on the card of the next one.
-    for (i, star) in [(0, Pos2::new(270.0, 401.0)), (1, Pos2::new(308.0, 515.0))] {
+    for (i, star) in [(0, Pos2::new(270.0, 401.0)), (1, Pos2::new(308.0, 561.0))] {
         let id = app.clips[i].id.clone();
         click(&ctx, &mut app, star);
         assert_eq!(app.route, ActiveRoute::Library);
@@ -460,10 +460,13 @@ fn copying_and_showing_a_clip_say_what_is_muted_or_trimmed() {
     let (ctx, mut app) = seeded(dir.path());
     let desktop = Desktop {
         copy_text: |_| Ok(()),
-        copy_file: |file| {
-            OUTSIDE.lock().unwrap().push(format!("copied {}", file.display()));
+        copy_files: |files| {
+            OUTSIDE.lock().unwrap().extend(files.iter().map(|f| format!("copied {}", f.display())));
             Ok(())
         },
+        drag_files: |_| {},
+        over_another_window: || false,
+        recycle: |_| Err(std::io::Error::other("not in this test")),
         show_file: |file| {
             OUTSIDE.lock().unwrap().push(format!("shown {}", file.display()));
             Ok(())

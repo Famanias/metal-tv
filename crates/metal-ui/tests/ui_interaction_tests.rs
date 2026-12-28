@@ -534,6 +534,11 @@ fn open_first_clip(dir: &std::path::Path) -> (egui::Context, MetalApp) {
 fn deleting_a_clip_requires_confirmation() {
     let dir = tempdir().unwrap();
     let (ctx, mut app) = open_first_clip(dir.path());
+    // Leaves the real Recycle Bin alone.
+    app.jobs.desktop.recycle = |file| {
+        let bin = file.with_extension("binned");
+        std::fs::rename(file, &bin).map(|()| bin)
+    };
     let file = app.clips[0].file_path.clone();
     let count = app.clips.len();
     let trash = Pos2::new(1241.0, 256.0);

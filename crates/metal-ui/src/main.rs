@@ -10,6 +10,7 @@ use metal_ui::startup::{
     MIN_SIZE, TRAY_FLAG, USUAL_SIZE, WAIT_PID_FLAG,
 };
 use metal_ui::updates::{remove_startup_entry, UpdateStatus};
+use metal_ui::views::full_screen::FullScreen;
 use metal_ui::views::rename_modal::Renaming;
 use metal_ui::views::library::{DriveFilter, DRIVE_FILTER_MENU};
 use metal_ui::views::settings::SettingsSection;
@@ -65,7 +66,8 @@ fn main() -> eframe::Result<()> {
             .with_resizable(true)
             .with_decorations(false)
             .with_transparent(false)
-            .with_active(!in_tray),
+            // A QA capture mustn't take the keyboard from whatever is in use.
+            .with_active(!in_tray && qa_screen.is_none()),
         // QA captures need a predictable size and must not read or overwrite the real window state.
         persist_window: qa_screen.is_none(),
         persistence_path: clips_dir.as_ref().map(|dir| dir.join("qa-window.ron")),
@@ -97,6 +99,9 @@ fn main() -> eframe::Result<()> {
                 let on_drive = screen.strip_suffix("-drive");
                 let screen = on_drive.unwrap_or(screen);
                 app.mixer.quiet.store(true, std::sync::atomic::Ordering::Relaxed);
+                // These run off the screen while the real mouse is busy elsewhere.
+                app.jobs.desktop.over_another_window = || false;
+                app.jobs.desktop.drag_files = |_| {};
                 match screen {
                     "empty" => {
                         app.clips.clear();
@@ -110,13 +115,16 @@ fn main() -> eframe::Result<()> {
                         }
                         app.route = ActiveRoute::Library;
                     }
-                    "viewer" => {
+                    "viewer" | "full-screen" => {
                         if app.clips.is_empty() {
                             let _ = seed_qa_clips(&app.config.clips_dir);
                             app.refresh_library();
                         }
                         if let Some(first_id) = app.clips.first().map(|c| c.id.clone()) {
                             app.open_clip_viewer(&first_id);
+                        }
+                        if screen == "full-screen" {
+                            app.full_screen = FullScreen::in_window();
                         }
                     }
                     "viewer-blur" | "viewer-edit" | "add-clip" => {
@@ -171,6 +179,7 @@ fn main() -> eframe::Result<()> {
                             app.export_current_clip(Then::Keep);
                         }
                     }
+                    "shortcuts" => app.show_shortcuts = true,
                     "settings-updates" => {
                         app.route = ActiveRoute::Settings;
                         app.settings_ui.active_section = SettingsSection::Updates;
@@ -179,18 +188,22 @@ fn main() -> eframe::Result<()> {
                             ..Default::default()
                         }));
                     }
-                    "library-list" | "library-filter" | "storage" | "delete" | "rename" | "quit" => {
+                    "library-list" | "library-selected" | "library-selected-list" | "library-filter" | "storage" | "delete" | "rename" | "quit" => {
                         if app.clips.is_empty() {
                             let _ = seed_qa_clips(&app.config.clips_dir);
                             app.refresh_library();
                         }
-                        app.filter.grid_mode = screen != "library-list";
+                        app.filter.grid_mode = !screen.ends_with("-list");
                         if screen == "library-filter" {
                             app.filter.drive = DriveFilter::There;
                             cc.egui_ctx.memory_mut(|m| m.open_popup(egui::Id::new(DRIVE_FILTER_MENU)));
                         }
                         app.show_storage_modal = screen == "storage";
                         app.ask_quit = screen == "quit";
+                        if screen.starts_with("library-selected") {
+                            let some: Vec<_> = app.clips.iter().skip(1).step_by(2).take(4).collect();
+                            app.filter.selection.all(&some);
+                        }
                         if let Some(clip) = app.clips.first().filter(|_| screen == "rename") {
                             app.renaming = Some(Renaming::new(clip.id.clone(), clip.title.clone()));
                         }

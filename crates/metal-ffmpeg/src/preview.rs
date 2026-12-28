@@ -30,6 +30,31 @@ pub fn spawn_video_preview(
     speed: f64,
     picture: &Picture,
 ) -> Result<(Child, File), JobError> {
+    spawn_video(paths, job, media_path, start_secs, speed, picture, &[])
+}
+
+/// The same at normal speed, with one thread instead of one per processor: slower, but it takes
+/// far less memory. Enough for a small picture.
+pub fn spawn_small_preview(
+    paths: &FfmpegPaths,
+    job: &JobObject,
+    media_path: &Path,
+    start_secs: f64,
+    picture: &Picture,
+) -> Result<(Child, File), JobError> {
+    let one = ["-filter_complex_threads", "1", "-threads", "1"];
+    spawn_video(paths, job, media_path, start_secs, 1.0, picture, &one)
+}
+
+fn spawn_video(
+    paths: &FfmpegPaths,
+    job: &JobObject,
+    media_path: &Path,
+    start_secs: f64,
+    speed: f64,
+    picture: &Picture,
+    options: &[&str],
+) -> Result<(Child, File), JobError> {
     let (frames, pipe) = wide_pipe(4 << 20)?;
     let mut filter = "sws_flags=fast_bilinear;".to_owned();
     if speed == 1.0 {
@@ -43,6 +68,7 @@ pub fn spawn_video_preview(
     }
     let mut cmd = Command::new(&paths.ffmpeg);
     cmd.args(["-hide_banner", "-loglevel", "error"])
+        .args(options)
         .args(seek_args(media_path, start_secs, None))
         .args(["-filter_complex", &filter, "-map", "[v]"])
         .args(["-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"])

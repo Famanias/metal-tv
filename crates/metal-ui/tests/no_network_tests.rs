@@ -64,7 +64,10 @@ fn nothing_is_requested_unless_an_upload_is_started() {
     app.secrets = SecretStore::named(&format!("MetalTV-test-{}", uuid::Uuid::new_v4()));
     let quiet = Desktop {
         copy_text: |_| Ok(()),
-        copy_file: |_| Ok(()),
+        copy_files: |_| Ok(()),
+        drag_files: |_| {},
+        over_another_window: || false,
+        recycle: |_| Err(std::io::Error::other("not in this test")),
         show_file: |_| Ok(()),
         toast: |_, _, _, _, _| {},
     };

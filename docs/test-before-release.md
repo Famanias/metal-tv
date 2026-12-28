@@ -61,11 +61,62 @@ Use clips you can miss for tests that delete or rename.
   4. Close Metal TV and open it again.
   - **Expect:** the clip is back, with its tag, note and edits.
 
+- [ ] **A7. Select several clips**
+  1. In the library, hold the left button on an empty spot, such as the edge beside the clips or a date heading, and drag over some clips. Go on to the bottom edge of the window.
+  - **Expect:** a box that selects every clip it touches, and the list scrolls along. The line above the clips says how many are selected and how big they are.
+  2. Ctrl+click a clip, then Shift+click another. Press Ctrl+A, then Esc.
+  - **Expect:** the same as in File Explorer. While something is selected, a plain click selects too. Esc ends it, and a click opens a clip again.
+  3. Do step 1 in list view. Then drag the window by its title bar, and resize it at each edge.
+  - **Expect:** all of that still works, and no box appears.
+
+- [ ] **A8. Delete several and undo**
+  1. Select three clips you can miss, one of them with a tag and a note. Press Delete, then click **Delete Clips**.
+  - **Expect:** one question for all three. Then "3 clips deleted" with **Undo** for about 8 seconds.
+  2. Click **Undo**, or press Ctrl+Z.
+  - **Expect:** all three are back with their pictures, tags and notes, and nothing of them is left in the Recycle Bin.
+
+- [ ] **A9. Copy several**
+  1. Select three clips, one of them with a hidden part or muted sound. Click **Copy**, or press Ctrl+C, and press Ctrl+V in a folder in File Explorer.
+  - **Expect:** two files appear, and Metal TV says that one wasn't copied and why.
+
+- [ ] **A10. Drag clips out**
+  1. Drag a clip out of the window into a Discord chat, then into a folder in File Explorer.
+  - **Expect:** Discord attaches the video. The folder gets a copy, and the clip is still in the library.
+  2. Select three clips and drag one of them into the folder.
+  - **Expect:** all three are copied.
+  3. Put a File Explorer window on top of part of Metal TV and drag a clip onto it.
+  - **Expect:** the clip is copied there, too.
+  4. Drag a clip out, back over Metal TV, and let go. Then drag one out and press Esc.
+  - **Expect:** nothing happens, no "Drop to import" appears, and the next click in Metal TV works as usual.
+  5. Drag a clip with a hidden part out of the window.
+  - **Expect:** it can't be dropped anywhere, and Metal TV says why.
+  6. Do step 1 again with Metal TV maximised, on to a second screen or the taskbar, and once while it runs as Administrator.
+
+- [ ] **A11. Drag onto an album**
+  1. Drag a clip a little way.
+  - **Expect:** a strip with your albums appears, away from the mouse.
+  2. Let go on one of them. Do it again on **New album**.
+  - **Expect:** the clip is in that album. New album asks for a name.
+
+- [ ] **A12. New clips**
+  1. After updating Metal TV, open the library.
+  - **Expect:** your old clips have no white dot.
+  2. Press F8 in a game and look at the library.
+  - **Expect:** the new clip has a white dot, which goes away once you've opened it.
+
 - [ ] **A-Look. Your own clips in the new look**
   1. Open the library with your real clips, and scroll to the end and back quickly.
   - **Expect:** titles can be read on every picture, also on bright ones. The pictures come in while you scroll, without stuttering.
   2. Set Windows' display scaling to 150%, then maximise the window. Do it on a 4K screen if you have one.
   - **Expect:** everything is sharp, nothing overlaps, and the window can still be resized at all four edges once it isn't maximised.
+
+- [ ] **A-Preview. A clip plays in its card**
+  1. In the library's grid, rest the mouse on a clip below the big picture for a second. Take one with a trim and a hidden part, too.
+  - **Expect:** it plays in its card without sound and starts over at the end. Only the part you kept plays, and what's hidden stays covered.
+  2. Move to another card, scroll, right-click a card, and click another program.
+  - **Expect:** the preview stops at once each time, and never plays while a menu is open or Metal TV isn't the window in use.
+  3. Keep a preview playing while a game runs on another screen.
+  - **Expect:** the game stays as smooth as before.
 
 ## B. Window and status
 
@@ -103,6 +154,12 @@ Use clips you can miss for tests that delete or rename.
   1. Go to Settings > **Capture**, turn on **Start With Windows**, and click **Save Settings**.
   2. Sign out of Windows and in again.
   - **Expect:** the Metal TV icon is in the tray, and clicking it opens the app.
+
+- [ ] **B6. Shortcuts page**
+  1. Press **?**, close the page with Esc, and press F1. Then go to Settings > **Hotkeys** and click **All shortcuts**.
+  - **Expect:** the same page each time, with your own recorder keys under **While you play**. `?` also works on your keyboard's layout.
+  2. Try every key on it once.
+  - **Expect:** each does what the page says.
 
 ## C. In a real game
 
@@ -265,6 +322,36 @@ Set the capture target to **Auto-Detect Active Game Window** first (see B1).
   - **Expect:** "GIF copied. Paste it with Ctrl+V."
   2. Paste it into Discord.
   - **Expect:** it moves by itself.
+
+- [ ] **D8. Watch and trim with the keyboard**
+  1. Open a clip with sound. Press Space, the arrow keys, comma and period. Hold an arrow key down.
+  - **Expect:** play and pause, 5 seconds back or forward, and one frame at a time. Holding keeps skipping without the app getting stuck.
+  2. While it plays, press I, and a bit later O.
+  - **Expect:** the orange handles jump to those moments, and the part between them plays over and over.
+  3. Click in the note and type a sentence with spaces, commas and the letters i, o, p and f.
+  - **Expect:** the text appears, and nothing happens to the clip.
+
+- [ ] **D9. From clip to clip**
+  1. In the library, pick a game at **All games** and open the second clip. Press Page Down and Page Up, and click the arrows next to **Clips**.
+  - **Expect:** you go through the clips of that game in the library's order. At the first and last one, one arrow is grey and the key says so over the video.
+  2. Hide a part in one clip, press Page Down straight away, and go back to the library.
+  - **Expect:** the part is covered in that clip's picture.
+
+- [ ] **D10. Full screen**
+  1. Make the window a size of your own, not maximized. Open a clip and press F.
+  - **Expect:** only the video, over the whole screen and the taskbar, without a border or round corners. The controls and the mouse pointer go after 2 seconds and come back when you move the mouse.
+  2. Click once, then double-click.
+  - **Expect:** one click pauses. The double-click leaves full screen without pausing or playing in between, and the window is exactly where and as large as it was.
+  3. Maximize the window. Double-click the video, and press Esc.
+  - **Expect:** the window is maximized again, the clip is still open, and **Restore** gives the size from step 1.
+  4. Do step 3 on a second screen, if you have one, also with another display scaling.
+  - **Expect:** full screen opens on the screen the window is on.
+  5. Go into full screen, press Alt+F4, click **Confirm**, and open Metal TV again.
+  - **Expect:** a normal window, not full screen.
+
+- [ ] **D11. Save a picture**
+  1. Open a clip with a hidden part, pause, and press P.
+  - **Expect:** a message at the bottom with the file's name. **Show in folder** opens **Screenshots** in your clips folder with the picture selected. It's as large as the video, shows the same moment, and the hidden part is covered.
 
 ## E. Sharing
 

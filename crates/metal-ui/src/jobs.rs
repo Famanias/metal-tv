@@ -4,9 +4,11 @@
 use crate::share::http::SendError;
 use crate::share::secrets::SecretStore;
 use crate::share::{service_name, upload, Step};
+use crate::drag_out::{drag_files, over_another_window};
 use crate::editing::events_in;
+use crate::recycle::recycle;
 use crate::win_shell::{
-    copy_file_to_clipboard_hdrop, copy_text_to_clipboard, reveal_in_explorer, show_toast,
+    copy_files_to_clipboard, copy_text_to_clipboard, reveal_in_explorer, show_toast,
 };
 use metal_core::config::ToastCorner;
 use metal_core::edit::{original_is_shareable, total_duration, BlurBox, EditList, MadeFrom, Private, Segment};
@@ -116,12 +118,18 @@ struct Queue {
     exports_made: u64,
 }
 
+/// Moves a file to the Recycle Bin and says where it is now.
+pub type Recycle = fn(&Path) -> std::io::Result<PathBuf>;
+
 /// What the app does with files and links outside its window. Replaced in tests, which must leave
 /// the clipboard and screen alone.
 #[derive(Clone, Copy)]
 pub struct Desktop {
     pub copy_text: fn(&str) -> Result<(), String>,
-    pub copy_file: fn(&Path) -> Result<(), String>,
+    pub copy_files: fn(&[PathBuf]) -> Result<(), String>,
+    pub drag_files: fn(&[PathBuf]),
+    pub over_another_window: fn() -> bool,
+    pub recycle: Recycle,
     pub show_file: fn(&Path) -> Result<(), String>,
     /// Corner, title, subtitle, key to press next, whether it failed.
     pub toast: fn(ToastCorner, &str, &str, &str, bool),
@@ -131,7 +139,10 @@ impl Default for Desktop {
     fn default() -> Self {
         Self {
             copy_text: copy_text_to_clipboard,
-            copy_file: copy_file_to_clipboard_hdrop,
+            copy_files: copy_files_to_clipboard,
+            drag_files,
+            over_another_window,
+            recycle,
             show_file: reveal_in_explorer,
             toast: show_toast,
         }
@@ -353,7 +364,7 @@ impl JobQueue {
         check_may_leave(&export).map_err(failed)?;
         let file = export.file;
         let Then::Share(share) = &work.then else {
-            (self.desktop.copy_file)(&file).map_err(failed)?;
+            (self.desktop.copy_files)(std::slice::from_ref(&file)).map_err(failed)?;
             let what = match work.animation {
                 Some(AnimationFormat::Gif) => "GIF",
                 Some(AnimationFormat::Webp) => "WebP",
@@ -555,6 +566,7 @@ fn export(work: &ExportJob, mut on_progress: impl FnMut(f32) -> bool) -> Result<
         tracks: vec![AudioTrack::new(TrackKind::Mix, 0)],
         is_full_recording: false,
         favorite: false,
+        is_new: false,
         // Notes stay with the clip: this copy is made to be given away.
         note: String::new(),
         events: events_in(&request.segments, clip),

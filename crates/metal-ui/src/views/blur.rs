@@ -5,7 +5,7 @@ use crate::theme::{
     ACCENT_AMBER, BG_CANVAS, BG_HOVER, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
 use crate::views::viewer::ViewerState;
-use crate::widgets::{combo, combo_width, primary_button, secondary_button, segmented};
+use crate::widgets::{combo, combo_width, keys_are_free, primary_button, secondary_button, segmented};
 use egui::{
     pos2, vec2, Color32, CursorIcon, Key, Modifiers, Pos2, Rect, RichText, Sense, Stroke,
     StrokeKind, Ui,
@@ -151,8 +151,7 @@ pub fn show_blur_overlay(ui: &mut Ui, picture: Rect, state: &mut ViewerState) {
     if resp.clicked() {
         state.blur.selected = hovered.map(|(i, ..)| i);
     }
-    let typing = ui.memory(|m| m.focused().is_some());
-    if !typing && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Delete)) {
+    if keys_are_free(ui.ctx()) && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Delete)) {
         remove_selected(state);
     }
 

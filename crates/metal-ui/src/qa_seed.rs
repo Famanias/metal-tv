@@ -61,6 +61,7 @@ pub fn seed_qa_clips(dir: &Path) -> Result<Vec<ClipMetadata>, String> {
                 })
                 .into(),
             made_by_us: true,
+            is_new: idx < 2,
             favorite: idx == 2,
             tags: if idx == 2 { vec!["clutch".into(), "ranked".into()] } else { vec![] },
             note: if idx == 2 { "Smite at 900 health. Send to Ana.".into() } else { String::new() },

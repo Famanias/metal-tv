@@ -53,6 +53,13 @@ pub enum VectorIcon {
     Picture,
     Clock,
     Warning,
+    Check,
+    Sort,
+    ChevronLeft,
+    ChevronRight,
+    FullScreen,
+    LeaveFullScreen,
+    Camera,
 }
 
 /// The app's icon.
@@ -135,6 +142,12 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: VectorIcon, color: 
         VectorIcon::Restore => {
             boxed(4.0, 8.0, 16.0, 20.0, 1.5);
             path(&[(8.0, 8.0), (8.0, 4.0), (20.0, 4.0), (20.0, 16.0), (16.0, 16.0)]);
+        }
+        VectorIcon::Check => path(&[(4.0, 12.5), (9.5, 18.0), (20.0, 6.5)]),
+        VectorIcon::Sort => {
+            path(&[(4.0, 6.0), (20.0, 6.0)]);
+            path(&[(4.0, 12.0), (15.0, 12.0)]);
+            path(&[(4.0, 18.0), (10.0, 18.0)]);
         }
         VectorIcon::Minimize => path(&[(5.0, 12.0), (19.0, 12.0)]),
         VectorIcon::SettingsGear => {
@@ -298,6 +311,29 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: VectorIcon, color: 
             path(&[(15.5, 15.5), (21.0, 21.0)]);
         }
         VectorIcon::ChevronDown => path(&[(6.0, 9.0), (12.0, 15.0), (18.0, 9.0)]),
+        VectorIcon::ChevronLeft => path(&[(15.0, 5.0), (8.0, 12.0), (15.0, 19.0)]),
+        VectorIcon::ChevronRight => path(&[(9.0, 5.0), (16.0, 12.0), (9.0, 19.0)]),
+        VectorIcon::FullScreen | VectorIcon::LeaveFullScreen => {
+            // Four corners, pointing outwards or inwards.
+            let (tip, end) = if icon == VectorIcon::FullScreen { (3.5, 9.0) } else { (9.0, 3.5) };
+            for (x, y) in [(false, false), (true, false), (false, true), (true, true)] {
+                let turn = |v: f32, far: bool| if far { 24.0 - v } else { v };
+                path(&[(turn(tip, x), turn(end, y)), (turn(tip, x), turn(tip, y)), (turn(end, x), turn(tip, y))]);
+            }
+        }
+        VectorIcon::Camera => {
+            closed(&[
+                (2.5, 7.0),
+                (7.0, 7.0),
+                (9.0, 4.0),
+                (15.0, 4.0),
+                (17.0, 7.0),
+                (21.5, 7.0),
+                (21.5, 20.0),
+                (2.5, 20.0),
+            ]);
+            painter.circle_stroke(at(12.0, 13.0), 4.0 * unit, stroke);
+        }
         VectorIcon::Star | VectorIcon::StarFilled => {
             let corner = |i: usize| {
                 let r = if i % 2 == 0 { 9.5 } else { 4.2 };
