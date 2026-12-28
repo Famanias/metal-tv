@@ -120,10 +120,14 @@ switch ($Mode) {
         "Ready: $App. Press F11 in the game when the scene starts."
         Wait-Key $F11
         $arguments = "--process_name `"$Game`" --output_file `"$csv`" --timed $Seconds --terminate_after_timed --no_console_stats --stop_existing_session"
-        $capture = Start-Process $PresentMon $arguments -PassThru -WindowStyle Hidden
+        $said = Join-Path $Out 'presentmon'
+        $capture = Start-Process $PresentMon $arguments -PassThru -WindowStyle Hidden -RedirectStandardOutput "$said.txt" -RedirectStandardError "$said-errors.txt"
         $usage = Get-Usage { -not $capture.HasExited }
         [Console]::Beep(880, 400)
-        if (-not (Test-Path $csv)) { throw 'PresentMon wrote nothing. Is this window running as administrator?' }
+        if (-not (Test-Path $csv)) {
+            Get-Content "$said.txt", "$said-errors.txt" | Out-Host
+            throw "PresentMon saw no frames of $Game. Check the name in Task Manager > Details, and that this window runs as administrator."
+        }
 
         # A game can have more than one swap chain; the one with the most frames is the picture.
         $chain = Import-Csv $csv | Group-Object SwapChainAddress | Sort-Object Count -Descending | Select-Object -First 1

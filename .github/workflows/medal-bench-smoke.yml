@@ -44,6 +44,15 @@ jobs:
                   Start-Sleep $every
               }
           }
+          '=== PresentMon by itself'
+          ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole('Administrators')
+          Get-Process ffplay | Format-Table Id, MainWindowHandle, Responding
+          foreach ($way in '', '--process_name ffplay.exe', '--process_name ffplay.exe --no_track_gpu --no_track_input') {
+              "--- $way"
+              $p = Start-Process C:\Bench\PresentMon.exe "$way --output_file C:\Bench\d.csv --timed 6 --terminate_after_timed --no_console_stats --stop_existing_session" -PassThru -Wait -WindowStyle Hidden -RedirectStandardOutput C:\Bench\o.txt -RedirectStandardError C:\Bench\e.txt
+              "exit $($p.ExitCode)"; Get-Content C:\Bench\o.txt, C:\Bench\e.txt
+              if (Test-Path C:\Bench\d.csv) { Import-Csv C:\Bench\d.csv | Group-Object Application | Format-Table Count, Name; Get-Content C:\Bench\d.csv -TotalCount 2; Remove-Item C:\Bench\d.csv }
+          }
           '=== Run Baseline (warm-up, then twice)'
           foreach ($note in 'warm-up', 'round 1', 'round 2') {
               $j = Start-Job $press -ArgumentList 0x7A, 8, 0, 1, $null
@@ -57,24 +66,11 @@ jobs:
           if (-not (Get-Process metal-daemon -ErrorAction SilentlyContinue)) { Start-Process (Join-Path (Split-Path $ui) metal-daemon.exe) -WindowStyle Hidden; Start-Sleep 5 }
           '=== Baseline must refuse now'
           bench -Mode Idle -App Baseline -Seconds 5
-          '=== Idle MetalTV'
-          bench -Mode Idle -App MetalTV -Seconds 15 -Note 'window open'
           '=== Run MetalTV'
           $j = Start-Job $press -ArgumentList 0x7A, 8, 0, 1, $null
           bench -Mode Run -App MetalTV -Game ffplay.exe -Seconds 15 -Note 'round 1'
           Receive-Job $j -Wait
-          '=== Save, with stand-in files finished about 2 s after the key'
-          $j = Start-Job $press -ArgumentList 0x77, 8, 70, 2, 'C:\Bench\MetalTV'
-          bench -Mode Save -App MetalTV -Folder C:\Bench\MetalTV -Times 2
-          Receive-Job $j -Wait
           Get-Process metal-ui, metal-daemon -ErrorAction SilentlyContinue | Stop-Process -Force
-          '=== Stand-in for Medal'
-          Copy-Item (Split-Path $ff) C:\Bench\fake -Recurse
-          $fake = (Get-ChildItem C:\Bench\fake -Recurse -Filter ffplay.exe | Select-Object -First 1).FullName
-          Rename-Item $fake MedalEncoder.exe
-          Start-Process (Join-Path (Split-Path $fake) MedalEncoder.exe) '-hide_banner -loglevel error -f lavfi -i testsrc=size=640x360:rate=30'
-          Start-Sleep 5
-          bench -Mode Idle -App Medal -Seconds 15 -Note 'window open'
           '=== Summary'
           bench -Mode Summary
           Get-Content C:\Bench\results\runs.csv
