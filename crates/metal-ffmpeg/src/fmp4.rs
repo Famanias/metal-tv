@@ -99,3 +99,33 @@ impl Fmp4Parser {
         events
     }
 }
+
+/// The boxes directly inside `bytes`, as type and content. Stops at one that doesn't fit.
+fn boxes(mut bytes: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
+    std::iter::from_fn(move || {
+        let len = u32::from_be_bytes(bytes.get(..4)?.try_into().ok()?) as usize;
+        let content = bytes.get(8..len)?;
+        let kind = &bytes[4..8];
+        bytes = &bytes[len..];
+        Some((kind, content))
+    })
+}
+
+/// How many video frames a fragment holds. Video is the first track of everything we capture.
+pub fn video_frame_count(fragment: &[u8]) -> u64 {
+    const VIDEO_TRACK: [u8; 4] = 1u32.to_be_bytes();
+    // `tfhd` and `trun` start with a version and flags, 4 bytes together.
+    let field = |content: &[u8]| content.get(4..8)?.try_into().ok();
+    let Some((b"moof", moof)) = boxes(fragment).next() else {
+        return 0;
+    };
+    boxes(moof)
+        .filter(|(kind, _)| kind == b"traf")
+        .filter(|(_, traf)| {
+            boxes(traf).any(|(kind, tfhd)| kind == b"tfhd" && field(tfhd) == Some(VIDEO_TRACK))
+        })
+        .flat_map(|(_, traf)| boxes(traf))
+        .filter(|(kind, _)| kind == b"trun")
+        .filter_map(|(_, trun)| Some(u64::from(u32::from_be_bytes(field(trun)?))))
+        .sum()
+}

@@ -29,6 +29,17 @@ cargo build --workspace --release
 - `metal-daemon.exe --time-capture` — Logs the time and data rate of each step from the graphics card to FFmpeg. See [docs/capture-timing.md](docs/capture-timing.md).
 - `metal-toast.exe --hud <named-pipe> --corner <top_left|top_right|bottom_left|bottom_right>` — Shows the status HUD for the recorder on that pipe until it goes away.
 
+## Frame Counts
+
+The recorder's `daemon.log` has one line for each saved clip and finished recording:
+
+```
+Clip frames: 1800 written, 3 dropped, 2 repeated: C:\Clips\Game\Game 2026-01-01.mp4
+Recording frames: 36000 written, 0 dropped, 0 repeated: C:\Clips\Game\Game 2026-01-01 (2).mp4
+```
+
+`dropped` frames were captured but came too fast for FFmpeg. `repeated` frames were written twice to make up for those, and are part of `written`. A clip counts only its own part of the replay. Late or unchanged pictures from Windows aren't counted, and neither are recordings recovered after a crash.
+
 ## Releases
 
 See [docs/release.md](docs/release.md) for the installer, updates, signing and licences.

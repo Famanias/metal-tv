@@ -11,7 +11,7 @@ use metal_ffmpeg::discovery::{discover_ffmpeg, FfmpegPaths};
 use metal_ffmpeg::probe::probe_media;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tempfile::tempdir;
 
@@ -79,6 +79,7 @@ fn window(game: &str) -> ResolvedSource {
 }
 
 fn engine(clips_dir: &Path, ffmpeg: FfmpegPaths, change: impl FnOnce(&mut AppConfig)) -> (Engine, World) {
+    log(); // Starts it before anything is logged.
     let mut config = AppConfig {
         clips_dir: clips_dir.to_path_buf(),
         toast_enabled: false,
@@ -141,6 +142,32 @@ fn ffmpeg() -> FfmpegPaths {
     discover_ffmpeg().expect("ffmpeg.exe required")
 }
 
+/// What all tests here have logged so far. One log for the whole process, as `tracing` can turn a
+/// line off for a test's own log when another test gets to that line first.
+fn log() -> String {
+    static LOG: OnceLock<tempfile::NamedTempFile> = OnceLock::new();
+    let file = LOG.get_or_init(|| {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(Mutex::new(file.reopen().unwrap()))
+            .init();
+        file
+    });
+    std::fs::read_to_string(file.path()).unwrap()
+}
+
+/// Whether `log` has the line that benchmarks read, with believable numbers.
+fn reports_frames(log: &str, what: &str, file: &Path) -> bool {
+    let start = format!("{what} frames: ");
+    let end = format!(" repeated: {}", file.display());
+    log.lines().any(|line| {
+        let counts = line.split_once(&start).and_then(|(_, rest)| rest.strip_suffix(&end));
+        let written = counts.and_then(|c| c.split_once(" written, ")?.0.parse::<u64>().ok());
+        written.is_some_and(|n| n > 0)
+    })
+}
+
 /// Ticks like the daemon does until `done`, failing after `secs`.
 fn tick_until(engine: &mut Engine, secs: u64, mut done: impl FnMut(&mut Engine) -> bool) {
     let deadline = Instant::now() + Duration::from_secs(secs);
@@ -190,6 +217,7 @@ fn saved_clip_is_filed_under_its_game_and_marked_as_ours() {
     let job = engine.begin_save(None).unwrap();
     assert!(engine.is_saving() && job.is_replay());
     let clip = job.run().unwrap();
+    assert!(reports_frames(&log(), "Clip", &clip.file_path), "{}", log());
     engine.finish_save(true, None);
 
     assert!(!engine.is_saving());
@@ -253,6 +281,7 @@ fn recording_refuses_a_second_start_and_survives_its_window_closing() {
     };
     assert!(!job.is_replay());
     let clip = job.run().unwrap();
+    assert!(reports_frames(&log(), "Recording", &clip.file_path), "{}", log());
     assert!(clip.is_full_recording && clip.made_by_us);
     assert!(probe_media(&ffmpeg, &clip.file_path).unwrap().duration_secs > 1.0);
     assert_ne!(engine.status.state, CaptureState::Recording);
