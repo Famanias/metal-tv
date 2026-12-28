@@ -2,6 +2,7 @@
 
 use egui::{Event, Modifiers, PointerButton, Pos2, RawInput, Rect, ViewportCommand, ViewportEvent, ViewportId};
 use metal_core::config::ToastCorner;
+use metal_core::edit::{BlurBox, BlurStyle, EditList};
 use metal_core::library::FsLibraryStore;
 use metal_core::models::{AudioTrack, ClipMetadata, ExportTarget, TrackKind};
 use metal_core::share::{ShareConfig, ShareService};
@@ -531,4 +532,64 @@ fn an_older_export_cannot_be_shared_once_its_clip_is_muted() {
     s.app.export_current_clip(Then::CopyFile);
     let job = s.wait(|j| j.id == 4 && ended(j));
     assert!(matches!(job.state, JobState::Done { .. }), "{:?}", job.state);
+}
+
+#[test]
+fn videos_from_elsewhere_are_copied_into_the_library() {
+    let mut s = setup("Here already", 1);
+    let elsewhere = tempdir().unwrap();
+    let ffmpeg = metal_ffmpeg::discovery::discover_ffmpeg().unwrap().ffmpeg;
+    let make = |name: &str, how: &[&str]| {
+        let file = elsewhere.path().join(name);
+        let made = std::process::Command::new(&ffmpeg)
+            .args(["-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=duration=2:size=321x241:rate=30"])
+            .args(["-f", "lavfi", "-i", "sine=duration=2"])
+            .args(how)
+            .arg(&file)
+            .status()
+            .unwrap();
+        assert!(made.success(), "{name}");
+        file
+    };
+    // An old kind of video with an odd size and raw sound has to be converted. The other only
+    // gets another container, with both of its sound tracks.
+    let old = make("Été 東京.avi", &["-c:v", "mjpeg", "-c:a", "pcm_s16le"]);
+    let two = ["-vf", "crop=320:240", "-map", "0", "-map", "1", "-map", "1", "-c:v", "libx264", "-c:a", "aac"];
+    let new = make("Ace.mkv", &two);
+    let text = elsewhere.path().join("notes.txt");
+    std::fs::write(&text, "no video").unwrap();
+    let before = std::fs::read(&old).unwrap();
+
+    s.app.import(vec![old.clone(), new, text, s.dir.path().join("clip.mp4")]);
+    assert!(s.app.notice.as_deref().unwrap().starts_with("2 of 4 files"), "{:?}", s.app.notice);
+    let start = std::time::Instant::now();
+    while s.app.jobs.busy() {
+        assert!(start.elapsed().as_secs() < 60, "{:?}", s.app.jobs.list());
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let states: Vec<_> = s.app.jobs.list().into_iter().map(|j| j.state).collect();
+    assert!(states.iter().all(|j| matches!(j, JobState::Done { .. })), "{states:?}");
+
+    s.app.refresh_library();
+    let found = |title: &str| s.app.clips.iter().find(|c| c.title == title).unwrap().clone();
+    let (old_copy, new_copy) = (found("Été 東京"), found("Ace"));
+    assert_eq!((old_copy.width, old_copy.height, old_copy.tracks.len()), (320, 240, 1));
+    assert_eq!((new_copy.width, new_copy.height, new_copy.tracks.len()), (320, 240, 2));
+    for clip in [&old_copy, &new_copy] {
+        assert_eq!(clip.game, "Imported");
+        assert!((clip.duration_secs - 2.0).abs() < 0.2, "{}", clip.duration_secs);
+        assert!(!clip.made_by_us, "the storage limit never deletes it");
+        assert!(clip.file_path.starts_with(s.dir.path().join("Imported")));
+    }
+    assert_eq!(std::fs::read(&old).unwrap(), before, "the original isn't touched");
+
+    // What a clip hides isn't in the video itself, so a copy would show it.
+    let hidden = BlurBox { x: 0.0, y: 0.0, w: 0.5, h: 0.5, style: BlurStyle::Solid };
+    EditList { blur: vec![hidden], ..EditList::default() }.save(&old).unwrap();
+    s.app.import(vec![old]);
+    while s.app.jobs.busy() {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let last = s.app.jobs.list().pop().unwrap();
+    assert!(matches!(&last.state, JobState::Failed(why) if why.contains("hidden")), "{:?}", last.state);
 }

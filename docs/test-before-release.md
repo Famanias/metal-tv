@@ -44,6 +44,10 @@ Use clips you can miss for tests that delete or rename.
   4. Rename the clip in Metal TV, then take it out of the album on its page.
   - **Expect:** the shortcut gets the new name, and then goes away. The clip itself stays.
 
+- [ ] **A4b. Import videos**
+  1. In the library, click **+** (Import videos), beside the grid and list buttons, and pick a video from another folder. Then drag one from File Explorer into the window.
+  - **Expect:** the strip at the bottom shows the progress. Both then appear in the library under the game **Imported** and play. The originals are still where they were.
+
 - [ ] **A5. Copy into Discord**
   1. Right-click a clip that has nothing hidden or muted and is small enough for Discord, and click **Copy**.
   2. Click in a Discord chat and press Ctrl+V.
