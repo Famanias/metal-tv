@@ -200,11 +200,12 @@ pub fn format_when(at: chrono::DateTime<chrono::Utc>, now: chrono::DateTime<chro
     }
 }
 
-/// The stretch a replay keeps: `last minute`, `last 2 minutes`, `last 30 seconds`.
+/// The stretch a replay keeps: `last minute`, `last 2 minutes`, `last 3 min 30 s`.
 pub fn format_buffer_length(secs: u32) -> String {
     match secs {
         60 => "last minute".into(),
         s if s >= 60 && s % 60 == 0 => format!("last {} minutes", s / 60),
+        s if s > 60 => format!("last {} min {} s", s / 60, s % 60),
         s => format!("last {s} seconds"),
     }
 }

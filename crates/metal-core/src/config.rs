@@ -112,6 +112,9 @@ pub fn voice_app_label(exe: &str) -> String {
     }
 }
 
+/// How long a replay can be, in seconds. It's kept in RAM, and 20 minutes take about 2 GB.
+pub const REPLAY_SECS: std::ops::RangeInclusive<u32> = 10..=20 * 60;
+
 // A setting missing from the file takes its default, so adding one never resets the others.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]

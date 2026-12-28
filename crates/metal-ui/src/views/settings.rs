@@ -5,7 +5,7 @@ use crate::mic_test::{
 };
 use crate::share::secrets::Secret;
 use crate::theme::{
-    mono, ACCENT_AMBER, BG_CANVAS, BG_CONTROL, STATUS_DANGER, STATUS_LIVE, TEXT_FAINT, TEXT_MUTED,
+    format_bytes, mono, ACCENT_AMBER, BG_CANVAS, BG_CONTROL, STATUS_DANGER, STATUS_LIVE, TEXT_FAINT, TEXT_MUTED,
     TEXT_ON_PICTURE, TEXT_PRIMARY, TEXT_SECONDARY,
 };
 use crate::views::drive_card::show_drive_card;
@@ -16,12 +16,13 @@ use crate::views::update_bar::install_button;
 use crate::views::webcam_card::show_webcam_card;
 use crate::widgets::{
     combo, combo_width, fit_poster, fit_text, form_row, hint, paint_focus, paint_text_left, poster_label,
-    primary_button, rows, secondary_button, section_label, segmented, status_pill, toggle, toggle_row,
+    primary_button, rows, secondary_button, section_label, segmented, segmented_fit, status_pill, toggle, toggle_row,
     CONTROL_H,
 };
-use egui::{vec2, Align, FontId, Layout, Margin, Pos2, Rect, RichText, Sense, Stroke, TextureHandle, Ui, Vec2};
+use egui::{vec2, Align, DragValue, FontId, Layout, Margin, Pos2, Rect, RichText, Sense, Stroke, TextureHandle, Ui, Vec2};
 use metal_core::brand::APP_NAME;
-use metal_core::config::{voice_app_label, AppConfig, GameAudio, COMMON_VOICE_APPS};
+use metal_core::bitrate::estimate_size_mb;
+use metal_core::config::{voice_app_label, AppConfig, GameAudio, COMMON_VOICE_APPS, REPLAY_SECS};
 use metal_core::models::{
     CaptureSource, CaptureState, CaptureStatus, CaptureTargets, EncoderKind, ResolutionPreset,
     VoiceStatus, WindowTarget,
@@ -645,19 +646,50 @@ pub fn target_menu(ui: &mut Ui, picked: &mut CaptureSource, targets: &CaptureTar
     }
 }
 
+/// Any length, in minutes and seconds.
+fn replay_length_fields(ui: &mut Ui, secs: &mut u32) {
+    // Filled, so that they look like something to type in.
+    ui.visuals_mut().widgets.inactive.weak_bg_fill = BG_CONTROL;
+    ui.spacing_mut().item_spacing.x = 6.0;
+    let (mut min, mut s) = (*secs / 60, *secs % 60);
+    let field = |ui: &mut Ui, value: &mut u32, most: u32, unit: &str| {
+        // Only once it's typed, or the 1 of 12 minutes would already count.
+        let field = DragValue::new(value).range(0..=most).suffix(unit).speed(0.1).update_while_editing(false);
+        ui.add_sized([60.0, CONTROL_H], field).on_hover_text("Click to type, or drag").changed()
+    };
+    let changed = field(ui, &mut min, REPLAY_SECS.end() / 60, " min")
+        | field(ui, &mut s, 59, " s");
+    if changed {
+        *secs = (min * 60 + s).clamp(*REPLAY_SECS.start(), *REPLAY_SECS.end());
+    }
+}
+
+/// The most memory a replay of this length takes: its video, and up to four sound tracks.
+fn replay_bytes(config: &AppConfig) -> u64 {
+    let mb = estimate_size_mb(f64::from(config.buffer_seconds), config.video_bitrate_kbps, 4 * 192);
+    (mb * 1024.0 * 1024.0) as u64
+}
+
 fn show_replay_video_card(ui: &mut Ui, config: &mut AppConfig) {
     card(ui, "INSTANT REPLAY & VIDEO", |ui| {
         toggle_row(ui, "Auto-Capture Detected Games", &mut config.auto_capture_games);
 
         let lengths = [(30, "30 s"), (60, "1 min"), (120, "2 min"), (300, "5 min")];
         let picked = form_row(ui, "Replay Length", |ui| {
-            segmented(ui, &lengths, Some(config.buffer_seconds))
+            let picked = segmented_fit(ui, &lengths, Some(config.buffer_seconds), ui.available_width() - 150.0);
+            ui.add_space(8.0);
+            replay_length_fields(ui, &mut config.buffer_seconds);
+            picked
         });
         if let Some(secs) = picked {
             config.buffer_seconds = secs;
         }
         let key = if config.clip_hotkey.is_empty() { "the clip hotkey" } else { &config.clip_hotkey };
-        hint(ui, &format!("How much {key} saves."));
+        hint(ui, &format!(
+            "How much {key} saves, up to {} minutes. Needs up to {} of memory.",
+            REPLAY_SECS.end() / 60,
+            format_bytes(replay_bytes(config)),
+        ));
 
         let presets = [
             ResolutionPreset::P720,

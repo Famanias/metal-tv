@@ -78,6 +78,7 @@ fn long_paths_keep_their_drive_and_file_name() {
     assert_eq!(elide_middle("clip.mp4", 40), "clip.mp4");
     assert_eq!(format_buffer_length(30), "last 30 seconds");
     assert_eq!(format_buffer_length(120), "last 2 minutes");
+    assert_eq!(format_buffer_length(210), "last 3 min 30 s");
 }
 
 #[test]
