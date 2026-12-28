@@ -32,7 +32,7 @@ const MAX_NOTE_CHARS: usize = 10_000;
 const MAX_NOTE_LINES: f32 = 4.0;
 const MOST_TAGS_SHOWN: usize = 6;
 
-/// Tags and collections are the same thing, and capitals never matter in them.
+/// Tags and albums are the same thing, and capitals never matter in them.
 pub fn same_tag(a: &str, b: &str) -> bool {
     a.to_lowercase() == b.to_lowercase()
 }
@@ -44,7 +44,7 @@ fn tidy_tag(text: &str) -> String {
 }
 
 /// Every tag in the library once, by name. The oldest clip decides how it's spelled.
-pub fn collections(clips: &[ClipMetadata]) -> Vec<String> {
+pub fn albums(clips: &[ClipMetadata]) -> Vec<String> {
     let mut found = BTreeMap::new();
     // The library lists the newest clip first.
     for tag in clips.iter().rev().flat_map(|c| &c.tags) {
@@ -56,7 +56,7 @@ pub fn collections(clips: &[ClipMetadata]) -> Vec<String> {
 /// `text` the way the library already spells it, if it does.
 pub fn known_spelling(clips: &[ClipMetadata], text: &str) -> String {
     let tag = tidy_tag(text);
-    collections(clips).into_iter().find(|c| same_tag(c, &tag)).unwrap_or(tag)
+    albums(clips).into_iter().find(|c| same_tag(c, &tag)).unwrap_or(tag)
 }
 
 /// Adds `text` as a tag, never twice in another case.
@@ -238,7 +238,7 @@ fn tags(ui: &mut Ui, clip: &ClipMetadata, state: &mut ViewerState, action: &mut 
             .margin(Margin::symmetric(0, 3))
             .desired_width(70.0)
             .char_limit(MAX_TAG_CHARS + 1)
-            .hint_text(RichText::new("Add tag").color(TEXT_MUTED));
+            .hint_text(RichText::new("Add album").color(TEXT_MUTED));
         let field = ui.add(field);
         underline(ui, &field);
         let done = field.lost_focus() && !ui.input(|i| i.key_pressed(Key::Escape));

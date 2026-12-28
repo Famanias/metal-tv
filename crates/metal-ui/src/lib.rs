@@ -1,3 +1,4 @@
+pub mod albums;
 pub mod app;
 pub mod audio_player;
 pub mod big_picture;

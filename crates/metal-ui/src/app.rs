@@ -1,3 +1,4 @@
+use crate::albums::AlbumFolders;
 use crate::audio_player::TrackMixer;
 use crate::big_picture::BigPicture;
 use crate::drive::DriveLink;
@@ -12,7 +13,7 @@ use crate::startup::{is_hidden, set_launch_on_startup, WindowMemory};
 use crate::theme::{load_script_fonts, BG_CANVAS};
 use crate::tray::{TrayCommand, TrayHandle};
 use crate::views::add_clip_modal::{show_add_clip_modal, AddClipAction};
-use crate::views::collection_modal::{show_collection_modal, AddingToCollection, CollectionAction};
+use crate::views::album_modal::{show_album_modal, AddingToAlbum, AlbumAction};
 use crate::views::delete_modal::{show_delete_modal, DeleteModalAction};
 use crate::views::details::{add_tag, known_spelling, note_id, ClipEdit, DetailsAction};
 use crate::views::elevation_bar::{show_elevation_bar, ElevationBarAction};
@@ -124,13 +125,14 @@ pub struct MetalApp {
     pub show_add_clip: bool,
     pub blur_presets: Vec<BlurPreset>,
     pub renaming: Option<Renaming>,
-    pub adding_to_collection: Option<AddingToCollection>,
+    pub adding_to_album: Option<AddingToAlbum>,
     /// Clip waiting on the delete confirmation.
     pub pending_delete: Option<String>,
     /// The daemon's `library_version` this list of clips reflects.
     pub library_version: u64,
     pub thumbs: HashMap<PathBuf, egui::TextureHandle>,
     big_picture: BigPicture,
+    album_folders: AlbumFolders,
     /// The window is in the tray, so nothing is drawn that takes memory.
     hidden: bool,
     was_focused: bool,
@@ -215,11 +217,12 @@ impl MetalApp {
             show_add_clip: false,
             blur_presets: Vec::new(),
             renaming: None,
-            adding_to_collection: None,
+            adding_to_album: None,
             pending_delete: None,
             library_version: 0,
             thumbs: HashMap::new(),
             big_picture: BigPicture::default(),
+            album_folders: AlbumFolders::default(),
             hidden: false,
             was_focused: true,
             new_titles: false,
@@ -449,6 +452,7 @@ impl MetalApp {
         self.clips = clips;
         self.new_titles = true;
         self.count_storage();
+        self.album_folders.follow(&self.config.clips_dir, &self.clips);
         self.start_library_enrichment();
     }
 
@@ -518,6 +522,7 @@ impl MetalApp {
                 self.clips[idx] = saved;
                 self.new_titles = true;
                 self.count_storage();
+                self.album_folders.follow(&self.config.clips_dir, &self.clips);
                 false
             }
             Err(e) => {
@@ -633,8 +638,8 @@ impl MetalApp {
                 let title = self.clips.iter().find(|c| c.id == id).map(|c| c.title.clone());
                 self.renaming = title.map(|title| Renaming::new(id, title));
             }
-            LibraryAction::AddToCollection(id) => {
-                self.adding_to_collection = Some(AddingToCollection::new(id));
+            LibraryAction::AddToAlbum(id) => {
+                self.adding_to_album = Some(AddingToAlbum::new(id));
             }
             LibraryAction::UploadToDrive(id) => {
                 let Some(clip) = self.clips.iter().find(|c| c.id == id) else { return };
@@ -1580,14 +1585,14 @@ impl MetalApp {
             }
         }
 
-        if let Some(adding) = self.adding_to_collection.as_mut() {
+        if let Some(adding) = self.adding_to_album.as_mut() {
             let action = match self.clips.iter().find(|c| c.id == adding.clip_id) {
-                Some(clip) => show_collection_modal(ctx, clip, &self.clips, adding),
-                None => CollectionAction::Cancel,
+                Some(clip) => show_album_modal(ctx, clip, &self.clips, adding),
+                None => AlbumAction::Cancel,
             };
-            if action != CollectionAction::None {
-                let done = self.adding_to_collection.take();
-                if let (CollectionAction::Add(name), Some(done)) = (action, done) {
+            if action != AlbumAction::None {
+                let done = self.adding_to_album.take();
+                if let (AlbumAction::Add(name), Some(done)) = (action, done) {
                     self.edit_clip(&done.clip_id, ClipEdit::AddTag(name));
                 }
             }

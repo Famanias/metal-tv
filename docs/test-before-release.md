@@ -20,7 +20,7 @@ Use clips you can miss for tests that delete or rename.
 
 - [ ] **A1. Right-click menu**
   1. In the library, right-click a clip.
-  - **Expect:** a menu with **Open**, **Trim**, **Share**, **Copy**, **Show in folder**, **Rename**, **Add to collection**, **Add to favorites** and **Delete**.
+  - **Expect:** a menu with **Open**, **Trim**, **Share**, **Copy**, **Show in folder**, **Rename**, **Add to album**, **Add to favorites** and **Delete**.
   2. Click **Open**, then go back with **Clips**. Do the same with **Trim** and **Share**.
   - **Expect:** Open shows the clip. Trim shows it with the **Split** and **Delete part** buttons. Share shows it with the **Share** panel open.
   3. Right-click it again and click **Show in folder**.
@@ -35,10 +35,14 @@ Use clips you can miss for tests that delete or rename.
   2. Click the star at the top of the library (**Show only favorites**).
   - **Expect:** only favorites are listed. Clicking the star again shows everything.
 
-- [ ] **A4. Collections**
-  1. Right-click a clip and click **Add to collection**. Type a name under "New collection" and click **Add**.
-  2. At the top of the library, open **All Collections** and pick that name.
-  - **Expect:** only the clips in that collection are listed.
+- [ ] **A4. Albums**
+  1. Right-click a clip and click **Add to album**. Type a name under "New album" and click **Add**.
+  2. At the top of the library, open **All albums** and pick that name.
+  - **Expect:** only the clips in that album are listed.
+  3. In File Explorer, open the clips folder, then **Albums**, then the album.
+  - **Expect:** a shortcut with the clip's name. Double-clicking it plays the clip.
+  4. Rename the clip in Metal TV, then take it out of the album on its page.
+  - **Expect:** the shortcut gets the new name, and then goes away. The clip itself stays.
 
 - [ ] **A5. Copy into Discord**
   1. Right-click a clip that has nothing hidden or muted and is small enough for Discord, and click **Copy**.

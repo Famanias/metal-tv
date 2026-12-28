@@ -5,7 +5,7 @@ use metal_core::traits::LibraryStore;
 use metal_ui::app::{ActiveRoute, MetalApp};
 use metal_ui::qa_seed::seed_qa_clips;
 use metal_ui::theme::apply_theme;
-use metal_ui::views::details::{note_id, ADD_TAG, CLIP_TITLE, add_tag, collections, ClipEdit};
+use metal_ui::views::details::{note_id, ADD_TAG, CLIP_TITLE, add_tag, albums, ClipEdit};
 use metal_ui::views::library::{filter_clips, LibraryFilterState};
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -100,10 +100,10 @@ fn search_covers_title_game_and_tags_and_combines_with_favorites() {
     assert!(found("clutch dota", false).is_empty());
     assert_eq!(found("player3 warmup", false), ["3"], "a note and a title");
 
-    // `Clutch` and `clutch` are one collection, spelled like on the oldest clip.
-    assert_eq!(collections(&clips), ["clutch", "ÉPIQUE"]);
+    // `Clutch` and `clutch` are one album, spelled like on the oldest clip.
+    assert_eq!(albums(&clips), ["clutch", "ÉPIQUE"]);
     let filter = LibraryFilterState {
-        selected_collection: Some("CLUTCH".into()),
+        selected_album: Some("CLUTCH".into()),
         ..LibraryFilterState::default()
     };
     let ids: Vec<_> = filter_clips(&clips, &filter, None).iter().map(|c| c.id.as_str()).collect();
@@ -309,34 +309,42 @@ fn right_click_menu_works_on_the_clip_it_was_opened_on() {
 }
 
 #[test]
-fn adding_to_a_collection_uses_the_name_that_exists() {
+fn adding_to_an_album_uses_the_name_that_exists() {
     let dir = tempdir().unwrap();
     let (ctx, mut app) = seeded(dir.path());
     let id = app.clips[0].id.clone();
 
     // The field has the keyboard as soon as it opens. A seeded clip already has `clutch`.
-    pick(&ctx, &mut app, "Add to collection");
+    pick(&ctx, &mut app, "Add to album");
     type_line(&ctx, &mut app, "#CLUTCH");
-    assert!(app.adding_to_collection.is_none());
+    assert!(app.adding_to_album.is_none());
     assert_eq!(on_disk(&app, &id).tags, ["clutch"]);
 
-    pick(&ctx, &mut app, "Add to collection");
-    let ranked = find_text(&ctx, &mut app, "ranked").expect("collections it isn't in are listed");
+    pick(&ctx, &mut app, "Add to album");
+    let ranked = find_text(&ctx, &mut app, "ranked").expect("albums it isn't in are listed");
     click(&ctx, &mut app, ranked);
     assert_eq!(on_disk(&app, &id).tags, ["clutch", "ranked"]);
 
-    pick(&ctx, &mut app, "Add to collection");
+    pick(&ctx, &mut app, "Add to album");
     frame(&ctx, &mut app, vec![Event::Text("half".into())]);
     frame(&ctx, &mut app, vec![press(Key::Escape, Modifiers::NONE)]);
     frame(&ctx, &mut app, vec![]);
-    assert!(app.adding_to_collection.is_none());
+    assert!(app.adding_to_album.is_none());
     assert_eq!(on_disk(&app, &id).tags.len(), 2, "Escape adds nothing");
 
-    app.filter.selected_collection = Some("gone".into());
+    app.filter.selected_album = Some("gone".into());
     frame(&ctx, &mut app, vec![]);
     let clear = find_text(&ctx, &mut app, "Clear Filters").expect("nothing matches");
     click(&ctx, &mut app, clear);
-    assert_eq!(app.filter.selected_collection, None);
+    assert_eq!(app.filter.selected_album, None);
+    // Its folder follows, on another thread.
+    let folder = dir.path().join("Albums").join("ranked");
+    let shortcuts = || std::fs::read_dir(&folder).map_or(0, |files| files.count());
+    let start = std::time::Instant::now();
+    while shortcuts() == 0 && start.elapsed().as_secs() < 10 {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(shortcuts() > 0, "no shortcuts in {folder:?}");
 }
 
 /// Types in the notes box of the first clip and leaves the keyboard there.
