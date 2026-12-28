@@ -896,7 +896,8 @@ impl MetalApp {
         self.ipc.send_async(IpcRequest::UpdateConfig { config: Box::new(config) });
     }
 
-    fn poll_daemon(&mut self) {
+    fn poll_daemon(&mut self, ctx: &egui::Context) {
+        self.ipc.wake(ctx);
         let (online, status) = self.ipc.snapshot();
         let source_changed = self.daemon_online != online
             || self.status.state != status.state
@@ -1104,7 +1105,7 @@ impl MetalApp {
     }
 
     pub fn render_ui(&mut self, ctx: &egui::Context) {
-        self.poll_daemon();
+        self.poll_daemon(ctx);
         self.guard_quit(ctx);
         let jobs = self.jobs.list();
 
