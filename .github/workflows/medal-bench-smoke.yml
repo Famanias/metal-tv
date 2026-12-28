@@ -30,6 +30,7 @@ jobs:
           "PresentMon asset: $($a.name)"
           Invoke-WebRequest $a.browser_download_url -OutFile C:\Bench\PresentMon.exe -UseBasicParsing
           $ff = (Get-ChildItem C:\ProgramData\chocolatey\lib\ffmpeg -Recurse -Filter ffplay.exe | Select-Object -First 1).FullName
+          $env:SDL_RENDER_DRIVER = 'direct3d11'; $env:SDL_HINT_RENDER_DRIVER = 'direct3d11'
           Start-Process $ff '-hide_banner -loglevel error -f lavfi -i testsrc=size=1280x720:rate=60'
           Start-Sleep 5
           cd C:\Bench; function bench { powershell -ExecutionPolicy Bypass -File .\medal-benchmark.ps1 @args; "exit code $LASTEXITCODE" }
@@ -53,23 +54,20 @@ jobs:
               "exit $($p.ExitCode)"; Get-Content C:\Bench\o.txt, C:\Bench\e.txt
               if (Test-Path C:\Bench\d.csv) { Import-Csv C:\Bench\d.csv | Group-Object Application | Format-Table Count, Name; Get-Content C:\Bench\d.csv -TotalCount 2; Remove-Item C:\Bench\d.csv }
           }
-          '=== Run Baseline (warm-up, then twice)'
-          foreach ($note in 'warm-up', 'round 1', 'round 2') {
+          '=== Real PresentMon'
+          $j = Start-Job $press -ArgumentList 0x7A, 8, 0, 1, $null
+          bench -Mode Run -App Baseline -Game ffplay.exe -Seconds 10 -Note 'warm-up'
+          Receive-Job $j -Wait
+          '=== Stand-in frame file: 990 x 10 ms and 10 x 50 ms must give 1000 frames, 96.2 and 20'
+          $rows = @('Application,ProcessID,SwapChainAddress,MsBetweenPresents', 'g.exe,1,0xA,NA') + @('g.exe,1,0xA,10.0') * 990 + @('g.exe,1,0xA,50.0') * 10 + @('g.exe,1,0xB,500.0') * 5
+          Set-Content C:\Bench\known.csv $rows
+          Set-Content C:\Bench\standin.cmd '@copy C:\Bench\known.csv %4 >nul', '@ping -n 12 127.0.0.1 >nul'
+          Start-Process (Join-Path (Split-Path $ui) metal-daemon.exe) -WindowStyle Hidden; Start-Sleep 5
+          foreach ($note in 'warm-up', 'round 1', 'bad: test', 'round 2') {
               $j = Start-Job $press -ArgumentList 0x7A, 8, 0, 1, $null
-              bench -Mode Run -App Baseline -Game ffplay.exe -Seconds 15 -Note $note
+              bench -Mode Run -App MetalTV -Game g.exe -Seconds 10 -Note $note -PresentMon C:\Bench\standin.cmd
               Receive-Job $j -Wait
           }
-          '=== Open MetalTV'
-          bench -Mode Open -App MetalTV -Exe $ui -Note again
-          Start-Sleep 5
-          Get-Process metal-ui, metal-daemon -ErrorAction SilentlyContinue | Format-Table Name, Id, MainWindowHandle, @{ n = 'PrivateMB'; e = { $_.PrivateMemorySize64 / 1MB } }
-          if (-not (Get-Process metal-daemon -ErrorAction SilentlyContinue)) { Start-Process (Join-Path (Split-Path $ui) metal-daemon.exe) -WindowStyle Hidden; Start-Sleep 5 }
-          '=== Baseline must refuse now'
-          bench -Mode Idle -App Baseline -Seconds 5
-          '=== Run MetalTV'
-          $j = Start-Job $press -ArgumentList 0x7A, 8, 0, 1, $null
-          bench -Mode Run -App MetalTV -Game ffplay.exe -Seconds 15 -Note 'round 1'
-          Receive-Job $j -Wait
           Get-Process metal-ui, metal-daemon -ErrorAction SilentlyContinue | Stop-Process -Force
           '=== Summary'
           bench -Mode Summary
