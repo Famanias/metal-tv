@@ -192,8 +192,7 @@ impl ClipPlayer {
         let played = self.playback.as_mut().and_then(Playback::poll);
         let at = played.as_ref().map(|p| p.at);
         if let Some(picture) = played.or(still.map(|(_, picture)| picture)) {
-            let size = [picture.size.0 as usize, picture.size.1 as usize];
-            let image = egui::ColorImage::from_rgba_unmultiplied(size, &picture.rgba);
+            let image = picture.image;
             match &mut self.video_texture {
                 Some(tex) => tex.set(image, egui::TextureOptions::LINEAR),
                 None => {

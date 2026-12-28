@@ -149,17 +149,19 @@ pub fn status_line(status: &CaptureStatus, daemon_online: bool, clip_hotkey: &st
 const CAPTURE_MENU_W: f32 = 380.0;
 const WEBCAM_ON: &str = "Webcam is on";
 
+/// What the recorder is doing, and what it could capture.
+#[derive(Clone, Copy)]
+pub struct Recorder<'a> {
+    pub status: &'a CaptureStatus,
+    pub online: bool,
+    pub clip_hotkey: &'a str,
+    pub source: &'a CaptureSource,
+    pub targets: &'a CaptureTargets,
+}
+
 /// The recorder's status, which opens the menu of what to capture.
-#[allow(clippy::too_many_arguments)]
-pub fn show_status(
-    ui: &mut Ui,
-    status: &CaptureStatus,
-    daemon_online: bool,
-    clip_hotkey: &str,
-    source: &CaptureSource,
-    targets: &CaptureTargets,
-    max_width: f32,
-) -> TitlebarAction {
+pub fn show_status(ui: &mut Ui, recorder: Recorder, max_width: f32, menu_side: AboveOrBelow) -> TitlebarAction {
+    let Recorder { status, online: daemon_online, clip_hotkey, source, targets } = recorder;
     let mut action = TitlebarAction::None;
     let (color, text) = status_line(status, daemon_online, clip_hotkey);
     let pill = status_pill(ui, color, &text, max_width, true);
@@ -172,7 +174,7 @@ pub fn show_status(
     }
     let close = PopupCloseBehavior::CloseOnClick;
     let screen = ui.ctx().screen_rect();
-    popup_above_or_below_widget(ui, menu, &pill, AboveOrBelow::Above, close, |ui| {
+    popup_above_or_below_widget(ui, menu, &pill, menu_side, close, |ui| {
         ui.set_width(CAPTURE_MENU_W.min((screen.width() - 48.0).max(200.0)));
         ui.style_mut().wrap_mode = Some(TextWrapMode::Truncate);
         let mut picked = source.clone();
@@ -247,12 +249,11 @@ fn search(ui: &mut Ui, filter: &mut LibraryFilterState, color: Color32) {
 pub fn show_titlebar(
     ui: &mut Ui,
     ctx: &egui::Context,
-    status: &CaptureStatus,
-    daemon_online: bool,
+    recorder: Recorder,
     page: TitlebarPage<'_>,
 ) -> TitlebarAction {
     let mut action = TitlebarAction::None;
-    let webcam_on = daemon_online && status.webcam == WebcamStatus::On;
+    let webcam_on = recorder.online && recorder.status.webcam == WebcamStatus::On;
     let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), TITLEBAR_H), Sense::hover());
     let dark = match &page {
         TitlebarPage::Library(filter) => filter.bar_shade,
@@ -300,6 +301,14 @@ pub fn show_titlebar(
             }
         }
         ui.spacing_mut().item_spacing.x = 8.0;
+        ui.add_space(8.0);
+        // The rest is for the search, the buttons, and a bit of empty bar to move the window by.
+        let searching = state.searching || !state.search_query.is_empty();
+        let others = if searching { 480.0 } else { 260.0 };
+        let room = ui.available_width() - others;
+        if room > 60.0 {
+            action = show_status(ui, recorder, room, AboveOrBelow::Below);
+        }
         filter = Some(state);
     }
 

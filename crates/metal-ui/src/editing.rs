@@ -310,6 +310,7 @@ impl ViewerState {
             segments: self.segments(clip),
             frame: self.preview_frame(),
             blur: self.edit.blur.clone(),
+            room: self.room,
             ..Timeline::default()
         };
         for segment in &timeline.segments {
@@ -329,6 +330,7 @@ impl ViewerState {
             let source = Source {
                 title: from.title.clone(),
                 size: (from.width, from.height),
+                fps: from.fps,
                 tracks: heard.filter_map(|t| Some((slot(t)?, *t))).collect(),
                 boxes,
             };
@@ -342,5 +344,6 @@ impl ViewerState {
         timeline.segments == self.segments(clip)
             && timeline.frame == self.preview_frame()
             && timeline.blur == self.edit.blur
+            && timeline.room == self.room
     }
 }

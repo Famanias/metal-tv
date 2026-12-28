@@ -372,7 +372,7 @@ pub fn toggle(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
 }
 
 /// Capture status: coloured dot plus text, shortened to fit `max_width`. With `opens_menu` it's a
-/// button that floats over the pictures, and only its first part is white.
+/// button that can lie over a picture, and only its first part is white.
 pub fn status_pill(
     ui: &mut Ui,
     color: Color32,
@@ -396,12 +396,14 @@ pub fn status_pill(
     // The last parts matter least, so without room for all of them those go first.
     let shown = (1..=parts.len()).rev().find(|n| !lay(&parts[..*n]).elided).unwrap_or(1);
     let galley = lay(&parts[..shown]);
-    let size = vec2(galley.size().x + left + right, if opens_menu { 34.0 } else { CONTROL_H });
+    let height = if opens_menu { ui.available_height().min(34.0) } else { CONTROL_H };
+    let size = vec2(galley.size().x + left + right, height);
     let sense = if opens_menu { Sense::click() } else { Sense::hover() };
     let (rect, resp) = ui.allocate_exact_size(size, sense);
     if opens_menu {
-        let lit = resp.hovered() || resp.has_focus();
-        ui.painter().rect_filled(rect, 8.0, if lit { BG_HOVER } else { BG_CANVAS });
+        if resp.hovered() || resp.has_focus() {
+            ui.painter().rect_filled(rect, 8.0, BG_HOVER);
+        }
         paint_focus(ui, &resp, rect);
         resp.widget_info(|| WidgetInfo::labeled(WidgetType::ComboBox, true, text));
         let chevron = Rect::from_center_size(pos2(rect.right() - 18.0, rect.center().y), vec2(14.0, 14.0));

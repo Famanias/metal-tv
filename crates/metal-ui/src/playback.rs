@@ -3,10 +3,11 @@
 //! time and waits with its first frame ready, so a cut doesn't have to wait for it.
 
 use crate::audio_player::{Frame, TrackMixer, SAMPLE_RATE};
+use egui::ColorImage;
 use metal_core::edit::{locate, total_duration, BlurBox, FrameShape, Segment};
 use metal_core::models::AudioTrack;
 use metal_ffmpeg::discovery::FfmpegPaths;
-use metal_ffmpeg::job_object::{JobError, JobObject};
+use metal_ffmpeg::job_object::JobObject;
 use metal_ffmpeg::preview::{
     decode_single_frame_rgba, spawn_audio_preview, spawn_video_preview,
 };
@@ -14,23 +15,21 @@ use metal_ffmpeg::render::{fit, Picture, Size};
 use std::collections::{HashMap, VecDeque};
 use std::io::Read;
 use std::path::PathBuf;
-use std::process::{Child, ChildStdout};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TryRecvError};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-/// Largest preview picture.
-const ROOM: Size = (854, 480);
-pub const PREVIEW_FPS: u32 = 30;
+/// Sizes to decode for. In steps, so that resizing the window doesn't start over all the time.
+const ROOMS: [Size; 4] = [(854, 480), (1280, 720), (1920, 1080), (2560, 1440)];
 /// How far ahead of a cut the next part is opened.
 const OPEN_AHEAD_SECS: f64 = 3.0;
 /// Each open part holds a decoder, so very short parts don't all open at once.
 const MAX_AHEAD: usize = 4;
 /// Sound kept ready, about a third of a second.
 const SOUND_AHEAD: usize = 16_000;
-/// Pictures kept ready, about a quarter of a second.
+/// Pictures kept ready, at least an eighth of a second. A full HD one takes 8 MB.
 const PICTURES_AHEAD: usize = 8;
 
 /// What the player needs to know about one video.
@@ -38,6 +37,7 @@ const PICTURES_AHEAD: usize = 8;
 pub struct Source {
     pub title: String,
     pub size: Size,
+    pub fps: u32,
     /// Its tracks, each with its position in the mixer.
     pub tracks: Vec<(usize, AudioTrack)>,
     /// Everything to hide in it.
@@ -52,6 +52,14 @@ pub struct Timeline {
     /// Boxes drawn for this edit. Each source lists the ones that apply to it.
     pub blur: Vec<BlurBox>,
     pub sources: HashMap<PathBuf, Source>,
+    /// Pictures are made to fit in here, see [`room_for`].
+    pub room: Size,
+}
+
+/// The room to decode for, so that a picture isn't enlarged in an area of this many pixels.
+pub fn room_for(width: f32, height: f32) -> Size {
+    let enough = |room: &Size| room.0 as f32 >= width && room.1 as f32 >= height;
+    ROOMS.into_iter().find(enough).unwrap_or(ROOMS[ROOMS.len() - 1])
 }
 
 impl Timeline {
@@ -61,12 +69,22 @@ impl Timeline {
 
     /// Preview size, shaped like the export: the first part decides.
     pub fn canvas(&self) -> Size {
+        let room = (self.room.0.max(ROOMS[0].0), self.room.1.max(ROOMS[0].1));
         let first = self.segments.first().and_then(|s| self.sources.get(&s.source));
         match (self.frame, first) {
-            (FrameShape::Original, Some(source)) => fit(source.size, ROOM),
-            (FrameShape::Original, None) => ROOM,
-            (FrameShape::Vertical, _) => fit((1080, 1920), ROOM),
+            // Never larger than the video itself: that costs more and shows nothing more.
+            (FrameShape::Original, Some(source)) => {
+                let (w, h) = source.size;
+                fit(source.size, (room.0.min(w), room.1.min(h)))
+            }
+            (FrameShape::Original, None) => room,
+            (FrameShape::Vertical, _) => fit((1080, 1920), room),
         }
+    }
+
+    /// Pictures per second: as many as the smoothest video has, within reason.
+    pub fn fps(&self) -> u32 {
+        self.sources.values().map(|s| s.fps).max().unwrap_or(0).clamp(30, 60)
     }
 
     fn picture(&self, source: &PathBuf) -> Option<Picture<'_>> {
@@ -76,7 +94,7 @@ impl Timeline {
             boxes: &source.boxes,
             frame: self.frame,
             out: self.canvas(),
-            fps: PREVIEW_FPS,
+            fps: self.fps(),
         })
     }
 
@@ -89,8 +107,7 @@ impl Timeline {
         let secs = segment.start + at - from;
         let rgba = decode_single_frame_rgba(paths, job, &segment.source, secs, &picture)?;
         Some(Picked {
-            size: picture.out,
-            rgba,
+            image: opaque(picture.out, &rgba),
             at,
             due: 0.0,
         })
@@ -99,12 +116,16 @@ impl Timeline {
 
 /// A decoded picture.
 pub struct Picked {
-    pub size: Size,
-    pub rgba: Vec<u8>,
+    pub image: ColorImage,
     /// Its moment on the timeline.
     pub at: f64,
     /// When to show it, in seconds since playback started.
     pub due: f64,
+}
+
+/// Video has no transparency, so nothing needs to be multiplied.
+fn opaque(size: Size, rgba: &[u8]) -> ColorImage {
+    ColorImage::from_rgba_premultiplied([size.0 as usize, size.1 as usize], rgba)
 }
 
 /// An uninterrupted stretch of one source.
@@ -163,9 +184,10 @@ struct Open {
 }
 
 /// FFmpeg's output, and the job that ends it when dropped.
-type Running = (Option<ChildStdout>, Option<JobObject>);
+type Running = (Option<Output>, Option<JobObject>);
+type Output = Box<dyn Read + Send>;
 
-type Spawn = Arc<dyn Fn(&JobObject, &Piece) -> Option<Result<Child, JobError>> + Send + Sync>;
+type Spawn = Arc<dyn Fn(&JobObject, &Piece) -> Option<Output> + Send + Sync>;
 
 /// Hands out pieces in order, each opened ahead of when it's needed.
 struct Feed {
@@ -198,8 +220,7 @@ impl Feed {
             let (spawn, part) = (Arc::clone(&self.spawn), piece.clone());
             let opening = std::thread::spawn(move || {
                 let job = JobObject::new().ok();
-                let child = job.as_ref().and_then(|j| spawn(j, &part)?.ok());
-                (child.and_then(|mut c| c.stdout.take()), job)
+                (job.as_ref().and_then(|j| spawn(j, &part)), job)
             });
             let due = self.planned;
             let plays = piece.secs / self.speed;
@@ -274,17 +295,21 @@ impl Playback {
         let (shown, ffmpeg) = (Arc::clone(timeline), paths.clone());
         let spawn: Spawn = Arc::new(move |job, piece| {
             let picture = shown.picture(&piece.source)?;
-            Some(spawn_video_preview(&ffmpeg, job, &piece.source, piece.start, speed, &picture))
+            let (_, frames) =
+                spawn_video_preview(&ffmpeg, job, &piece.source, piece.start, speed, &picture).ok()?;
+            Some(Box::new(frames))
         });
         let feed = Feed::new(pieces(), speed, spawn);
-        let (size, opened) = (timeline.canvas(), Arc::clone(&gate));
-        std::thread::spawn(move || feed_pictures(feed, size, &tx, &opened));
+        let (size, fps, opened) = (timeline.canvas(), timeline.fps(), Arc::clone(&gate));
+        std::thread::spawn(move || feed_pictures(feed, size, fps, &tx, &opened));
 
         let (heard, ffmpeg) = (Arc::clone(timeline), paths.clone());
         let spawn: Spawn = Arc::new(move |job, piece| {
             let source = heard.sources.get(&piece.source).filter(|s| !s.tracks.is_empty())?;
             let streams: Vec<u32> = source.tracks.iter().map(|(_, t)| t.stream).collect();
-            Some(spawn_audio_preview(&ffmpeg, job, &piece.source, piece.start, speed, &streams))
+            let child =
+                spawn_audio_preview(&ffmpeg, job, &piece.source, piece.start, speed, &streams);
+            Some(Box::new(child.ok()?.stdout?))
         });
         let (feed, heard) = (Feed::new(pieces(), speed, spawn), Arc::clone(timeline));
         std::thread::spawn(move || feed_sound(feed, &heard, &gate));
@@ -333,20 +358,19 @@ impl Drop for Playback {
     }
 }
 
-fn feed_pictures(mut feed: Feed, size: Size, tx: &SyncSender<Picked>, gate: &Gate) {
+fn feed_pictures(mut feed: Feed, size: Size, fps: u32, tx: &SyncSender<Picked>, gate: &Gate) {
     let mut waiting = Some(gate);
     let mut buf = vec![0u8; (size.0 * size.1 * 4) as usize];
     while let Some(Open { piece, due, plays, opening }) = feed.next() {
         let (mut out, _job) = opening.join().unwrap_or_default();
-        let frames = (plays * f64::from(PREVIEW_FPS) - 0.01).ceil() as u32;
+        let frames = (plays * f64::from(fps) - 0.01).ceil() as u32;
         for k in 0..frames {
             if !out.as_mut().is_some_and(|o| o.read_exact(&mut buf).is_ok()) {
                 break;
             }
-            let into = f64::from(k) / f64::from(PREVIEW_FPS);
+            let into = f64::from(k) / f64::from(fps);
             let picture = Picked {
-                size,
-                rgba: buf.clone(),
+                image: opaque(size, &buf),
                 at: piece.at + into * feed.speed,
                 due: due + into,
             };
@@ -423,6 +447,29 @@ fn feed_sound(mut feed: Feed, timeline: &Timeline, gate: &Gate) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_video_is_as_sharp_as_the_screen_shows_it_and_never_enlarged() {
+        assert_eq!(room_for(600.0, 400.0), (854, 480));
+        assert_eq!(room_for(1421.0, 799.0), (1920, 1080));
+        assert_eq!(room_for(3800.0, 2000.0), (2560, 1440));
+        let shown = |size, fps, frame, room| {
+            let source = Source { size, fps, ..Source::default() };
+            let timeline = Timeline {
+                segments: vec![Segment::new("a", 0.0, 1.0)],
+                sources: [("a".into(), source)].into(),
+                frame,
+                room,
+                ..Timeline::default()
+            };
+            (timeline.canvas(), timeline.fps())
+        };
+        let (whole, tall) = (FrameShape::Original, FrameShape::Vertical);
+        assert_eq!(shown((1920, 1032), 60, whole, (1920, 1080)), ((1920, 1032), 60));
+        assert_eq!(shown((1920, 1032), 60, whole, (2560, 1440)), ((1920, 1032), 60));
+        assert_eq!(shown((2560, 1440), 144, whole, (1280, 720)), ((1280, 720), 60));
+        assert_eq!(shown((1920, 1080), 24, tall, (1920, 1080)), ((608, 1080), 30));
+    }
 
     #[test]
     fn pieces_follow_the_cuts_and_loop_inside_the_range() {
