@@ -8,3 +8,6 @@ Thumbs.db
 *.wav
 *.tmp
 .orca-pipeline/
+
+.env.local
+.env
