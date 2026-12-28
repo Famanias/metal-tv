@@ -2,7 +2,7 @@
 param(
     [Parameter(Mandatory)][ValidateSet('Run', 'Idle', 'Save', 'Open', 'Summary')][string]$Mode,
     [ValidateSet('Baseline', 'MetalTV', 'Medal')][string]$App = 'Baseline',
-    [string]$Game,                              # Run: the game's program, such as Cyberpunk2077.exe
+    [string]$Game,                              # Run: the game's program, such as Marvel-Win64-Shipping.exe
     [string]$Exe,                               # Open: full path of the app to open
     [string]$Folder,                            # Save: the folder the app saves clips in
     [string]$Note = '',                         # Anything to remember about this measurement
@@ -113,7 +113,7 @@ function Get-Usage([scriptblock]$more) {
 
 switch ($Mode) {
     'Run' {
-        if (-not $Game) { throw 'Say which game: -Game Cyberpunk2077.exe' }
+        if (-not $Game) { throw 'Say which game: -Game Marvel-Win64-Shipping.exe' }
         if (-not (Test-Path $PresentMon)) { throw "PresentMon isn't at $PresentMon" }
         Assert-Apps
         $csv = Join-Path $Out ('frames-{0}-{1:yyyyMMdd-HHmmss}.csv' -f $App, (Get-Date))
@@ -135,6 +135,7 @@ switch ($Mode) {
         $row = [ordered]@{
             Time    = Get-Date -Format s
             App     = $App
+            Game    = $Game
             Frames  = $frameMs.Count
             AvgFps  = Num (1000 / ($frameMs | Measure-Object -Average).Average)
             Low1Fps = Num (1000 / ($slowest | Measure-Object -Average).Average)
@@ -196,7 +197,7 @@ switch ($Mode) {
             if (-not (Test-Path $path)) { continue }
             # Runs marked "warm-up" or "bad" stay in the file but don't count.
             $rows = Import-Csv $path | Where-Object Note -notmatch '^(warm-up|bad)'
-            $by = if ($file -in 'idle.csv', 'opens.csv') { 'App', 'Note' } else { @('App') }
+            $by = switch ($file) { 'runs.csv' { 'Game', 'App' } 'saves.csv' { 'App' } default { 'App', 'Note' } }
             $file
             $rows | Group-Object $by | ForEach-Object {
                 $group = $_

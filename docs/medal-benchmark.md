@@ -8,13 +8,25 @@ It extends test C8 in [test-before-release.md](test-before-release.md). Nothing 
 
 | What | Assumed | Yours |
 |---|---|---|
-| Game | GUESS: Cyberpunk 2077 (`Cyberpunk2077.exe`), because it has a built-in benchmark and Metal TV knows it | |
 | Graphics card | GUESS: one NVIDIA, AMD or Intel card with an H.264 encoder | |
 | Windows | GUESS: Windows 11 | |
 | Screen | GUESS: one screen, 1080p or higher | |
-| Time needed | GUESS: 3 hours, can be split after any part | |
+| Time needed | GUESS: 5 hours for both games, can be split after any part | |
 
-Any other game works if you can repeat the same 60 seconds: a built-in benchmark, or a fixed route in a saved game. Play offline or alone. Online matches differ too much, and a game with anti-cheat may object to measuring tools.
+### The games
+
+Chosen by the owner: **Marvel Rivals** and **VALORANT**. Metal TV knows both. Do parts 4 and 6 once for each game, and part 5 only in Marvel Rivals.
+
+| | Marvel Rivals | VALORANT |
+|---|---|---|
+| Program | `Marvel-Win64-Shipping.exe` | `VALORANT-Win64-Shipping.exe` |
+| Scene to repeat | The built-in **Performance Test**, in Settings > [Display](https://dotesports.com/marvel/guides/marvel-rivals-optimized-client) | A [replay](https://www.thespike.gg/valorant/beginner-guides/valorant-replay-system-guide) of one of your matches: Career > the match > Replay |
+| Do it the same way each time | Start the test, and press F11 when its picture appears | Same round, same player's view, normal speed. Pause at the start of the round, press F11 and play |
+| Check first | GUESS: it runs for 60 seconds or longer. If not, add `-Seconds` with a shorter time to **every** run | Replays stop working after a game update, so finish all nine blocks before the next one |
+
+A live match differs every time, so it can't show a difference of a few percent. A replay may load the PC differently from playing, so its frame rate isn't what you get in a match. The comparison is still fair, because all three watch the same one.
+
+**Anti-cheat.** Both games have one, and VALORANT's runs all the time. PresentMon and the script only read what Windows reports, and don't put anything into the game. Neither Riot nor NetEase was found saying that this is allowed, so the choice is yours. Never measure in a ranked match, and if either game complains, stop and note it. Don't use CapFrameX or another tool with an overlay here: [CapFrameX puts code into the game](https://github.com/CXWorld/CapFrameX/issues/466) even with its overlay hidden.
 
 ## 1. What is measured
 
@@ -48,7 +60,8 @@ The spec calls the first program `metal-tv.exe`; the one that ships is `metal-ui
 3. **Get PresentMon,** Intel's free frame counter. Download the console program (`PresentMon-<version>-x64.exe`) from its [releases page](https://github.com/GameTechDev/PresentMon/releases) and save it as `C:\Bench\PresentMon.exe`.
 4. **Turn off other recorders and overlays:** Xbox Game Bar background recording, NVIDIA or AMD instant replay, Steam recording, Discord's overlay, OBS. Close Discord, browsers and launchers you don't need.
 5. **Quiet the PC:** plug in a laptop, choose one Windows power mode and keep it, pause Windows Update and cloud syncing, and close Phone Link and RGB tools if you can.
-6. **Set the game** and don't touch it again: borderless window, your screen's own resolution, V-Sync off, no frame limit, and frame generation and dynamic resolution off. Write the settings down.
+6. **Set each game** and don't touch it again: borderless or windowed full screen, your screen's own resolution, V-Sync off, and no frame limit, also not in menus or in the graphics driver. In Marvel Rivals, also turn **Frame Generation Mode** off. Write the settings down.
+7. **Administrator:** Marvel Rivals may run as administrator, and then F8 only reaches apps that do too. If Metal TV shows **Hotkeys Blocked**, click **Restart as Administrator**. Start Medal with right-click > **Run as administrator**. Do the same for both apps, in all blocks of that game.
 
 ### Same settings in both apps
 
@@ -84,11 +97,11 @@ The script was written without a Windows PC at hand and **hasn't been run yet**,
 
    ```powershell
    cd C:\Bench
-   powershell -ExecutionPolicy Bypass -File .\medal-benchmark.ps1 -Mode Run -App Baseline -Game Cyberpunk2077.exe -Seconds 20 -Note "warm-up"
+   powershell -ExecutionPolicy Bypass -File .\medal-benchmark.ps1 -Mode Run -App Baseline -Game Marvel-Win64-Shipping.exe -Seconds 20 -Note "warm-up"
    ```
 
 2. Go to the game and press **F11**. Wait for the beep. If F11 does something in your game, clear that key there.
-3. **Expect:** a list with `AvgFps`, `Low1Fps` and more, and a new line in `C:\Bench\results\runs.csv`. The frame rate is close to what the game or Steam shows.
+3. **Expect:** a list with `AvgFps`, `Low1Fps` and more, and a new line in `C:\Bench\results\runs.csv`. The frame rate is close to what the game itself shows.
 4. Open Metal TV, wait until its status says **Replay on**, and do it again with `-App MetalTV`.
    - **Expect:** `AppMemoryMB` is close to the total of `metal-ui.exe`, `metal-daemon.exe` and `ffmpeg.exe` in Task Manager. `AppGpuVideoPct` is above 0, which shows that the graphics card does the encoding.
 5. Quit Metal TV, open Medal, and do it with `-App Medal`. Compare with Task Manager in the same way.
@@ -128,7 +141,7 @@ No game is open in this part. Use a **normal** Terminal window here, not an admi
 
 ## 4. Frame rate, CPU, GPU and memory
 
-Nine blocks, in this order. Changing the order each round keeps a PC that warms up from favouring one app.
+Nine blocks for each game, in this order. Finish one game before the other. Changing the order each round keeps a PC that warms up from favouring one app.
 
 | Round | First | Second | Third |
 |---|---|---|---|
@@ -145,14 +158,14 @@ Use the **administrator** Terminal. For each block:
 5. **Measure twice.** Start this, go to the game, start the scene, and press **F11** at the same moment each time. Don't touch anything until the beep.
 
    ```powershell
-   bench -Mode Run -App MetalTV -Game Cyberpunk2077.exe -Note "round 1"
+   bench -Mode Run -App MetalTV -Game Marvel-Win64-Shipping.exe -Note "round 1"
    ```
 
-That gives 6 runs for each of Baseline, MetalTV and Medal. Don't press F8 during a run. If something disturbed one, such as a notification, open `runs.csv`, start its note with `bad`, and do that run again. Decide that before you look at the numbers.
+That gives 6 runs for each of Baseline, MetalTV and Medal in each game. Don't press F8 during a run. If something disturbed one, such as a notification, open `runs.csv`, start its note with `bad`, and do that run again. Decide that before you look at the numbers.
 
 ## 5. Time to save a clip
 
-1. Open only Metal TV, start the game, and play the scene for 90 seconds.
+1. Open only Metal TV, start Marvel Rivals, and play in the practice range for 90 seconds.
 2. In the administrator Terminal, start this and go back to the game:
 
    ```powershell
@@ -167,7 +180,7 @@ The time includes what an app does on purpose before writing, because you wait f
 
 ## 6. Clip quality
 
-1. With each app, save **3 clips** of the same scene, pressing F8 at the same moment. Choose one fast scene, one dark scene, and one with small text or thin lines such as grass or fences.
+1. In each game and with each app, save **2 clips** of the scene from part 4, pressing F8 at the same moments. Choose one fast moment, and one with small text and thin lines, such as the score, names and the crosshair.
 2. Read the facts of each clip. `ffprobe.exe` is in the same folder as `metal-ui.exe`:
 
    ```powershell
@@ -198,13 +211,19 @@ Don't watch the clips on Medal's website for this: Medal may compress uploads. C
 - **Noise** = (highest - lowest) / median x 100% of the Baseline runs. A difference between the apps that's smaller than the noise is a **tie**.
 - If the noise is above 5%, the scene isn't repeatable enough. Choose another and redo part 4.
 - If the game is held back by a frame limit, all three are the same and the test says nothing. Remove the limit.
-- One PC and one game don't speak for all. Name both whenever you quote a result.
+- One PC and two games don't speak for all. Name them whenever you quote a result.
 
 ## Measuring by hand
 
 If the script doesn't work, use the same order, scenes and number of runs.
 
-- **Frame rate:** [CapFrameX](https://github.com/CXWorld/CapFrameX), with a capture time of 60 seconds. Use **Average** and **1% low average** for every run. Don't mix them with the script's numbers.
+- **Frame rate:** start PresentMon by itself in an administrator Terminal, and open the file it makes in a spreadsheet:
+
+  ```powershell
+  C:\Bench\PresentMon.exe --process_name Marvel-Win64-Shipping.exe --output_file C:\Bench\run1.csv --delay 10 --timed 60 --terminate_after_timed
+  ```
+
+  The average frame rate is 1000 divided by the average of the `MsBetweenPresents` column. The 1% low is 1000 divided by the average of its largest 1%.
 - **CPU, GPU, memory:** Task Manager > **Processes**. Expand the app and read it at 20, 40 and 60 seconds. For Metal TV, add up `metal-ui`, `metal-daemon` and `ffmpeg`. In **Details**, right-click a column > **Select columns** to add **GPU** and **GPU engine**.
 - **Time to save, opening time:** film the screen and keyboard with a phone at 60 frames a second or more, and count the frames.
 
@@ -223,15 +242,35 @@ If the script doesn't work, use the same order, scenes and number of runs.
 | Clips are on (SSD / hard disk) | |
 | Windows version and power mode | |
 | Screen resolution and refresh rate | |
-| Game and version | |
-| Game settings, and the scene | |
+| Marvel Rivals: version, settings, scene | |
+| VALORANT: version, settings, replay and round | |
+| Apps run as administrator (yes / no) | |
 | Metal TV version | |
 | Medal version, free or Premium | |
 | Bitrate used in both | |
 | Settings that couldn't be matched | |
 | Measured with (script / by hand) | |
 
-## While playing (median of 6 runs, lowest to highest in brackets)
+## While playing: Marvel Rivals (median of 6 runs, lowest to highest in brackets)
+
+| | Baseline | Metal TV | Medal |
+|---|---|---|---|
+| Average frame rate | | | |
+| 1% low | | | |
+| Cost in average frame rate | - | % | % |
+| Cost in 1% low | - | % | % |
+| CPU, app | - | % | % |
+| CPU, whole PC | % | % | % |
+| GPU 3D, app | - | % | % |
+| GPU video encoding, app | - | % | % |
+| GPU 3D, whole PC | % | % | % |
+| Memory, app | - | MB | MB |
+| Highest memory, app | - | MB | MB |
+
+Noise of the Baseline: average __ %, 1% low __ %
+Runs thrown out, and why:
+
+## While playing: VALORANT (median of 6 runs, lowest to highest in brackets)
 
 | | Baseline | Metal TV | Medal |
 |---|---|---|---|
@@ -277,36 +316,36 @@ Medal's first window was (the app / a loading picture):
 
 ## Clip files
 
-| | Metal TV 1 | 2 | 3 | Medal 1 | 2 | 3 |
-|---|---|---|---|---|---|---|
-| Width x height | | | | | | |
-| Frames a second | | | | | | |
-| Video bitrate | | | | | | |
-| Length | | | | | | |
-| File size | | | | | | |
+| | Rivals fast: Metal TV | Medal | Rivals detail: Metal TV | Medal | VALORANT fast: Metal TV | Medal | VALORANT detail: Metal TV | Medal |
+|---|---|---|---|---|---|---|---|---|
+| Width x height | | | | | | | | |
+| Frames a second | | | | | | | | |
+| Video bitrate | | | | | | | | |
+| Length | | | | | | | | |
+| File size | | | | | | | | |
 
 ## Clip quality, scored blind (1 to 5)
 
-| | Fast A | Fast B | Dark A | Dark B | Detail A | Detail B |
-|---|---|---|---|---|---|---|
-| Sharp while moving | | | | | | |
-| No blocks or bands | | | | | | |
-| Text and thin lines | | | | | | |
-| Colours like the game | | | | | | |
-| Smooth, no stutter | | | | | | |
-| Sound fits the picture | | | | | | |
-| **Which app it was** | | | | | | |
+| | Rivals fast A | B | Rivals detail A | B | VALORANT fast A | B | VALORANT detail A | B |
+|---|---|---|---|---|---|---|---|---|
+| Sharp while moving | | | | | | | | |
+| No blocks or bands | | | | | | | | |
+| Text and thin lines | | | | | | | | |
+| Colours like the game | | | | | | | | |
+| Smooth, no stutter | | | | | | | | |
+| Sound fits the picture | | | | | | | | |
+| **Which app it was** | | | | | | | | |
 
 ## Conclusion
 
-| | Winner, or tie | By how much |
+| | Marvel Rivals: winner, or tie, and by how much | VALORANT: winner, or tie, and by how much |
 |---|---|---|
 | Average frame rate | | |
 | 1% low | | |
 | CPU | | |
 | GPU | | |
 | Memory | | |
-| Time to save | | |
+| Time to save | | not tested |
 | Clip quality | | |
 
 Metal TV's own targets that were missed:
