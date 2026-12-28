@@ -161,6 +161,37 @@ pub struct CaptureSession {
     handles: Vec<JoinHandle<()>>,
 }
 
+/// Frames that are used again once nobody needs them. A new one for each frame would ask Windows
+/// for megabytes 60 times a second, and the recorder ends when that's refused once.
+#[derive(Default)]
+struct FramePool(Vec<Arc<Vec<u8>>>);
+
+impl FramePool {
+    /// An empty frame with room for `bytes`, or `None` if there's no memory for it now.
+    fn take(&mut self, bytes: usize) -> Option<Vec<u8>> {
+        let free = self.0.iter().position(|f| Arc::strong_count(f) == 1);
+        let mut frame = free
+            .and_then(|i| Arc::try_unwrap(self.0.swap_remove(i)).ok())
+            .unwrap_or_default();
+        frame.clear();
+        frame.try_reserve_exact(bytes).ok()?;
+        Some(frame)
+    }
+
+    fn keep(&mut self, frame: Vec<u8>) -> Arc<Vec<u8>> {
+        // After a hiccup, more frames can be waiting than are normally needed.
+        while self.0.len() > 2 {
+            let Some(i) = self.0.iter().position(|f| Arc::strong_count(f) == 1) else {
+                break;
+            };
+            self.0.swap_remove(i);
+        }
+        let frame = Arc::new(frame);
+        self.0.push(Arc::clone(&frame));
+        frame
+    }
+}
+
 impl CaptureSession {
     #[allow(clippy::too_many_arguments)]
     pub fn start(
@@ -256,13 +287,19 @@ impl CaptureSession {
             // FFmpeg times video by counting frames, so a dropped frame must be made up for
             // with a repeat or the picture runs ahead of the sound.
             let mut owed = 0u32;
+            let bytes = video.width() as usize * video.height() as usize * 4;
+            let mut pool = FramePool::default();
             while !stop_vcap.load(Ordering::Relaxed) {
-                let mut frame = Vec::new();
+                // Windows can be out of memory for a moment. The next frames make up for the wait.
+                let Some(mut frame) = pool.take(bytes) else {
+                    std::thread::sleep(Duration::from_millis(5));
+                    continue;
+                };
                 if !video.next_bgra_frame(&mut frame) {
                     ended_vcap.store(true, Ordering::SeqCst);
                     break;
                 }
-                let frame = Arc::new(frame);
+                let frame = pool.keep(frame);
                 let covered = video.take_covered().map(Arc::new);
                 *latest_vcap.lock().unwrap() = Some((Arc::clone(&frame), covered));
                 if vq_prod.push(Arc::clone(&frame)) {
@@ -473,5 +510,24 @@ impl Drop for CaptureSession {
             let _ = child.kill();
             let _ = child.wait();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frames_are_used_again_and_missing_memory_is_no_crash() {
+        let mut pool = FramePool::default();
+        let first = pool.take(4000).unwrap();
+        let place = first.as_ptr();
+        let first = pool.keep(first);
+        let second = pool.take(4000).unwrap();
+        assert_ne!(second.as_ptr(), place, "still in use");
+        drop(first);
+        let third = pool.take(4000).unwrap();
+        assert_eq!(third.as_ptr(), place);
+        assert!(pool.take(isize::MAX as usize).is_none());
     }
 }
