@@ -578,6 +578,11 @@ impl CaptureSession {
         self.ended.load(Ordering::Relaxed)
     }
 
+    /// Process ID of FFmpeg.
+    pub fn encoder_pid(&self) -> Option<u32> {
+        self.child.lock().unwrap().as_ref().map(Child::id)
+    }
+
     /// FFmpeg exited by itself. Returns the last thing it logged.
     pub fn encoder_failure(&self) -> Option<String> {
         let mut guard = self.child.lock().unwrap();

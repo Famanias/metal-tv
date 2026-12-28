@@ -10,7 +10,7 @@ use metal_daemon::wgc::{CaptureTarget, SourceSize};
 use metal_ffmpeg::discovery::{discover_ffmpeg, FfmpegPaths};
 use metal_ffmpeg::probe::probe_media;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tempfile::tempdir;
@@ -72,6 +72,7 @@ struct World {
     bright: Arc<AtomicBool>,
     size: SourceSize,
     captures_started: Arc<AtomicUsize>,
+    newest_encoder: Arc<AtomicU32>,
 }
 
 fn window(game: &str) -> ResolvedSource {
@@ -102,11 +103,13 @@ fn engine(clips_dir: &Path, ffmpeg: FfmpegPaths, change: impl FnOnce(&mut AppCon
         bright: Arc::default(),
         size: SourceSize::default(),
         captures_started: Arc::default(),
+        newest_encoder: Arc::default(),
     };
     world.size.set(160, 90);
     let (open, alive) = (Arc::clone(&world.open), Arc::clone(&world.alive));
     let bright = Arc::clone(&world.bright);
     let (size, started) = (world.size.clone(), Arc::clone(&world.captures_started));
+    let encoder = Arc::clone(&world.newest_encoder);
     let engine = Engine::with_capture(
         config,
         CaptureStatus::default(),
@@ -133,6 +136,7 @@ fn engine(clips_dir: &Path, ffmpeg: FfmpegPaths, change: impl FnOnce(&mut AppCon
                 800,
             )
             .map_err(|e| e.to_string())?;
+            encoder.store(session.encoder_pid().unwrap(), Ordering::SeqCst);
             Ok((session, size.clone()))
         }),
     );
@@ -730,18 +734,16 @@ fn recording_that_cant_be_written_ends_without_the_replay() {
 #[test]
 fn recording_is_kept_and_the_replay_returns_when_their_encoder_dies() {
     let dir = tempdir().unwrap();
-    let mut ffmpeg = ffmpeg();
-    // A name of its own, so that only this one is killed.
-    let exe = format!("ffmpeg-{}.exe", std::process::id());
-    std::fs::copy(&ffmpeg.ffmpeg, dir.path().join(&exe)).unwrap();
-    ffmpeg.ffmpeg = dir.path().join(&exe);
-    let (mut engine, world) = engine(dir.path(), ffmpeg, |_| {});
+    let (mut engine, world) = engine(dir.path(), ffmpeg(), |_| {});
     *world.open.lock().unwrap() = Some(window("Game"));
     engine.start_replay();
     engine.start_recording(None).unwrap();
     tick_until(&mut engine, 15, |e| e.status.buffer_fragments >= 3);
 
-    let killed = std::process::Command::new("taskkill").args(["/F", "/IM", &exe]).output().unwrap();
+    // With what it started, as `ffmpeg.exe` can be a stand-in that starts the real one.
+    let pid = world.newest_encoder.load(Ordering::SeqCst).to_string();
+    let kill = ["/F", "/T", "/PID", &pid];
+    let killed = std::process::Command::new("taskkill").args(kill).output().unwrap();
     assert!(killed.status.success(), "{killed:?}");
     let job = engine.tick().expect("the recording ends");
     assert!(job.run().unwrap().duration_secs > 1.5);
