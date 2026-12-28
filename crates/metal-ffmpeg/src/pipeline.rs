@@ -1,5 +1,4 @@
 use metal_core::models::{EncoderKind, ResolutionPreset, TrackKind};
-use std::path::PathBuf;
 
 #[derive(Debug, Clone)]
 pub struct CapturePipelineConfig {
@@ -13,18 +12,10 @@ pub struct CapturePipelineConfig {
     /// One stereo `f32le` pipe per track, in file order.
     pub audio: Vec<(TrackKind, String)>,
     pub sample_rate: u32,
-    pub output_mode: CaptureOutputMode,
 }
 
-#[derive(Debug, Clone)]
-pub enum CaptureOutputMode {
-    /// Writes fragmented MP4 (`ftyp+moov`, `moof+mdat`...) to stdout (`pipe:1`).
-    FragmentedStdout,
-    /// Writes standard MP4 with `+faststart` directly to a file.
-    DirectFile(PathBuf),
-}
-
-/// Builds FFmpeg CLI arguments for the live capture pipeline.
+/// Builds FFmpeg CLI arguments for the live capture pipeline, which writes fragmented MP4
+/// (`ftyp+moov`, `moof+mdat`...) to stdout.
 /// Uses `-probesize 32 -analyzeduration 0 -thread_queue_size 64` per pipe input
 /// to prevent startup deadlocks on Windows named pipes.
 pub fn build_capture_args(cfg: &CapturePipelineConfig) -> Vec<String> {
@@ -149,29 +140,13 @@ pub fn build_capture_args(cfg: &CapturePipelineConfig) -> Vec<String> {
     // Audio encoding (AAC 192k per track)
     args.extend(["-c:a".into(), "aac".into(), "-b:a".into(), "192k".into()]);
 
-    match &cfg.output_mode {
-        CaptureOutputMode::FragmentedStdout => {
-            args.extend([
-                "-f".into(),
-                "mp4".into(),
-                "-movflags".into(),
-                "frag_keyframe+empty_moov+default_base_moof".into(),
-                "pipe:1".into(),
-            ]);
-        }
-        // Fragmented as well: a recording cut short by a crash or power loss stays readable.
-        CaptureOutputMode::DirectFile(path) => {
-            args.extend([
-                "-f".into(),
-                "mp4".into(),
-                "-movflags".into(),
-                "frag_keyframe+empty_moov+default_base_moof".into(),
-                "-flush_packets".into(),
-                "1".into(),
-                path.to_string_lossy().into_owned(),
-            ]);
-        }
-    }
+    args.extend([
+        "-f".into(),
+        "mp4".into(),
+        "-movflags".into(),
+        "frag_keyframe+empty_moov+default_base_moof".into(),
+        "pipe:1".into(),
+    ]);
 
     args
 }

@@ -273,7 +273,7 @@ fn screenshots_leave_the_webcam_out_until_told_otherwise() {
                 game: Some("Game".into()),
             })
         }),
-        Box::new(|engine, _, mode| {
+        Box::new(|engine, _, _| {
             let session = CaptureSession::start(
                 engine.ffmpeg.as_ref().unwrap(),
                 Box::new(WithWebcam::new(Screen, Arc::clone(&engine.webcam))),
@@ -281,8 +281,6 @@ fn screenshots_leave_the_webcam_out_until_told_otherwise() {
                 EncoderKind::CpuX264,
                 ResolutionPreset::Native,
                 800,
-                10,
-                mode,
             )
             .map_err(|e| e.to_string())?;
             Ok((session, SourceSize::default()))

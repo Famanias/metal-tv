@@ -18,7 +18,8 @@ use tempfile::tempdir;
 struct Video {
     alive: Arc<AtomicBool>,
     bright: Arc<AtomicBool>,
-    due: Instant,
+    /// Set by the first read, as time in a capture starts once FFmpeg is ready.
+    due: Option<Instant>,
 }
 
 impl CaptureBackend for Video {
@@ -33,8 +34,9 @@ impl CaptureBackend for Video {
     }
     fn next_bgra_frame(&mut self, out: &mut Vec<u8>) -> bool {
         // Keeps to the clock, as the real one does.
-        std::thread::sleep(self.due.saturating_duration_since(Instant::now()));
-        self.due += Duration::from_secs(1) / 30;
+        let due = self.due.get_or_insert_with(Instant::now);
+        std::thread::sleep(due.saturating_duration_since(Instant::now()));
+        *due += Duration::from_secs(1) / 30;
         let shade = if self.bright.load(Ordering::SeqCst) { 200 } else { 90 };
         out.resize(160 * 90 * 4, shade);
         self.alive.load(Ordering::SeqCst)
@@ -42,7 +44,8 @@ impl CaptureBackend for Video {
 }
 
 struct Quiet {
-    due: Instant,
+    /// Set by the first read, as time in a capture starts once FFmpeg is ready.
+    due: Option<Instant>,
 }
 
 impl AudioBackend for Quiet {
@@ -53,8 +56,9 @@ impl AudioBackend for Quiet {
         2
     }
     fn read_samples_f32(&mut self, out: &mut Vec<f32>) -> usize {
-        std::thread::sleep(self.due.saturating_duration_since(Instant::now()));
-        self.due += Duration::from_millis(20);
+        let due = self.due.get_or_insert_with(Instant::now);
+        std::thread::sleep(due.saturating_duration_since(Instant::now()));
+        *due += Duration::from_millis(20);
         out.clear();
         out.resize(960 * 2, 0.0);
         out.len()
@@ -110,25 +114,22 @@ fn engine(clips_dir: &Path, ffmpeg: FfmpegPaths, change: impl FnOnce(&mut AppCon
             Some(source) => Resolution::Ready(source),
             None => Resolution::Waiting("Game to open".into()),
         }),
-        Box::new(move |engine, _, mode| {
+        Box::new(move |engine, _, _| {
             started.fetch_add(1, Ordering::SeqCst);
-            let due = Instant::now();
             let session = CaptureSession::start(
                 engine.ffmpeg.as_ref().unwrap(),
                 Box::new(Video {
                     alive: Arc::clone(&alive),
                     bright: Arc::clone(&bright),
-                    due,
+                    due: None,
                 }),
                 vec![
-                    (TrackKind::Game, Box::new(Quiet { due })),
-                    (TrackKind::Mic, Box::new(Quiet { due })),
+                    (TrackKind::Game, Box::new(Quiet { due: None })),
+                    (TrackKind::Mic, Box::new(Quiet { due: None })),
                 ],
                 EncoderKind::CpuX264,
                 ResolutionPreset::Native,
                 800,
-                engine.config.buffer_seconds,
-                mode,
             )
             .map_err(|e| e.to_string())?;
             Ok((session, size.clone()))
@@ -399,6 +400,9 @@ fn a_mark_lands_at_its_moment_in_the_next_clips_and_the_recording() {
     let recording = engine.end_recording().unwrap().run().unwrap();
     assert_eq!(recording.events.len(), 1);
     assert_eq!(u128::from(recording.events[0].at_ms), at.as_millis());
+    let seen = turns_bright_at(&ffmpeg, &recording.file_path);
+    assert!((at.as_secs_f64() - seen).abs() < 0.5, "marked {at:?}, seen {seen}");
+    assert_eq!(world.captures_started.load(Ordering::SeqCst), 1, "both use one capture");
 
     engine.add_event("bookmark", "hotkey", "").unwrap();
     engine.restart_replay();
@@ -579,5 +583,141 @@ fn one_pixel_odd_size_jitter_does_not_restart_replay() {
         1,
         "1px odd rounding difference must not restart and wipe the replay buffer"
     );
+    engine.stop_replay();
+}
+
+#[test]
+fn recording_joins_the_replay_and_leaves_it_running() {
+    let dir = tempdir().unwrap();
+    let (mut engine, world) = engine(dir.path(), ffmpeg(), |c| c.buffer_seconds = 60);
+    *world.open.lock().unwrap() = Some(window("Game"));
+    engine.start_replay();
+    tick_until(&mut engine, 15, |e| e.status.buffer_fragments >= 4);
+
+    // Shorter than a fragment, and one after the other.
+    for _ in 0..2 {
+        engine.start_recording(None).unwrap();
+        std::thread::sleep(Duration::from_millis(1500));
+        let clip = engine.end_recording().unwrap().run().unwrap();
+        assert!(clip.is_full_recording && clip.tracks.len() == 2);
+        let secs = clip.duration_secs;
+        assert!((1.5..4.5).contains(&secs), "only what was recorded, got {secs}s");
+    }
+    assert_eq!(engine.status.state, CaptureState::Buffering);
+    let clip = engine.begin_save(None).unwrap().run().unwrap();
+    assert!(clip.duration_secs > 6.0, "the replay kept what came before");
+    assert_eq!(world.captures_started.load(Ordering::SeqCst), 1);
+    engine.stop_replay();
+}
+
+#[test]
+fn replay_joins_a_recording_and_can_stop_first() {
+    let dir = tempdir().unwrap();
+    let (mut engine, world) = engine(dir.path(), ffmpeg(), |_| {});
+    *world.open.lock().unwrap() = Some(window("Game"));
+    engine.start_recording(None).unwrap();
+    std::thread::sleep(Duration::from_millis(2500));
+    assert!(engine.begin_save(None).is_err(), "a recording alone keeps no replay");
+
+    for _ in 0..2 {
+        engine.start_replay();
+        assert_eq!(engine.current_status().buffer_fragments, 0, "starts empty");
+        tick_until(&mut engine, 10, |e| e.status.buffer_fragments >= 1);
+        engine.begin_save(None).unwrap().run().unwrap();
+        engine.finish_save(true, None);
+        engine.stop_replay();
+    }
+    assert_eq!(engine.status.state, CaptureState::Recording);
+    engine.start_replay();
+
+    // The replay stops while the recording is still being closed.
+    let recorded = Instant::now();
+    let job = engine.end_recording().unwrap();
+    engine.stop_replay();
+    let clip = job.run().unwrap();
+    assert!(clip.duration_secs > 5.0, "got {}s", clip.duration_secs);
+    assert!(recorded.elapsed() < Duration::from_secs(8));
+    assert_eq!(world.captures_started.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn new_settings_reach_the_replay_without_touching_the_recording() {
+    let dir = tempdir().unwrap();
+    let (mut engine, world) = engine(dir.path(), ffmpeg(), |_| {});
+    let started = Arc::clone(&world.captures_started);
+    *world.open.lock().unwrap() = Some(window("Game"));
+    engine.start_replay();
+    engine.start_recording(None).unwrap();
+
+    // The length of the replay isn't part of the capture.
+    engine.config.buffer_seconds = 20;
+    engine.restart_replay();
+    assert_eq!(started.load(Ordering::SeqCst), 1);
+
+    engine.config.video_bitrate_kbps += 1000;
+    engine.restart_replay();
+    assert_eq!(started.load(Ordering::SeqCst), 2);
+    tick_until(&mut engine, 15, |e| e.status.buffer_fragments >= 3);
+    let clip = engine.end_recording().unwrap().run().unwrap();
+    assert!(clip.duration_secs > 2.5, "got {}s", clip.duration_secs);
+
+    engine.start_recording(None).unwrap();
+    assert_eq!(started.load(Ordering::SeqCst), 2, "the next one shares again");
+    drop(engine.end_recording());
+    engine.stop_replay();
+}
+
+#[test]
+fn recording_that_cant_be_written_ends_without_the_replay() {
+    let dir = tempdir().unwrap();
+    let (mut engine, world) = engine(dir.path(), ffmpeg(), |_| {});
+    *world.open.lock().unwrap() = Some(window("Game"));
+    engine.start_replay();
+    tick_until(&mut engine, 15, |e| e.status.buffer_fragments >= 1);
+    engine.start_recording(None).unwrap();
+    tick_until(&mut engine, 15, |e| e.status.buffer_fragments >= 3);
+
+    // Windows refuses writes to a file that someone else has locked.
+    let raw = metal_daemon::recorder::find_unfinished_recordings(dir.path()).pop().unwrap();
+    let locked = std::fs::File::options().read(true).write(true).open(&raw).unwrap();
+    locked.lock().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let job = loop {
+        if let Some(job) = engine.tick() {
+            break job;
+        }
+        assert!(Instant::now() < deadline, "the failure wasn't noticed");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    drop(locked);
+    assert!(job.run().unwrap().duration_secs > 0.9, "what was written is kept");
+
+    assert_eq!(engine.status.state, CaptureState::Buffering);
+    engine.begin_save(None).unwrap().run().unwrap();
+    assert_eq!(world.captures_started.load(Ordering::SeqCst), 1);
+    engine.stop_replay();
+}
+
+#[test]
+fn recording_is_kept_and_the_replay_returns_when_their_encoder_dies() {
+    let dir = tempdir().unwrap();
+    let mut ffmpeg = ffmpeg();
+    // A name of its own, so that only this one is killed.
+    let exe = format!("ffmpeg-{}.exe", std::process::id());
+    std::fs::copy(&ffmpeg.ffmpeg, dir.path().join(&exe)).unwrap();
+    ffmpeg.ffmpeg = dir.path().join(&exe);
+    let (mut engine, world) = engine(dir.path(), ffmpeg, |_| {});
+    *world.open.lock().unwrap() = Some(window("Game"));
+    engine.start_replay();
+    engine.start_recording(None).unwrap();
+    tick_until(&mut engine, 15, |e| e.status.buffer_fragments >= 3);
+
+    let killed = std::process::Command::new("taskkill").args(["/F", "/IM", &exe]).output().unwrap();
+    assert!(killed.status.success(), "{killed:?}");
+    let job = engine.tick().expect("the recording ends");
+    assert!(job.run().unwrap().duration_secs > 1.5);
+    let started = Arc::clone(&world.captures_started);
+    tick_until(&mut engine, 15, |_| started.load(Ordering::SeqCst) == 2);
+    assert_eq!(engine.status.state, CaptureState::Buffering);
     engine.stop_replay();
 }

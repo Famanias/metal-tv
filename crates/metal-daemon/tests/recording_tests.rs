@@ -2,9 +2,9 @@ use metal_core::models::{EncoderKind, ResolutionPreset, TrackKind};
 use metal_core::traits::{AudioBackend, CaptureBackend};
 use metal_daemon::recorder::{
     finalize_recording, find_unfinished_recordings, recording_work_path, CaptureSession,
+    RecordingFile,
 };
 use metal_ffmpeg::discovery::{discover_ffmpeg, FfmpegPaths};
-use metal_ffmpeg::pipeline::CaptureOutputMode;
 use metal_ffmpeg::probe::probe_media;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -53,18 +53,18 @@ impl AudioBackend for Quiet {
     }
 }
 
-fn record(paths: &FfmpegPaths, frames: u32, raw: &Path) -> CaptureSession {
-    CaptureSession::start(
+fn record(paths: &FfmpegPaths, frames: u32, raw: &Path) -> (CaptureSession, RecordingFile) {
+    let session = CaptureSession::start(
         paths,
         Box::new(Video { frames }),
         vec![(TrackKind::Game, Box::new(Quiet)), (TrackKind::Mic, Box::new(Quiet))],
         EncoderKind::CpuX264,
         ResolutionPreset::Native,
         800,
-        10,
-        CaptureOutputMode::DirectFile(raw.to_path_buf()),
     )
-    .unwrap()
+    .unwrap();
+    let file = session.record_to(raw).unwrap();
+    (session, file)
 }
 
 #[test]
@@ -74,10 +74,11 @@ fn stopped_recording_is_a_playable_file() {
     let dest = dir.path().join("session.mp4");
     let raw = recording_work_path(&dest);
 
-    let session = record(&paths, u32::MAX, &raw);
+    let (session, file) = record(&paths, u32::MAX, &raw);
     std::thread::sleep(Duration::from_secs(3));
     assert_eq!(find_unfinished_recordings(dir.path()), vec![raw.clone()]);
     session.finish();
+    file.close().unwrap();
 
     assert!(finalize_recording(&paths.ffmpeg, &raw, &dest).unwrap() > 1024);
     let probe = probe_media(&paths, &dest).unwrap();
@@ -94,22 +95,24 @@ fn recording_survives_its_window_closing_and_a_crash() {
     // Window closes after about a second.
     let dest = dir.path().join("closed.mp4");
     let raw = recording_work_path(&dest);
-    let session = record(&paths, 40, &raw);
+    let (session, file) = record(&paths, 40, &raw);
     let deadline = Instant::now() + Duration::from_secs(10);
     while !session.source_closed() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(20));
     }
     assert!(session.source_closed());
     session.finish();
+    file.close().unwrap();
     finalize_recording(&paths.ffmpeg, &raw, &dest).unwrap();
     assert!(probe_media(&paths, &dest).unwrap().duration_secs > 1.0);
 
     // Killed outright, as in a crash: what reached the disk is still recoverable.
     let dest = dir.path().join("crashed.mp4");
     let raw = recording_work_path(&dest);
-    let session = record(&paths, u32::MAX, &raw);
+    let (session, file) = record(&paths, u32::MAX, &raw);
     std::thread::sleep(Duration::from_millis(3500));
     session.stop();
+    file.close().unwrap();
     finalize_recording(&paths.ffmpeg, &raw, &dest).unwrap();
     assert!(probe_media(&paths, &dest).unwrap().duration_secs > 0.9);
 }
@@ -123,7 +126,7 @@ fn encoder_that_dies_is_reported_and_never_hangs() {
         ..real
     };
     let dir = tempdir().unwrap();
-    let session = record(&broken, u32::MAX, &dir.path().join("x.recording"));
+    let (session, _file) = record(&broken, u32::MAX, &dir.path().join("x.recording"));
     let started = Instant::now();
     while session.encoder_failure().is_none() && started.elapsed() < Duration::from_secs(5) {
         std::thread::sleep(Duration::from_millis(20));

@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 /// Incremental ISO BMFF (fragmented MP4) box parser.
 /// Separates the initialization segment (`ftyp` + `moov`) from media fragments (`moof` + `mdat`).
 #[derive(Debug, Default)]
@@ -12,6 +14,25 @@ pub struct Fmp4Parser {
 pub enum Fmp4Event {
     InitSegment(Vec<u8>),
     Fragment(Vec<u8>),
+}
+
+/// When the video in `fragment` starts, counted from the start of the capture `init` belongs to.
+pub fn fragment_start(init: &[u8], fragment: &[u8]) -> Option<Duration> {
+    // Video is the first track, so the first box of each kind is its.
+    let body = |data: &[u8], name: &[u8; 4]| {
+        let at = data.windows(4).position(|w| w == name)?;
+        data.get(at + 4..at + 28).map(<[u8]>::to_vec)
+    };
+    let u32_at = |b: &[u8], at: usize| u32::from_be_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]]);
+    // Version 1 of a box has 64-bit times.
+    let mdhd = body(init, b"mdhd")?;
+    let timescale = u32_at(&mdhd, if mdhd[0] == 1 { 20 } else { 12 });
+    let tfdt = body(fragment, b"tfdt")?;
+    let mut time = u64::from(u32_at(&tfdt, 4));
+    if tfdt[0] == 1 {
+        time = (time << 32) | u64::from(u32_at(&tfdt, 8));
+    }
+    (timescale > 0).then(|| Duration::from_secs_f64(time as f64 / f64::from(timescale)))
 }
 
 impl Fmp4Parser {

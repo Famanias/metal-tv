@@ -131,6 +131,8 @@ pub struct GatedMic<B> {
     voice_ptt: MicGate,
     control: Arc<MicControl>,
     voice: Option<Arc<VoiceClip>>,
+    /// The voice command is only listened for while this is set.
+    listening: Arc<AtomicBool>,
 }
 
 impl<B: AudioBackend> GatedMic<B> {
@@ -143,7 +145,13 @@ impl<B: AudioBackend> GatedMic<B> {
             inner,
             control,
             voice,
+            listening: Arc::new(AtomicBool::new(true)),
         }
+    }
+
+    pub fn listening_while(mut self, listening: Arc<AtomicBool>) -> Self {
+        self.listening = listening;
+        self
     }
 }
 
@@ -171,7 +179,8 @@ impl<B: AudioBackend> AudioBackend for GatedMic<B> {
         let threshold = setting(&c.gate_db).map(|db| 10f32.powf(db as f32 / 20.0));
         let held = setting(&c.talk_key).map(is_held);
         let channels = usize::from(self.inner.channels()).max(1);
-        let raw_for_voice = self.voice.is_some().then(|| out.clone());
+        let listening = self.voice.is_some() && self.listening.load(Ordering::Relaxed);
+        let raw_for_voice = listening.then(|| out.clone());
         let live = self.gate.process(out, channels, threshold, held);
         c.live.store(live, Ordering::Relaxed);
         if let (Some(voice), Some(mut voice_samples)) = (&self.voice, raw_for_voice) {

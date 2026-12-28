@@ -4,7 +4,6 @@ use metal_daemon::pipe_feeder::DropOldestQueue;
 use metal_daemon::recorder::CaptureSession;
 use metal_daemon::ring_buffer::FragmentRingBuffer;
 use metal_ffmpeg::discovery::discover_ffmpeg;
-use metal_ffmpeg::pipeline::CaptureOutputMode;
 use metal_ffmpeg::probe::probe_media;
 use std::time::{Duration, Instant};
 use tempfile::tempdir;
@@ -179,10 +178,9 @@ fn capture_and_check(encoder: EncoderKind) {
         encoder,
         ResolutionPreset::Native,
         1500,
-        10,
-        CaptureOutputMode::FragmentedStdout,
     )
     .unwrap();
+    session.start_replay(10);
 
     let deadline = Instant::now() + Duration::from_secs(10);
     while session.fragment_count() == 0 && Instant::now() < deadline {
@@ -224,10 +222,9 @@ fn evicted_ring_buffer_remux_rebases_timestamps_to_zero() {
         EncoderKind::CpuX264,
         ResolutionPreset::Native,
         1000,
-        2,
-        CaptureOutputMode::FragmentedStdout,
     )
     .unwrap();
+    session.start_replay(2);
 
     std::thread::sleep(Duration::from_millis(4500));
     let dir = tempdir().unwrap();

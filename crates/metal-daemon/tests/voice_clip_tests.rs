@@ -244,7 +244,7 @@ fn saying_it_saves_one_clip_without_restarting_the_replay() {
                 game: Some("Game".into()),
             })
         }),
-        Box::new(move |engine, _, mode| {
+        Box::new(move |engine, _, _| {
             captures.fetch_add(1, Ordering::SeqCst);
             let mic = Spoken(sound.clone().into_iter());
             let voice = Some(Arc::clone(&engine.voice_clip));
@@ -256,8 +256,6 @@ fn saying_it_saves_one_clip_without_restarting_the_replay() {
                 EncoderKind::CpuX264,
                 ResolutionPreset::Native,
                 800,
-                engine.config.buffer_seconds,
-                mode,
             )
             .map_err(|e| e.to_string())?;
             Ok((session, SourceSize::default()))
