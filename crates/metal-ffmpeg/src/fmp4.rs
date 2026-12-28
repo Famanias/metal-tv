@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 /// Incremental ISO BMFF (fragmented MP4) box parser.
 /// Separates the initialization segment (`ftyp` + `moov`) from media fragments (`moof` + `mdat`).
 #[derive(Debug, Default)]
@@ -109,6 +111,24 @@ fn boxes(mut bytes: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
         bytes = &bytes[len..];
         Some((kind, content))
     })
+}
+
+/// When the video in `fragment` starts, counted from the start of the capture `init` belongs to.
+/// Video is the first track, so the first box of each kind is its.
+pub fn fragment_start(init: &[u8], fragment: &[u8]) -> Option<Duration> {
+    let find = |bytes, path: &[&[u8; 4]]| {
+        path.iter().try_fold(bytes, |bytes, name| Some(boxes(bytes).find(|(k, _)| k == *name)?.1))
+    };
+    let number = |b: &[u8], at| Some(u32::from_be_bytes(b.get(at..at + 4)?.try_into().ok()?));
+    // Version 1 of a box has 64-bit times.
+    let mdhd = find(init, &[b"moov", b"trak", b"mdia", b"mdhd"])?;
+    let timescale = number(mdhd, if mdhd.first() == Some(&1) { 20 } else { 12 })?;
+    let tfdt = find(fragment, &[b"moof", b"traf", b"tfdt"])?;
+    let mut time = u64::from(number(tfdt, 4)?);
+    if tfdt[0] == 1 {
+        time = (time << 32) | u64::from(number(tfdt, 8)?);
+    }
+    (timescale > 0).then(|| Duration::from_secs_f64(time as f64 / f64::from(timescale)))
 }
 
 /// How many video frames a fragment holds. Video is the first track of everything we capture.

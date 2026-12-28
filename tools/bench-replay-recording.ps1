@@ -261,7 +261,8 @@ function Invoke-Run($state, [int]$round) {
     $config = Join-Path $dir 'config.toml'
     Write-RecorderConfig $config $script:Capture $clips $script:GameExe $state.Replay
     $pipe = "metal-tv-bench-$([Guid]::NewGuid().ToString('N'))"
-    $expected = [int]$state.Replay + [int]$state.Recording
+    # Replay and recording share one.
+    $expected = [int]($state.Replay -or $state.Recording)
     $daemon = $null
     $fps = $null
     try {

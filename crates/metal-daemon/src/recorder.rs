@@ -6,14 +6,15 @@ use crate::screenshot::Frame;
 use metal_core::models::{EncoderKind, ResolutionPreset, SessionEvent, TrackKind};
 use metal_core::traits::{AudioBackend, CaptureBackend, Patch};
 use metal_ffmpeg::discovery::FfmpegPaths;
-use metal_ffmpeg::fmp4::{video_frame_count, Fmp4Event, Fmp4Parser};
+use metal_ffmpeg::fmp4::{fragment_start, video_frame_count, Fmp4Event, Fmp4Parser};
 use metal_ffmpeg::job_object::JobObject;
-use metal_ffmpeg::pipeline::{build_capture_args, CaptureOutputMode, CapturePipelineConfig};
-use std::io::Read;
+use metal_ffmpeg::pipeline::{build_capture_args, CapturePipelineConfig};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::mpsc::{sync_channel, SyncSender};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use thiserror::Error;
@@ -34,6 +35,8 @@ const FINISH_TIMEOUT: Duration = Duration::from_secs(10);
 /// second and reach us a little after they end.
 const FRAGMENT_LATENCY: Duration = Duration::from_millis(300);
 const FRAGMENT_WAIT: Duration = Duration::from_secs(2);
+/// How far a recording's disk can fall behind, in fragments, before the recording is given up.
+const FILE_QUEUE: usize = 30;
 
 /// Losslessly rewrites a fragmented MP4 as a normal one: timestamps from zero, seek index first.
 /// `src` may be `pipe:0`.
@@ -152,6 +155,102 @@ impl ReplayHandle {
     }
 }
 
+/// The session's side of a recording being written.
+struct FileFeed {
+    /// `None` once the file is closed, or can't keep up or be written.
+    tx: Option<SyncSender<Arc<Vec<u8>>>>,
+    /// The frames sent so far.
+    frames: FrameCounts,
+}
+
+/// A recording being written from a session's fragments. It has its own thread, so a slow or full
+/// disk doesn't hold up the replay that shares the session.
+pub struct RecordingFile {
+    feed: Arc<Mutex<FileFeed>>,
+    writer: JoinHandle<std::io::Result<()>>,
+    start: Duration,
+}
+
+impl RecordingFile {
+    /// Where the file starts, counted from the start of its session.
+    pub fn start(&self) -> Duration {
+        self.start
+    }
+
+    /// Nothing more is being written, though the recording wasn't closed.
+    pub fn failed(&self) -> bool {
+        self.feed.lock().unwrap().tx.is_none()
+    }
+
+    /// Writes out what's waiting and closes the file. Returns what happened to its frames, and
+    /// whether all of them were written.
+    pub fn close(self) -> (FrameCounts, std::io::Result<()>) {
+        let (tx, frames) = {
+            let mut feed = self.feed.lock().unwrap();
+            (feed.tx.take(), feed.frames)
+        };
+        let gave_up = tx.is_none();
+        drop(tx);
+        let written = self
+            .writer
+            .join()
+            .unwrap_or_else(|_| Err(std::io::Error::other("the recording's writer crashed")));
+        let slow = || Err(std::io::Error::other("the disk is too slow for the recording"));
+        (frames, written.and_then(|()| if gave_up { slow() } else { Ok(()) }))
+    }
+}
+
+/// Where a session's fragments go.
+#[derive(Default)]
+struct Outputs {
+    init: Option<Arc<Vec<u8>>>,
+    ring: Option<Arc<Mutex<FragmentRingBuffer>>>,
+    files: Vec<Weak<Mutex<FileFeed>>>,
+    last_arrival: Option<Instant>,
+    /// When the fragment after the newest one starts. Each lasts a second.
+    next_start: Duration,
+}
+
+impl Outputs {
+    fn accept(&mut self, event: Fmp4Event, tally: &Mutex<FrameTally>) {
+        let (bytes, frames) = match event {
+            Fmp4Event::InitSegment(bytes) => {
+                if let Some(ring) = &self.ring {
+                    ring.lock().unwrap().set_init_segment(bytes.clone());
+                }
+                (Arc::clone(self.init.insert(Arc::new(bytes))), FrameCounts::default())
+            }
+            Fmp4Event::Fragment(bytes) => {
+                let now = Instant::now();
+                self.last_arrival = Some(now);
+                let frames = tally.lock().unwrap().next_fragment(video_frame_count(&bytes));
+                if let Some(at) = self.init.as_ref().and_then(|init| fragment_start(init, &bytes)) {
+                    self.next_start = at + Duration::from_secs(1);
+                }
+                let bytes = Arc::new(bytes);
+                if let Some(ring) = &self.ring {
+                    let bytes = Arc::clone(&bytes);
+                    ring.lock().unwrap().push_counted_fragment_at(now, bytes, frames);
+                }
+                (bytes, frames)
+            }
+        };
+        self.files.retain(|file| {
+            let Some(file) = file.upgrade() else {
+                return false;
+            };
+            let mut feed = file.lock().unwrap();
+            let sent = feed.tx.as_ref().is_some_and(|tx| tx.try_send(Arc::clone(&bytes)).is_ok());
+            if sent {
+                feed.frames += frames;
+            } else {
+                feed.tx = None;
+            }
+            sent
+        });
+    }
+}
+
 /// The newest frame, together with what the webcam covers in it.
 type Latest = Arc<Mutex<Option<(Arc<Vec<u8>>, Option<Arc<Patch>>)>>>;
 
@@ -159,14 +258,13 @@ pub struct CaptureSession {
     stop: Arc<AtomicBool>,
     /// Set when the video source is gone (its window closed).
     ended: Arc<AtomicBool>,
-    ring: Arc<Mutex<FragmentRingBuffer>>,
+    outputs: Arc<Mutex<Outputs>>,
     ffmpeg_path: PathBuf,
     pipe_names: Vec<String>,
     last_log: Arc<Mutex<String>>,
     epoch: Arc<OnceLock<Instant>>,
     size: (u32, u32),
     latest: Latest,
-    tally: Arc<Mutex<FrameTally>>,
     _job: JobObject,
     child: Mutex<Option<Child>>,
     handles: Vec<JoinHandle<()>>,
@@ -204,7 +302,7 @@ impl FramePool {
 }
 
 impl CaptureSession {
-    #[allow(clippy::too_many_arguments)]
+    /// Starts capturing. What's captured goes nowhere until `start_replay` or `record_to`.
     pub fn start(
         paths: &FfmpegPaths,
         mut video: Box<dyn CaptureBackend>,
@@ -212,8 +310,6 @@ impl CaptureSession {
         encoder: EncoderKind,
         resolution: ResolutionPreset,
         video_bitrate_kbps: u32,
-        buffer_seconds: u32,
-        output_mode: CaptureOutputMode,
     ) -> Result<Self, RecorderError> {
         let uid = uuid::Uuid::new_v4().simple();
         let v_pipe_name = format!(r"\\.\pipe\metal-tv-v-{uid}");
@@ -230,7 +326,6 @@ impl CaptureSession {
         let mut pipe_names = audio_names.clone();
         pipe_names.push(v_pipe_name.clone());
 
-        let is_ring = matches!(output_mode, CaptureOutputMode::FragmentedStdout);
         let pipe_cfg = CapturePipelineConfig {
             width: video.width(),
             height: video.height(),
@@ -241,7 +336,6 @@ impl CaptureSession {
             video_pipe: v_pipe_name,
             sample_rate: audio.first().map_or(48_000, |(_, a)| a.sample_rate()),
             audio: audio.iter().map(|(k, _)| *k).zip(audio_names).collect(),
-            output_mode,
         };
         let args = build_capture_args(&pipe_cfg);
 
@@ -249,11 +343,7 @@ impl CaptureSession {
         let mut cmd = Command::new(&paths.ffmpeg);
         cmd.args(&args)
             .stdin(Stdio::null())
-            .stdout(if is_ring {
-                Stdio::piped()
-            } else {
-                Stdio::null()
-            })
+            .stdout(Stdio::piped())
             .stderr(Stdio::piped());
 
         let mut child = job.spawn_hidden(&mut cmd)?;
@@ -261,14 +351,14 @@ impl CaptureSession {
         let stderr = child.stderr.take();
 
         let stop = Arc::new(AtomicBool::new(false));
-        let ring = Arc::new(Mutex::new(FragmentRingBuffer::new(buffer_seconds)));
+        let outputs = Arc::<Mutex<Outputs>>::default();
         let ended = Arc::new(AtomicBool::new(false));
         let last_log = Arc::new(Mutex::new(String::new()));
         // Time zero for every track: the moment FFmpeg starts reading video.
         let epoch: Arc<OnceLock<Instant>> = Arc::new(OnceLock::new());
         let size = (pipe_cfg.width, pipe_cfg.height);
         let latest = Latest::default();
-        let tally = Arc::new(Mutex::new(FrameTally::new(is_ring)));
+        let tally = Arc::<Mutex<FrameTally>>::default();
         let mut handles = Vec::new();
 
         let log = Arc::clone(&last_log);
@@ -358,33 +448,20 @@ impl CaptureSession {
             handles.push(spawn_audio_feeder(pipe, source, &stop, &ended, &epoch));
         }
 
-        // fMP4 stdout reader -> FragmentRingBuffer
+        // fMP4 stdout reader -> replay and recordings. Reads to the end, which holds the last
+        // moments of a recording.
         if let Some(mut stdout) = stdout {
-            let ring_ref = Arc::clone(&ring);
-            let stop_r = Arc::clone(&stop);
-            let tally_r = Arc::clone(&tally);
+            let outputs = Arc::clone(&outputs);
+            let tally = Arc::clone(&tally);
             handles.push(std::thread::spawn(move || {
                 let mut parser = Fmp4Parser::new();
                 let mut buf = [0u8; 32 * 1024];
-                while !stop_r.load(Ordering::Relaxed) {
+                loop {
                     match stdout.read(&mut buf) {
                         Ok(0) | Err(_) => break,
                         Ok(n) => {
                             for ev in parser.push(&buf[..n]) {
-                                match ev {
-                                    Fmp4Event::InitSegment(b) => {
-                                        ring_ref.lock().unwrap().set_init_segment(b);
-                                    }
-                                    Fmp4Event::Fragment(b) => {
-                                        let frames = video_frame_count(&b);
-                                        let counts = tally_r.lock().unwrap().next_fragment(frames);
-                                        ring_ref.lock().unwrap().push_counted_fragment_at(
-                                            Instant::now(),
-                                            b,
-                                            counts,
-                                        );
-                                    }
-                                }
+                                outputs.lock().unwrap().accept(ev, &tally);
                             }
                         }
                     }
@@ -395,22 +472,68 @@ impl CaptureSession {
         Ok(Self {
             stop,
             ended,
-            ring,
+            outputs,
             ffmpeg_path: paths.ffmpeg.clone(),
             pipe_names,
             last_log,
             epoch,
             size,
             latest,
-            tally,
             _job: job,
             child: Mutex::new(Some(child)),
             handles,
         })
     }
 
+    /// Starts an empty replay buffer of `buffer_seconds`, in place of any there was.
+    pub fn start_replay(&self, buffer_seconds: u32) {
+        let mut outputs = self.outputs.lock().unwrap();
+        let mut ring = FragmentRingBuffer::new(buffer_seconds);
+        if let Some(init) = &outputs.init {
+            ring.set_init_segment(init.to_vec());
+        }
+        outputs.ring = Some(Arc::new(Mutex::new(ring)));
+    }
+
+    /// Lets go of the replay buffer. A save in progress keeps what it needs.
+    pub fn stop_replay(&self) {
+        self.outputs.lock().unwrap().ring = None;
+    }
+
+    /// Records to `path` as well, beginning with the fragment that's being encoded now.
+    pub fn record_to(&self, path: &Path) -> std::io::Result<RecordingFile> {
+        let mut file = std::fs::File::create(path)?;
+        let (tx, rx) = sync_channel::<Arc<Vec<u8>>>(FILE_QUEUE);
+        let writer = std::thread::spawn(move || {
+            rx.into_iter().try_for_each(|bytes| file.write_all(&bytes))
+        });
+        let mut outputs = self.outputs.lock().unwrap();
+        if let Some(init) = &outputs.init {
+            let _ = tx.try_send(Arc::clone(init));
+        }
+        let feed = Arc::new(Mutex::new(FileFeed { tx: Some(tx), frames: FrameCounts::default() }));
+        outputs.files.push(Arc::downgrade(&feed));
+        Ok(RecordingFile { feed, writer, start: outputs.next_start })
+    }
+
+    /// Waits until everything up to `moment` has been handed out, while the capture goes on.
+    /// Stops waiting early once `enough` says so.
+    pub fn wait_for(&self, moment: Instant, enough: impl Fn() -> bool) {
+        while moment.elapsed() < FRAGMENT_WAIT && !enough() {
+            let newest = self.outputs.lock().unwrap().last_arrival;
+            if newest.is_some_and(|at| at >= moment + FRAGMENT_LATENCY) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn ring(&self) -> Option<Arc<Mutex<FragmentRingBuffer>>> {
+        self.outputs.lock().unwrap().ring.clone()
+    }
+
     pub fn fragment_count(&self) -> usize {
-        self.ring.lock().unwrap().fragment_count()
+        self.ring().map_or(0, |ring| ring.lock().unwrap().fragment_count())
     }
 
     /// Time since the first moment in the video.
@@ -429,26 +552,35 @@ impl CaptureSession {
         Some(Frame { width, height, bgra })
     }
 
-    pub fn replay_handle(&self) -> ReplayHandle {
-        ReplayHandle {
-            ring: Arc::clone(&self.ring),
+    /// `None` while there's no replay buffer.
+    pub fn replay_handle(&self) -> Option<ReplayHandle> {
+        Some(ReplayHandle {
+            ring: self.ring()?,
             ended: Arc::clone(&self.ended),
             ffmpeg_path: self.ffmpeg_path.clone(),
-        }
+        })
     }
 
     pub fn flush_clip(&self, dest: &Path) -> Result<u64, RingError> {
-        self.replay_handle().flush_clip(dest).map(|saved| saved.size_bytes)
+        let replay = self.replay_handle().ok_or(RingError::EmptyBuffer)?;
+        replay.flush_clip(dest).map(|saved| saved.size_bytes)
     }
 
     /// Marks this moment for the next clip.
     pub fn mark(&self, event: SessionEvent) {
-        self.ring.lock().unwrap().add_mark(Instant::now(), event);
+        if let Some(ring) = self.ring() {
+            ring.lock().unwrap().add_mark(Instant::now(), event);
+        }
     }
 
     /// The captured window was closed.
     pub fn source_closed(&self) -> bool {
         self.ended.load(Ordering::Relaxed)
+    }
+
+    /// Process ID of FFmpeg.
+    pub fn encoder_pid(&self) -> Option<u32> {
+        self.child.lock().unwrap().as_ref().map(Child::id)
     }
 
     /// FFmpeg exited by itself. Returns the last thing it logged.
@@ -458,9 +590,8 @@ impl CaptureSession {
         exited.then(|| self.last_log.lock().unwrap().clone())
     }
 
-    /// Ends the capture and lets FFmpeg write out everything it was given. Returns what happened to
-    /// the frames of the whole capture.
-    pub fn finish(mut self) -> FrameCounts {
+    /// Ends the capture and lets FFmpeg write out everything it was given.
+    pub fn finish(mut self) {
         self.stop.store(true, Ordering::SeqCst);
         let deadline = Instant::now() + FINISH_TIMEOUT;
         while Instant::now() < deadline {
@@ -474,8 +605,6 @@ impl CaptureSession {
             std::thread::sleep(Duration::from_millis(20));
         }
         self.shut_down();
-        let total = self.tally.lock().unwrap().total();
-        total
     }
 
     /// Ends the capture immediately, discarding whatever is still being encoded.

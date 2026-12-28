@@ -2,9 +2,9 @@ use metal_core::models::{EncoderKind, ResolutionPreset, TrackKind};
 use metal_core::traits::{AudioBackend, CaptureBackend};
 use metal_daemon::recorder::{
     finalize_recording, find_unfinished_recordings, recording_work_path, CaptureSession,
+    RecordingFile,
 };
 use metal_ffmpeg::discovery::{discover_ffmpeg, FfmpegPaths};
-use metal_ffmpeg::pipeline::CaptureOutputMode;
 use metal_ffmpeg::probe::probe_media;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -94,11 +94,13 @@ impl AudioBackend for Quiet {
     }
 }
 
-fn record(paths: &FfmpegPaths, frames: u32, raw: &Path) -> CaptureSession {
-    record_from(paths, Box::new(Video { frames }), raw)
+fn record(paths: &FfmpegPaths, frames: u32, raw: &Path) -> (CaptureSession, RecordingFile) {
+    let session = capture(paths, Box::new(Video { frames }));
+    let file = session.record_to(raw).unwrap();
+    (session, file)
 }
 
-fn record_from(paths: &FfmpegPaths, video: Box<dyn CaptureBackend>, raw: &Path) -> CaptureSession {
+fn capture(paths: &FfmpegPaths, video: Box<dyn CaptureBackend>) -> CaptureSession {
     CaptureSession::start(
         paths,
         video,
@@ -106,8 +108,6 @@ fn record_from(paths: &FfmpegPaths, video: Box<dyn CaptureBackend>, raw: &Path) 
         EncoderKind::CpuX264,
         ResolutionPreset::Native,
         800,
-        10,
-        CaptureOutputMode::DirectFile(raw.to_path_buf()),
     )
     .unwrap()
 }
@@ -119,10 +119,11 @@ fn stopped_recording_is_a_playable_file() {
     let dest = dir.path().join("session.mp4");
     let raw = recording_work_path(&dest);
 
-    let session = record(&paths, u32::MAX, &raw);
+    let (session, file) = record(&paths, u32::MAX, &raw);
     std::thread::sleep(Duration::from_secs(3));
     assert_eq!(find_unfinished_recordings(dir.path()), vec![raw.clone()]);
     session.finish();
+    file.close().1.unwrap();
 
     assert!(finalize_recording(&paths.ffmpeg, &raw, &dest).unwrap() > 1024);
     let probe = probe_media(&paths, &dest).unwrap();
@@ -139,13 +140,16 @@ fn dropped_and_repeated_frames_are_counted() {
     let dest = dir.path().join("flood.mp4");
     let raw = recording_work_path(&dest);
 
-    let session = record_from(&paths, Box::new(Flood { frames: CAPTURED }), &raw);
+    let session = capture(&paths, Box::new(Flood { frames: CAPTURED }));
+    let file = session.record_to(&raw).unwrap();
     let deadline = Instant::now() + Duration::from_secs(60);
     while !session.source_closed() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(20));
     }
     assert!(session.source_closed());
-    let frames = session.finish();
+    session.finish();
+    let (frames, written) = file.close();
+    written.unwrap();
     finalize_recording(&paths.ffmpeg, &raw, &dest).unwrap();
 
     println!("{frames}");
@@ -157,6 +161,29 @@ fn dropped_and_repeated_frames_are_counted() {
 }
 
 #[test]
+fn recording_beside_a_replay_counts_only_its_own_frames() {
+    let paths = discover_ffmpeg().expect("ffmpeg.exe required");
+    let dir = tempdir().unwrap();
+    let (dest, clip) = (dir.path().join("late.mp4"), dir.path().join("clip.mp4"));
+    let raw = recording_work_path(&dest);
+
+    let session = capture(&paths, Box::new(Video { frames: u32::MAX }));
+    session.start_replay(30);
+    std::thread::sleep(Duration::from_millis(3500));
+    let file = session.record_to(&raw).unwrap();
+    std::thread::sleep(Duration::from_millis(2500));
+    let replay = session.replay_handle().unwrap().flush_clip(&clip).unwrap();
+    session.finish();
+    let (frames, written) = file.close();
+    written.unwrap();
+    finalize_recording(&paths.ffmpeg, &raw, &dest).unwrap();
+
+    assert_eq!(frames.written, frames_in(&paths, &dest));
+    assert_eq!(replay.frames.written, frames_in(&paths, &clip));
+    assert!(frames.written < replay.frames.written, "{frames} against {}", replay.frames);
+}
+
+#[test]
 fn recording_survives_its_window_closing_and_a_crash() {
     let paths = discover_ffmpeg().expect("ffmpeg.exe required");
     let dir = tempdir().unwrap();
@@ -164,22 +191,24 @@ fn recording_survives_its_window_closing_and_a_crash() {
     // Window closes after about a second.
     let dest = dir.path().join("closed.mp4");
     let raw = recording_work_path(&dest);
-    let session = record(&paths, 40, &raw);
+    let (session, file) = record(&paths, 40, &raw);
     let deadline = Instant::now() + Duration::from_secs(10);
     while !session.source_closed() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(20));
     }
     assert!(session.source_closed());
     session.finish();
+    file.close().1.unwrap();
     finalize_recording(&paths.ffmpeg, &raw, &dest).unwrap();
     assert!(probe_media(&paths, &dest).unwrap().duration_secs > 1.0);
 
     // Killed outright, as in a crash: what reached the disk is still recoverable.
     let dest = dir.path().join("crashed.mp4");
     let raw = recording_work_path(&dest);
-    let session = record(&paths, u32::MAX, &raw);
+    let (session, file) = record(&paths, u32::MAX, &raw);
     std::thread::sleep(Duration::from_millis(3500));
     session.stop();
+    file.close().1.unwrap();
     finalize_recording(&paths.ffmpeg, &raw, &dest).unwrap();
     assert!(probe_media(&paths, &dest).unwrap().duration_secs > 0.9);
 }
@@ -193,7 +222,7 @@ fn encoder_that_dies_is_reported_and_never_hangs() {
         ..real
     };
     let dir = tempdir().unwrap();
-    let session = record(&broken, u32::MAX, &dir.path().join("x.recording"));
+    let (session, _file) = record(&broken, u32::MAX, &dir.path().join("x.recording"));
     let started = Instant::now();
     while session.encoder_failure().is_none() && started.elapsed() < Duration::from_secs(5) {
         std::thread::sleep(Duration::from_millis(20));

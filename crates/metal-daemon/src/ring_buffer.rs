@@ -52,16 +52,21 @@ impl FragmentRingBuffer {
         self.init_segment = Some(bytes);
     }
 
-    pub fn push_fragment(&mut self, bytes: Vec<u8>) {
+    pub fn push_fragment(&mut self, bytes: impl Into<Arc<Vec<u8>>>) {
         self.push_fragment_at(Instant::now(), bytes);
     }
 
-    pub fn push_fragment_at(&mut self, now: Instant, bytes: Vec<u8>) {
+    pub fn push_fragment_at(&mut self, now: Instant, bytes: impl Into<Arc<Vec<u8>>>) {
         self.push_counted_fragment_at(now, bytes, FrameCounts::default());
     }
 
-    pub fn push_counted_fragment_at(&mut self, now: Instant, bytes: Vec<u8>, frames: FrameCounts) {
-        self.fragments.push_back((now, Arc::new(bytes), frames));
+    pub fn push_counted_fragment_at(
+        &mut self,
+        now: Instant,
+        bytes: impl Into<Arc<Vec<u8>>>,
+        frames: FrameCounts,
+    ) {
+        self.fragments.push_back((now, bytes.into(), frames));
         let mut evicted = None;
         while self.fragments.len() > self.max_fragments {
             evicted = self.fragments.pop_front();

@@ -2,7 +2,7 @@ use crate::camera::open_camera;
 use crate::events;
 use crate::mic::{GatedMic, MicControl};
 use crate::recorder::{
-    finalize_recording, recording_work_path, CaptureSession, ReplayHandle,
+    finalize_recording, recording_work_path, CaptureSession, RecordingFile, ReplayHandle,
 };
 use crate::process_loopback;
 use crate::screenshot::{Screenshot, SCREENSHOTS_DIR};
@@ -22,8 +22,8 @@ use metal_core::games::GameDetector;
 use metal_core::ipc::IpcResponse;
 use metal_core::library::FsLibraryStore;
 use metal_core::models::{
-    CaptureSource, CaptureState, CaptureStatus, ClipMetadata, MicState, SessionEvent, TrackKind,
-    VoiceStatus,
+    CaptureSource, CaptureState, CaptureStatus, ClipMetadata, EncoderKind, MicState,
+    ResolutionPreset, SessionEvent, TrackKind, VoiceStatus,
 };
 use metal_core::traits::AudioBackend;
 use metal_core::sanitize::{build_clip_filename, resolve_unique_path, sanitize_filename_segment};
@@ -31,7 +31,6 @@ use metal_core::traits::LibraryStore;
 use metal_ffmpeg::animation::{animate_last, AnimationFormat, MAX_ANIMATION_SECS};
 use metal_ffmpeg::discovery::FfmpegPaths;
 use metal_ffmpeg::job_object::{JobObject, CREATE_NO_WINDOW};
-use metal_ffmpeg::pipeline::CaptureOutputMode;
 use metal_ffmpeg::probe::probe_media;
 use metal_ffmpeg::thumbnail::generate_thumbnail;
 use std::os::windows::process::CommandExt;
@@ -46,16 +45,51 @@ const RETRY_DELAY: Duration = Duration::from_secs(5);
 /// How long a new window size has to last before the replay restarts at that size.
 const RESIZE_SETTLE: Duration = Duration::from_secs(3);
 
-struct Replay {
+/// The settings a capture keeps for as long as it lasts.
+#[derive(PartialEq)]
+struct CaptureSettings {
+    encoder: EncoderKind,
+    fps: u32,
+    resolution: ResolutionPreset,
+    video_bitrate_kbps: u32,
+    mic: Option<Option<String>>,
+    voice_track: bool,
+    game_audio: GameAudio,
+}
+
+/// One capture and its encoder. The replay and a recording of the same thing share it, and
+/// whichever lets go of it last ends it.
+struct Capture {
     session: CaptureSession,
-    source: ResolvedSource,
+    target: CaptureTarget,
+    settings: CaptureSettings,
     started_size: (u32, u32),
     size: SourceSize,
+    /// The replay uses this capture, so the voice command is listened for.
+    replaying: Arc<AtomicBool>,
+}
+
+impl Capture {
+    /// Ignores 1-pixel differences caused by odd-dimension rounding for even-sized H.264 frames.
+    fn is_real_size(&self) -> bool {
+        let size = self.size.get();
+        size.0.abs_diff(self.started_size.0) <= 1 && size.1.abs_diff(self.started_size.1) <= 1
+    }
+
+    fn is_running(&self) -> bool {
+        !self.session.source_closed() && self.session.encoder_failure().is_none()
+    }
+}
+
+struct Replay {
+    capture: Arc<Capture>,
+    source: ResolvedSource,
     resized: Option<((u32, u32), Instant)>,
 }
 
 struct Recording {
-    session: CaptureSession,
+    capture: Arc<Capture>,
+    file: RecordingFile,
     dest: PathBuf,
     game: String,
     source: ResolvedSource,
@@ -63,8 +97,9 @@ struct Recording {
 }
 
 type Resolve = Box<dyn Fn(&CaptureSource, &GameDetector) -> Resolution + Send>;
+/// The flag says whether the replay is using the session.
 type OpenSession = Box<
-    dyn Fn(&Engine, &ResolvedSource, CaptureOutputMode) -> Result<(CaptureSession, SourceSize), String>
+    dyn Fn(&Engine, &ResolvedSource, &Arc<AtomicBool>) -> Result<(CaptureSession, SourceSize), String>
         + Send,
 >;
 type CheckHwndElevated = Box<dyn Fn(isize) -> bool + Send>;
@@ -115,7 +150,23 @@ pub struct SaveJob {
 
 enum SaveSource {
     Replay(ReplayHandle),
-    Recording(CaptureSession, Duration),
+    Recording {
+        capture: Arc<Capture>,
+        file: RecordingFile,
+        stopped: Instant,
+        elapsed: Duration,
+    },
+}
+
+impl Replay {
+    /// Lets go of the capture, and ends it unless a recording still needs it.
+    fn stop(self) {
+        self.capture.replaying.store(false, Ordering::Relaxed);
+        self.capture.session.stop_replay();
+        if let Some(capture) = Arc::into_inner(self.capture) {
+            capture.session.stop();
+        }
+    }
 }
 
 impl SaveJob {
@@ -124,7 +175,7 @@ impl SaveJob {
     }
 
     pub fn run(self) -> Result<ClipMetadata, String> {
-        let is_recording = matches!(self.source, SaveSource::Recording(..));
+        let is_recording = !self.is_replay();
         let (what, saved) = if is_recording {
             ("Recording", "Recording Saved")
         } else {
@@ -158,7 +209,7 @@ impl SaveJob {
 
     fn write(self) -> Result<ClipMetadata, String> {
         let mut duration_secs = f64::from(self.config.buffer_seconds);
-        let is_full_recording = matches!(self.source, SaveSource::Recording(..));
+        let is_full_recording = !self.is_replay();
         let mut marks = Vec::new();
         let (size_bytes, frames) = match self.source {
             SaveSource::Replay(replay) => {
@@ -166,10 +217,23 @@ impl SaveJob {
                 marks = saved.marks;
                 (saved.size_bytes, saved.frames)
             }
-            SaveSource::Recording(session, elapsed) => {
+            SaveSource::Recording { capture, file, stopped, elapsed } => {
                 duration_secs = elapsed.as_secs_f64();
-                let failure = session.encoder_failure().filter(|_| !session.source_closed());
-                let frames = session.finish();
+                let session = &capture.session;
+                let mut failure = session.encoder_failure().filter(|_| !session.source_closed());
+                // While the replay goes on, the last moments arrive by themselves. Without it,
+                // ending the capture hands them over.
+                session.wait_for(stopped, || {
+                    Arc::strong_count(&capture) == 1 || file.failed() || failure.is_some()
+                });
+                if let Some(capture) = Arc::into_inner(capture) {
+                    capture.session.finish();
+                }
+                let (frames, written) = file.close();
+                if let Err(e) = written {
+                    tracing::error!("Recording cut short: {e}");
+                    failure.get_or_insert(e.to_string());
+                }
                 let raw = recording_work_path(&self.dest);
                 let size = finalize_recording(&self.ffmpeg.ffmpeg, &raw, &self.dest)
                     .map_err(|e| failure.unwrap_or_else(|| e.to_string()))?;
@@ -447,8 +511,8 @@ impl Engine {
     /// Takes the newest picture from whatever is already being captured.
     pub fn take_screenshot(&self) -> Result<Screenshot, String> {
         let (session, game) = match (&self.replay, &self.recording) {
-            (Some(replay), _) => (&replay.session, self.game_for(&replay.source)),
-            (None, Some(rec)) => (&rec.session, rec.game.clone()),
+            (Some(replay), _) => (&replay.capture.session, self.game_for(&replay.source)),
+            (None, Some(rec)) => (&rec.capture.session, rec.game.clone()),
             (None, None) => return Err(self.why_no_replay()),
         };
         let frame = session.latest_frame().ok_or("Capture is still starting")?;
@@ -470,7 +534,8 @@ impl Engine {
         source: &str,
         label: &str,
     ) -> Result<Option<Duration>, String> {
-        let at = self.recording.as_ref().map(|rec| rec.session.elapsed());
+        let at = (self.recording.as_ref())
+            .map(|rec| rec.capture.session.elapsed().saturating_sub(rec.file.start()));
         let event = SessionEvent {
             // A clip's time is only known once it's saved.
             at_ms: at.map_or(0, |at| at.as_millis() as u64),
@@ -479,7 +544,7 @@ impl Engine {
             label: label.to_string(),
         };
         if let Some(replay) = &self.replay {
-            replay.session.mark(event.clone());
+            replay.capture.session.mark(event.clone());
         }
         let Some(rec) = &self.recording else {
             return if self.replay.is_some() { Ok(None) } else { Err(self.why_no_replay()) };
@@ -498,7 +563,9 @@ impl Engine {
         let ffmpeg = self.ffmpeg.clone().ok_or("ffmpeg.exe not found")?;
         let game = game_override.unwrap_or_else(|| self.game_for(&replay.source));
         let job = SaveJob {
-            source: SaveSource::Replay(replay.session.replay_handle()),
+            source: SaveSource::Replay(
+                replay.capture.session.replay_handle().ok_or_else(|| self.why_no_replay())?,
+            ),
             dest: self.clip_path(&game),
             game,
             config: self.config.clone(),
@@ -602,13 +669,44 @@ impl Engine {
 
     pub fn restart_replay(&mut self) {
         if let Some(old) = self.replay.take() {
-            old.session.stop();
+            old.stop();
         }
         self.status.buffer_fragments = 0;
         self.retry_at = None;
         // The list of voice apps may have changed.
         self.watch_voice_app();
         self.start_replay();
+    }
+
+    /// The running capture of `source` if there's one with the current settings, or a new one.
+    fn capture(&self, source: &ResolvedSource) -> Result<Arc<Capture>, String> {
+        let settings = CaptureSettings {
+            encoder: self.status.encoder,
+            fps: self.config.fps,
+            resolution: self.config.resolution,
+            video_bitrate_kbps: self.config.video_bitrate_kbps,
+            mic: self.config.mic_enabled.then(|| self.config.mic_device_id.clone()),
+            voice_track: self.config.voice_track,
+            game_audio: self.config.game_audio,
+        };
+        let replay = self.replay.as_ref().map(|r| &r.capture);
+        let running = replay.into_iter().chain(self.recording.as_ref().map(|r| &r.capture)).find(|c| {
+            c.target == source.target && c.settings == settings && c.is_real_size() && c.is_running()
+        });
+        if let Some(capture) = running {
+            tracing::info!("Sharing the running capture of {}", source.label);
+            return Ok(Arc::clone(capture));
+        }
+        let replaying = Arc::default();
+        let (session, size) = (self.open)(self, source, &replaying)?;
+        Ok(Arc::new(Capture {
+            session,
+            target: source.target,
+            settings,
+            started_size: size.get(),
+            size,
+            replaying,
+        }))
     }
 
     pub fn start_replay(&mut self) {
@@ -644,13 +742,13 @@ impl Engine {
             self.config.fps,
             self.config.buffer_seconds
         );
-        match (self.open)(self, &source, CaptureOutputMode::FragmentedStdout) {
-            Ok((session, size)) => {
+        match self.capture(&source) {
+            Ok(capture) => {
+                capture.session.start_replay(self.config.buffer_seconds);
+                capture.replaying.store(true, Ordering::Relaxed);
                 self.replay = Some(Replay {
-                    session,
+                    capture,
                     source,
-                    started_size: size.get(),
-                    size,
                     resized: None,
                 });
                 self.status.last_error = None;
@@ -673,17 +771,17 @@ impl Engine {
             }
             return;
         };
-        self.status.buffer_fragments = replay.session.fragment_count();
+        self.status.buffer_fragments = replay.capture.session.fragment_count();
 
-        if replay.session.source_closed() {
+        if replay.capture.session.source_closed() {
             tracing::info!("{} closed", replay.source.label);
             self.restart_replay();
             return;
         }
-        if let Some(log) = replay.session.encoder_failure() {
+        if let Some(log) = replay.capture.session.encoder_failure() {
             tracing::error!("Replay encoder stopped: {log}");
             if let Some(old) = self.replay.take() {
-                old.session.stop();
+                old.stop();
             }
             self.status.last_error = Some(format!("Replay stopped: {log}"));
             self.retry_at = Some(Instant::now() + RETRY_DELAY);
@@ -714,11 +812,8 @@ impl Engine {
         }
 
         // A resized source is scaled to fit. If it stays that way, start over at its real size.
-        // Ignore 1-pixel differences caused by odd-dimension rounding for even-sized H.264 frames.
-        let size = replay.size.get();
-        let same_size = size.0.abs_diff(replay.started_size.0) <= 1
-            && size.1.abs_diff(replay.started_size.1) <= 1;
-        if same_size {
+        let size = replay.capture.size.get();
+        if replay.capture.is_real_size() {
             replay.resized = None;
         } else {
             match replay.resized {
@@ -743,7 +838,7 @@ impl Engine {
         self.maintain_replay();
         self.sync_elevated_target();
         let ended = self.recording.as_ref().is_some_and(|r| {
-            r.session.source_closed() || r.session.encoder_failure().is_some()
+            !r.capture.is_running() || r.file.failed()
         });
         if ended {
             return self.end_recording();
@@ -767,14 +862,14 @@ impl Engine {
         self.status.webcam = self.webcam.status();
         self.status.voice_clip_error = self.voice_clip.error();
         if let Some(replay) = &self.replay {
-            self.status.buffer_fragments = replay.session.fragment_count();
+            self.status.buffer_fragments = replay.capture.session.fragment_count();
         }
         self.status.clone()
     }
 
     pub fn stop_replay(&mut self) {
         if let Some(replay) = self.replay.take() {
-            replay.session.stop();
+            replay.stop();
         }
         self.sync_state();
     }
@@ -819,12 +914,15 @@ impl Engine {
             std::fs::create_dir_all(dir)
                 .map_err(|e| format!("Couldn't create {}: {e}", dir.display()))?;
         }
-        let mode = CaptureOutputMode::DirectFile(recording_work_path(&dest));
-        let (session, _) = (self.open)(self, &source, mode)?;
+        let capture = self.capture(&source)?;
+        let raw = recording_work_path(&dest);
+        let file = (capture.session.record_to(&raw))
+            .map_err(|e| format!("Couldn't create {}: {e}", raw.display()))?;
         tracing::info!("Recording {} to {}", source.label, dest.display());
         let path = dest.to_string_lossy().into_owned();
         self.recording = Some(Recording {
-            session,
+            capture,
+            file,
             dest,
             game,
             source,
@@ -839,7 +937,12 @@ impl Engine {
         let rec = self.recording.take()?;
         self.sync_state();
         Some(SaveJob {
-            source: SaveSource::Recording(rec.session, rec.started.elapsed()),
+            source: SaveSource::Recording {
+                capture: rec.capture,
+                file: rec.file,
+                stopped: Instant::now(),
+                elapsed: rec.started.elapsed(),
+            },
             dest: rec.dest,
             game: rec.game,
             config: self.config.clone(),
@@ -852,15 +955,12 @@ impl Engine {
 fn open_real_session(
     engine: &Engine,
     source: &ResolvedSource,
-    mode: CaptureOutputMode,
+    replaying: &Arc<AtomicBool>,
 ) -> Result<(CaptureSession, SourceSize), String> {
     let paths = engine.ffmpeg.as_ref().ok_or("ffmpeg.exe not found")?;
     let video = WgcCapture::for_target(source.target, engine.config.fps)
         .map_err(|e| format!("Couldn't capture {}: {}", source.label, e.message()))?;
     let size = video.source_size();
-    // Only the replay listens. The command saves from it, and a recording may run beside it.
-    let voice_clip = matches!(mode, CaptureOutputMode::FragmentedStdout)
-        .then(|| Arc::clone(&engine.voice_clip));
     let audio = engine
         .audio_sources(source.target)
         .into_iter()
@@ -869,7 +969,10 @@ fn open_real_session(
             let capture: Box<dyn AudioBackend> = match kind {
                 TrackKind::Mic => {
                     let mic = Arc::clone(&engine.mic);
-                    Box::new(GatedMic::new(capture, mic, voice_clip.clone()))
+                    let voice_clip = Some(Arc::clone(&engine.voice_clip));
+                    // The command saves from the replay, so a recording alone doesn't listen.
+                    let mic = GatedMic::new(capture, mic, voice_clip);
+                    Box::new(mic.listening_while(Arc::clone(replaying)))
                 }
                 _ => Box::new(capture),
             };
@@ -883,8 +986,6 @@ fn open_real_session(
         engine.status.encoder,
         engine.config.resolution,
         engine.config.video_bitrate_kbps,
-        engine.config.buffer_seconds,
-        mode,
     )
     .map_err(|e| e.to_string())?;
     Ok((session, size))

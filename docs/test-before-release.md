@@ -195,6 +195,10 @@ Set the capture target to **Auto-Detect Active Game Window** first (see B1).
   2. Open the recording and play the last minute.
   - **Expect:** picture and sound still match, for example at a gunshot.
 
+- [ ] **C4b. Clips and a recording together**
+  1. With Replay on, press F9 in a game. After a minute press F10, then F8. Press F9 again 10 seconds later.
+  - **Expect:** Task Manager > **Details** shows one `ffmpeg.exe` while both run, not two. The clip and the recording both play with picture and sound together, and the bookmark is at its moment in both.
+
 - [ ] **C5. Push-to-talk**
   1. In Settings > **Sound**, turn on **Push-to-Talk**, enter your key at **Hold This Key**, and click **Save Settings**.
   2. In the game, talk without the key, then while holding it. Press F8 and listen to the clip.

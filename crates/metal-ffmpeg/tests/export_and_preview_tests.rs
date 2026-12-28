@@ -5,7 +5,7 @@ use metal_core::models::{
 use metal_ffmpeg::discovery::discover_ffmpeg;
 use metal_ffmpeg::export::run_export;
 use metal_ffmpeg::job_object::JobObject;
-use metal_ffmpeg::pipeline::{build_capture_args, CaptureOutputMode, CapturePipelineConfig};
+use metal_ffmpeg::pipeline::{build_capture_args, CapturePipelineConfig};
 use metal_ffmpeg::preview::{
     decode_single_frame_rgba, decode_thumb_rgba, spawn_audio_preview, spawn_video_preview,
 };
@@ -79,7 +79,6 @@ fn pipeline_args_include_low_latency_pipe_flags() {
             (TrackKind::Mic, r"\\.\pipe\m".into()),
         ],
         sample_rate: 48_000,
-        output_mode: CaptureOutputMode::FragmentedStdout,
     };
     let args = build_capture_args(&cfg);
     let probesize_count = args.iter().filter(|a| a.as_str() == "-probesize").count();
