@@ -144,6 +144,11 @@ impl<T> DropOldestQueue<T> {
         }
     }
 
+    /// The next item if there is one now.
+    pub fn try_pop(&self) -> Option<T> {
+        self.inner.lock().unwrap().0.pop_front()
+    }
+
     pub fn close(&self) {
         let mut guard = self.inner.lock().unwrap();
         guard.1 = true;

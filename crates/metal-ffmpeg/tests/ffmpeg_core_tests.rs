@@ -1,6 +1,6 @@
 use metal_core::models::EncoderKind;
 use metal_ffmpeg::discovery::{discover_ffmpeg, FfmpegPaths};
-use metal_ffmpeg::fmp4::{Fmp4Event, Fmp4Parser};
+use metal_ffmpeg::fmp4::{video_frame_count, Fmp4Event, Fmp4Parser};
 use metal_ffmpeg::job_object::JobObject;
 use metal_ffmpeg::probe::{pick_best_encoder, probe_encoders};
 use std::process::{Command, Stdio};
@@ -71,6 +71,28 @@ fn stopping_a_job_ends_what_runs_and_lets_nothing_new_start() {
     assert!(!child.wait().unwrap().success());
     assert!(started.elapsed().as_secs() < 10, "it ran to its end");
     assert!(job.spawn_hidden(&mut ping()).is_err());
+}
+
+#[test]
+fn only_video_frames_of_a_fragment_are_counted() {
+    let track = |id: u32, runs: &[u32]| {
+        let mut content = make_box(b"tfhd", &[&[0; 4], &id.to_be_bytes()[..]].concat());
+        for samples in runs {
+            let run = [&[0; 4], &samples.to_be_bytes()[..], &[0; 4]].concat();
+            content.extend(make_box(b"trun", &run));
+        }
+        make_box(b"traf", &content)
+    };
+    let header = make_box(b"mfhd", &[0; 8]);
+    let moof = [header, track(1, &[20, 10]), track(2, &[47])].concat();
+    let mut fragment = make_box(b"moof", &moof);
+    fragment.extend(make_box(b"mdat", b"payload"));
+    assert_eq!(video_frame_count(&fragment), 30);
+
+    for cut in 0..fragment.len() {
+        assert!(video_frame_count(&fragment[..cut]) <= 30, "damaged, but no crash");
+    }
+    assert_eq!(video_frame_count(&make_box(b"moof", b"frag1")), 0);
 }
 
 #[test]
