@@ -1,5 +1,6 @@
 //! Moves files to the Recycle Bin. When Windows would delete one for good instead, as it does on
-//! network drives and with files too big for the bin, the file stays where it is.
+//! network drives and with files too big for the bin, the file stays where it is. Also takes files
+//! back out.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -7,7 +8,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use windows::core::{implement, w, HRESULT, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{E_ABORT, ERROR_SHARING_VIOLATION};
 use windows::Win32::Storage::FileSystem::{
-    GetDiskFreeSpaceExW, GetVolumeNameForVolumeMountPointW, GetVolumePathNameW,
+    GetDiskFreeSpaceExW, GetVolumeNameForVolumeMountPointW, GetVolumePathNameW, MoveFileExW,
+    MOVE_FILE_FLAGS,
 };
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL, COINIT_APARTMENTTHREADED,
@@ -18,6 +20,45 @@ use windows::Win32::UI::Shell::{
     IShellItem, SHCreateItemFromParsingName, COPYENGINE_E_SHARING_VIOLATION_SRC, FOFX_EARLYFAILURE,
     FOFX_RECYCLEONDELETE, FOF_ALLOWUNDO, FOF_NO_UI, SIGDN_FILESYSPATH, TSF_DELETE_RECYCLE_IF_POSSIBLE,
 };
+
+/// A file that was moved to the Recycle Bin.
+#[derive(Debug, Clone)]
+pub struct Recycled {
+    /// Where it was.
+    pub file: PathBuf,
+    pub in_bin: PathBuf,
+}
+
+/// Puts a clip's files back where they were. The first one is the video: if it can't go back,
+/// nothing does. Never replaces a file that's there now.
+pub fn put_back(files: &[Recycled]) -> io::Result<()> {
+    let Some((video, others)) = files.split_first() else { return Ok(()) };
+    if video.file.exists() {
+        return Err(io::Error::other("there's another file in its place"));
+    }
+    if !video.in_bin.exists() {
+        return Err(io::Error::other("it isn't in the Recycle Bin any more"));
+    }
+    if let Some(folder) = video.file.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
+    // The video last, so it's never in the library without its details.
+    for file in others {
+        let _ = move_back(file);
+    }
+    move_back(video)
+}
+
+fn move_back(Recycled { file, in_bin }: &Recycled) -> io::Result<()> {
+    // Unlike `std::fs::rename`, this fails if the file exists.
+    unsafe { MoveFileExW(&HSTRING::from(in_bin.as_path()), &HSTRING::from(file.as_path()), MOVE_FILE_FLAGS(0))? };
+    // `$R...` was the file, `$I...` is the note of where it came from.
+    let name = in_bin.file_name().unwrap_or_default().to_string_lossy();
+    if let Some(rest) = name.strip_prefix("$R") {
+        let _ = std::fs::remove_file(in_bin.with_file_name(format!("$I{rest}")));
+    }
+    Ok(())
+}
 
 /// Where the file ended up inside the Recycle Bin, once it's there.
 type Place = Arc<Mutex<Option<PathBuf>>>;

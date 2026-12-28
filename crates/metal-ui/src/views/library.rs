@@ -2,18 +2,23 @@ use crate::drive::{DriveBadge, DriveLink};
 use crate::big_picture::BigPicture;
 use crate::icons::{ghost_icon_button, icon_button, paint_icon, VectorIcon};
 use crate::theme::{
-    format_bytes, format_duration, format_when, mono, ACCENT_AMBER, BG_CANVAS, BG_CONTROL, BG_HOVER,
+    format_bytes, format_duration, format_when, mono, semibold, ACCENT_AMBER, BG_CANVAS, BG_CONTROL, BG_HOVER,
     BG_SURFACE, BORDER_ACTIVE, STATUS_DANGER, TEXT_FAINT, TEXT_MUTED, TEXT_ON_PICTURE, TEXT_PRIMARY,
     TEXT_SECONDARY,
 };
+use crate::views::album_strip::show_album_strip;
+use crate::views::clip_rows::{headings, ClipRows, HEADING_H};
 use crate::views::details::{albums, favorite_look, same_tag};
+use crate::views::drive_card::count_clips;
+use crate::views::selection::{Drag, Selection};
 use crate::widgets::{
     combo, combo_width, fit_poster, fit_text, hint, paint_fade, paint_focus, paint_image_cover,
     paint_text_left, poster_label, Button, ButtonKind, CONTROL_H,
 };
 use egui::{
-    popup_below_widget, vec2, Color32, CornerRadius, FontId, Margin, PopupCloseBehavior, Pos2, Rect,
-    RichText, Sense, Stroke, StrokeKind, TextureHandle, Ui, WidgetInfo, WidgetType,
+    popup_below_widget, vec2, Color32, CornerRadius, CursorIcon, Event, FontId, Id, Key, Margin, Modifiers,
+    PointerButton, PopupCloseBehavior, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, TextureHandle, Ui,
+    WidgetInfo, WidgetType,
 };
 use crate::window_resize::EDGE_CLEARANCE;
 use metal_cloud::state::CloudState;
@@ -37,6 +42,14 @@ pub enum DriveFilter {
     NotThere,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SortBy {
+    Newest,
+    Longest,
+    Biggest,
+    Game,
+}
+
 #[derive(Debug, Clone)]
 pub struct LibraryFilterState {
     pub search_query: String,
@@ -46,7 +59,10 @@ pub struct LibraryFilterState {
     pub favorites_only: bool,
     /// Back to `All` when Google Drive is disconnected.
     pub drive: DriveFilter,
+    pub sort: SortBy,
     pub grid_mode: bool,
+    pub selection: Selection,
+    /// The clip that was opened last.
     pub selected_clip_id: Option<String>,
     /// A card's right-click menu was open in the last frame.
     pub menu_open: bool,
@@ -67,7 +83,9 @@ impl Default for LibraryFilterState {
             selected_album: None,
             favorites_only: false,
             drive: DriveFilter::All,
+            sort: SortBy::Newest,
             grid_mode: true,
+            selection: Selection::default(),
             selected_clip_id: None,
             menu_open: false,
             bar_shade: 1.0,
@@ -89,8 +107,25 @@ pub enum LibraryAction {
     AddToAlbum(String),
     UploadToDrive(String),
     Delete(String),
+    /// Something to do with every selected clip.
+    Selected(GroupAction),
+    /// Clips were dropped on an album, or on "New album".
+    Dropped(Vec<PathBuf>, Option<String>),
+    /// Clips are being dragged out of the window.
+    DragOut(Vec<PathBuf>),
+    /// A click that selects. Handled in here.
+    Pick(PathBuf),
     OpenStorageModal,
     Import,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GroupAction {
+    Copy,
+    /// Take them out of the favorites, if they all are.
+    Favorite,
+    AddToAlbum,
+    Delete,
 }
 
 /// Loads and caches local thumbnail JPEG/PNG files directly via `image::open` into `egui::TextureHandle`
@@ -121,7 +156,7 @@ pub fn filter_clips<'a>(
 ) -> Vec<&'a ClipMetadata> {
     let query = filter.search_query.to_lowercase();
     let words: Vec<&str> = query.split_whitespace().map(|w| w.trim_start_matches('#')).collect();
-    clips
+    let mut found: Vec<&ClipMetadata> = clips
         .iter()
         .filter(|c| match filter.clip_type {
             ClipTypeFilter::All => true,
@@ -152,7 +187,15 @@ pub fn filter_clips<'a>(
                 words.iter().all(|w| text.contains(w))
             }
         })
-        .collect()
+        .collect();
+    // The library lists the newest first, and clips that are equal stay in that order.
+    match filter.sort {
+        SortBy::Newest => {}
+        SortBy::Longest => found.sort_by(|a, b| b.duration_secs.total_cmp(&a.duration_secs)),
+        SortBy::Biggest => found.sort_by_key(|c| std::cmp::Reverse(c.size_bytes)),
+        SortBy::Game => found.sort_by_cached_key(|c| c.game.to_lowercase()),
+    }
+    found
 }
 
 pub const SEARCH_FIELD: &str = "library_search";
@@ -217,7 +260,7 @@ fn storage_meter(ui: &mut Ui, totals: &LibraryTotals<'_>, shown: usize) -> egui:
     let noun = if count == 1 { "clip" } else { "clips" };
     let some = if shown == count { String::new() } else { format!("{shown} of ") };
     let text = format!("{some}{count} {noun}, {}", format_bytes(totals.used_bytes));
-    let g = fit_text(ui, &text, FontId::proportional(13.0), TEXT_SECONDARY, 260.0);
+    let g = fit_text(ui, &text, FontId::proportional(13.0), TEXT_SECONDARY, (ui.available_width() - 16.0).min(260.0));
     let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + 16.0, CONTROL_H), Sense::click());
     resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "Manage storage"));
     if resp.hovered() || resp.has_focus() {
@@ -253,9 +296,43 @@ fn storage_meter(ui: &mut Ui, totals: &LibraryTotals<'_>, shown: usize) -> egui:
     resp.on_hover_text(tip)
 }
 
+/// Only an icon, because a small window has no room for a third wide drop-down.
+fn icon_menu<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    (id, icon, tip): (&str, VectorIcon, &str),
+    options: &[(T, &str)],
+    picked: &mut T,
+) {
+    let button = icon_button(ui, icon, CONTROL_H, *picked != options[0].0, tip);
+    let menu = Id::new(id);
+    if button.clicked() {
+        ui.memory_mut(|m| m.toggle_popup(menu));
+    }
+    popup_below_widget(ui, menu, &button, PopupCloseBehavior::CloseOnClick, |ui| {
+        ui.set_width(160.0);
+        for (option, text) in options {
+            if ui.selectable_label(picked == option, *text).clicked() {
+                *picked = *option;
+            }
+        }
+    });
+}
+
+pub const SORT_MENU: &str = "sort_menu";
+
+fn sort_menu(ui: &mut Ui, sort: &mut SortBy) {
+    let options = [
+        (SortBy::Newest, "Newest first"),
+        (SortBy::Longest, "Longest first"),
+        (SortBy::Biggest, "Biggest first"),
+        (SortBy::Game, "By game"),
+    ];
+    let now = options.iter().find(|o| o.0 == *sort).map_or("", |o| o.1);
+    icon_menu(ui, (SORT_MENU, VectorIcon::Sort, &format!("Sort: {now}")), &options, sort);
+}
+
 pub const DRIVE_FILTER_MENU: &str = "drive_filter_menu";
 
-/// Only an icon, because a small window has no room for a third wide drop-down.
 fn drive_filter(ui: &mut Ui, picked: &mut DriveFilter) {
     let options = [
         (DriveFilter::All, "All Clips"),
@@ -267,20 +344,7 @@ fn drive_filter(ui: &mut Ui, picked: &mut DriveFilter) {
         DriveFilter::There => "Only clips on Google Drive",
         DriveFilter::NotThere => "Only clips not on Google Drive",
     };
-    let on = *picked != DriveFilter::All;
-    let button = icon_button(ui, VectorIcon::HardDrive, CONTROL_H, on, tip);
-    let menu = egui::Id::new(DRIVE_FILTER_MENU);
-    if button.clicked() {
-        ui.memory_mut(|m| m.toggle_popup(menu));
-    }
-    popup_below_widget(ui, menu, &button, PopupCloseBehavior::CloseOnClick, |ui| {
-        ui.set_width(160.0);
-        for (option, text) in options {
-            if ui.selectable_label(*picked == option, text).clicked() {
-                *picked = option;
-            }
-        }
-    });
+    icon_menu(ui, (DRIVE_FILTER_MENU, VectorIcon::HardDrive, tip), &options, picked);
 }
 
 fn show_filter_controls(
@@ -378,11 +442,47 @@ fn show_filter_line(
         if view(ui, VectorIcon::Grid, filter.grid_mode, "Grid view") {
             filter.grid_mode = true;
         }
+        sort_menu(ui, &mut filter.sort);
         if view(ui, VectorIcon::Plus, true, IMPORT) {
             action = LibraryAction::Import;
         }
         if storage_meter(ui, totals, shown).clicked() {
             action = LibraryAction::OpenStorageModal;
+        }
+    });
+    action
+}
+
+const GROUP: [(VectorIcon, &str, GroupAction); 4] = [
+    (VectorIcon::Clipboard, "Copy", GroupAction::Copy),
+    (VectorIcon::Star, "Favorite", GroupAction::Favorite),
+    (VectorIcon::Plus, "Add to album", GroupAction::AddToAlbum),
+    (VectorIcon::Trash, "Delete", GroupAction::Delete),
+];
+
+fn group_name(selection: &Selection, name: &'static str, action: GroupAction) -> &'static str {
+    if action == GroupAction::Favorite && selection.all_favorites { "Unfavorite" } else { name }
+}
+
+/// Takes the place of the filters while clips are selected.
+fn show_selection_line(ui: &mut Ui, selection: &mut Selection) -> LibraryAction {
+    let mut action = LibraryAction::None;
+    ui.spacing_mut().item_spacing.x = 4.0;
+    ui.add_space(8.0);
+    let text = format!("{}, {}", count_clips(selection.len() as u32), format_bytes(selection.bytes));
+    let text = fit_text(ui, &text, semibold(13.5), ACCENT_AMBER, 220.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(text.size().x + 12.0, CONTROL_H), Sense::hover());
+    paint_text_left(ui, text, rect.left(), rect.center().y);
+    for (icon, name, what) in GROUP {
+        let name = group_name(selection, name, what);
+        if ui.add(Button::new(ButtonKind::Secondary, name).icon(icon)).clicked() {
+            action = LibraryAction::Selected(what);
+        }
+    }
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        let clear = ghost_icon_button(ui, VectorIcon::Close, CONTROL_H, TEXT_PRIMARY, BG_HOVER, "Clear selection");
+        if clear.clicked() {
+            selection.clear();
         }
     });
     action
@@ -465,6 +565,42 @@ fn paint_thumbnail(ui: &Ui, pictures: &mut Pictures<'_>, clip: &ClipMetadata, re
         let side = (rect.height() * 0.3).min(32.0);
         let icon = Rect::from_center_size(rect.center(), vec2(side, side));
         paint_icon(ui.painter(), icon, VectorIcon::Filmstrip, TEXT_FAINT);
+    }
+}
+
+const SELECTED_TINT: f32 = 0.16;
+
+/// The round box that selects a clip. An empty one shows only when there's a reason to look for it.
+fn select_box(ui: &Ui, clip: &ClipMetadata, card: &egui::Response, center: Pos2, selection: &Selection) -> bool {
+    let on = selection.contains(clip);
+    let rect = Rect::from_center_size(center, vec2(28.0, 28.0));
+    let resp = ui.interact(rect, card.id.with("select"), Sense::click());
+    let tip = if on { "Selected" } else { "Select" };
+    resp.widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, true, on, tip));
+    if on || !selection.is_empty() || card.contains_pointer() || resp.hovered() || resp.has_focus() {
+        let p = ui.painter();
+        p.circle_filled(center, 10.0, if on { ACCENT_AMBER } else { PLATE });
+        if on {
+            let check = Rect::from_center_size(center, vec2(14.0, 14.0));
+            paint_icon(p, check, VectorIcon::Check, BG_CANVAS);
+        }
+        if !on || resp.has_focus() {
+            let lit = resp.hovered() || resp.has_focus();
+            let color = if lit { TEXT_PRIMARY } else { TEXT_ON_PICTURE };
+            p.circle_stroke(center, 10.0, Stroke::new(1.5_f32, color));
+        }
+    }
+    resp.on_hover_text(tip).clicked()
+}
+
+/// Beside a clip that was never opened.
+fn new_dot(ui: &Ui, clip: &ClipMetadata, card: &egui::Response, center: Pos2) {
+    if clip.is_new {
+        ui.painter().circle_filled(center, 3.5, TEXT_PRIMARY);
+        let area = Rect::from_center_size(center, vec2(16.0, 16.0));
+        let resp = ui.interact(area, card.id.with("new"), Sense::hover());
+        resp.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, "New"));
+        resp.on_hover_text("New: you haven't opened it yet");
     }
 }
 
@@ -559,10 +695,23 @@ fn clip_menu(ui: &mut Ui, clip: &ClipMetadata, drive: Option<&CloudState>) -> Li
     action
 }
 
+/// The same for every selected clip.
+fn group_menu(ui: &mut Ui, selection: &Selection) -> LibraryAction {
+    ui.spacing_mut().item_spacing.y = 2.0;
+    hint(ui, &format!("{} selected", count_clips(selection.len() as u32)));
+    let mut action = LibraryAction::None;
+    for (icon, name, what) in GROUP {
+        if menu_item(ui, icon, group_name(selection, name, what), true) {
+            action = LibraryAction::Selected(what);
+        }
+    }
+    action
+}
+
 /// The whole card as a button. Known by its clip rather than its place, so an open menu stays with
 /// the clip it was opened on when a new one arrives.
 fn card_response(ui: &mut Ui, clip: &ClipMetadata, rect: Rect) -> egui::Response {
-    let resp = ui.interact(rect, egui::Id::new(("clip_card", &clip.file_path)), Sense::click());
+    let resp = ui.interact(rect, egui::Id::new(("clip_card", &clip.file_path)), Sense::click_and_drag());
     resp.widget_info(|| {
         WidgetInfo::labeled(WidgetType::Button, true, format!("Open {} clip", clip.game))
     });
@@ -576,19 +725,35 @@ fn card_response(ui: &mut Ui, clip: &ClipMetadata, rect: Rect) -> egui::Response
 fn clicked_action(
     clip: &ClipMetadata,
     card: &egui::Response,
-    star: bool,
+    (star, select): (bool, bool),
     filter: &mut LibraryFilterState,
     drive: Option<&DriveLink>,
 ) -> LibraryAction {
     let mut picked = LibraryAction::None;
-    card.context_menu(|ui| picked = clip_menu(ui, clip, drive.map(|d| &d.cloud)));
+    let in_group = filter.selection.len() > 1 && filter.selection.contains(clip);
+    card.context_menu(|ui| {
+        picked = match in_group {
+            true => group_menu(ui, &filter.selection),
+            false => clip_menu(ui, clip, drive.map(|d| &d.cloud)),
+        }
+    });
+    let from = dragged_from(card).filter(|_| filter.selection.drag.is_none() && !filter.closing_menu);
+    if let Some(from) = from {
+        filter.selection.drag(clip, from);
+    }
     filter.menu_open |= card.context_menu_opened();
     if !matches!(picked, LibraryAction::None) || filter.closing_menu {
         picked
     } else if star {
         LibraryAction::ToggleFavorite(clip.id.clone())
+    } else if select {
+        LibraryAction::Pick(clip.file_path.clone())
     } else if card.clicked() {
-        LibraryAction::OpenClip(clip.id.clone())
+        let keys = card.ctx.input(|i| i.modifiers);
+        match keys.command || keys.shift || !filter.selection.is_empty() {
+            true => LibraryAction::Pick(clip.file_path.clone()),
+            false => LibraryAction::OpenClip(clip.id.clone()),
+        }
     } else {
         LibraryAction::None
     }
@@ -657,6 +822,7 @@ fn clip_card(
         inner.right() - duration.size().x,
         inner.bottom() - duration.size().y + 3.0 - more,
     );
+    new_dot(ui, clip, &resp, g_pos + vec2(-10.0, duration.size().y * 0.5));
     p.galley(g_pos, duration, TEXT_PRIMARY);
     if t > 0.0 {
         let game = if FsLibraryStore::is_auto_title(&clip.title) { "" } else { &clip.game };
@@ -673,14 +839,19 @@ fn clip_card(
         let line = Rect::from_min_size(rect.left_bottom() - vec2(0.0, 3.0), vec2(rect.width() * line, 3.0));
         p.rect_filled(line, 0.0, ACCENT_AMBER);
     }
+    if filter.selection.contains(clip) {
+        p.rect_filled(rect, 0.0, ACCENT_AMBER.gamma_multiply(SELECTED_TINT));
+        p.rect_stroke(rect, 0.0, Stroke::new(3.0_f32, ACCENT_AMBER), StrokeKind::Inside);
+    }
     if resp.has_focus() {
         p.rect_stroke(rect, 0.0, Stroke::new(2.0_f32, TEXT_PRIMARY), StrokeKind::Inside);
     }
     if let Some(badge) = drive.and_then(|d| d.badge(clip)) {
-        drive_badge(ui, badge, &resp, rect.left_top() + vec2(10.0, 21.0), false, true);
+        drive_badge(ui, badge, &resp, rect.right_top() + vec2(-40.0, 22.0), true, true);
     }
     let star = favorite_star(ui, clip, &resp, rect.right_top() + vec2(-22.0, 22.0), true);
-    clicked_action(clip, &resp, star, filter, drive)
+    let select = select_box(ui, clip, &resp, rect.left_top() + vec2(22.0, 22.0), &filter.selection);
+    clicked_action(clip, &resp, (star, select), filter, drive)
 }
 
 /// Darkens the lower part of a picture, so that white text can be read on any.
@@ -703,9 +874,13 @@ fn clip_row(
     if resp.contains_pointer() || resp.has_focus() {
         ui.painter().rect_filled(rect, 0.0, BG_SURFACE);
     }
+    let selected = filter.selection.contains(clip);
+    if selected {
+        ui.painter().rect_filled(rect, 0.0, ACCENT_AMBER.gamma_multiply(SELECTED_TINT));
+    }
     let thumb = Rect::from_min_size(rect.min, vec2(LIST_ROW_H * 16.0 / 9.0, LIST_ROW_H));
     paint_thumbnail(ui, pictures, clip, thumb.shrink2(vec2(0.0, 2.0)));
-    if filter.selected_clip_id.as_ref() == Some(&clip.id) {
+    if selected || filter.selected_clip_id.as_ref() == Some(&clip.id) {
         let mark = Rect::from_min_size(rect.min + vec2(0.0, 2.0), vec2(3.0, LIST_ROW_H - 4.0));
         ui.painter().rect_filled(mark, 0.0, ACCENT_AMBER);
     }
@@ -733,7 +908,8 @@ fn clip_row(
         x -= col_w;
     }
 
-    let left = thumb.right() + 16.0;
+    new_dot(ui, clip, &resp, Pos2::new(thumb.right() + 9.0, y - 10.0));
+    let left = thumb.right() + 18.0;
     let text_w = (x - left - 12.0).max(40.0);
     let title = fit_poster(ui, heading(clip), &[19.0], TEXT_PRIMARY, text_w, 1);
     title.paint(ui.painter(), Pos2::new(left, y - 19.0));
@@ -745,7 +921,8 @@ fn clip_row(
     let font = FontId::proportional(12.5);
     let about = fit_text(ui, &details_line(about), font, TEXT_SECONDARY, text_w);
     paint_text_left(ui, about, left, y + 13.0);
-    clicked_action(clip, &resp, star, filter, drive)
+    let select = select_box(ui, clip, &resp, rect.left_center() + vec2(20.0, 0.0), &filter.selection);
+    clicked_action(clip, &resp, (star, select), filter, drive)
 }
 
 /// The newest clip, over the whole width and under the title bar.
@@ -809,8 +986,10 @@ fn show_hero(
     ]);
     let max_w = (inner.width() * 0.56).max(320.0).min(inner.width());
     let meta = fit_text(ui, &meta, FontId::proportional(13.5), TEXT_ON_PICTURE, max_w);
-    let badge_at = Pos2::new(inner.left() + meta.size().x + 14.0, y);
-    paint_text_left(ui, meta, inner.left(), y);
+    let left = inner.left() + if clip.is_new { 14.0 } else { 0.0 };
+    new_dot(ui, clip, &resp, Pos2::new(inner.left() + 4.0, y));
+    let badge_at = Pos2::new(left + meta.size().x + 14.0, y);
+    paint_text_left(ui, meta, left, y);
     if let Some(badge) = drive.and_then(|d| d.badge(clip)) {
         drive_badge(ui, badge, &resp, badge_at, false, true);
     }
@@ -824,11 +1003,16 @@ fn show_hero(
     let title = fit_poster(ui, heading(clip), &sizes, TEXT_PRIMARY, title_w, rows);
     let at = Pos2::new(inner.left(), y - title.height());
     title.paint(&p, at);
+    if filter.selection.contains(clip) {
+        p.rect_filled(rect, 0.0, ACCENT_AMBER.gamma_multiply(SELECTED_TINT));
+        p.rect_stroke(rect, 0.0, Stroke::new(3.0_f32, ACCENT_AMBER), StrokeKind::Inside);
+    }
     if resp.has_focus() {
         let stroke = Stroke::new(2.0_f32, TEXT_PRIMARY);
         p.rect_stroke(rect.shrink(1.0), 0.0, stroke, StrokeKind::Inside);
     }
-    let picked = clicked_action(clip, &resp, star, filter, drive);
+    let select = select_box(ui, clip, &resp, Pos2::new(inner.left() + 10.0, rect.top() + TOP + 22.0), &filter.selection);
+    let picked = clicked_action(clip, &resp, (star, select), filter, drive);
     if matches!(picked, LibraryAction::None) && !filter.closing_menu { action } else { picked }
 }
 
@@ -867,6 +1051,112 @@ fn grid(width: f32) -> (usize, f32) {
     (cols as usize, ((width - (cols - 1.0) * CARD_GAP) / cols).floor())
 }
 
+fn use_keys(ui: &Ui, clips: &[&ClipMetadata], selection: &mut Selection) -> LibraryAction {
+    let ctx = ui.ctx();
+    let elsewhere = ctx.memory(|m| {
+        m.any_popup_open() || m.top_modal_layer().is_some() || m.has_focus(Id::new(SEARCH_FIELD))
+    });
+    if elsewhere {
+        return LibraryAction::None;
+    }
+    let pressed = |keys, key| ctx.input_mut(|i| i.consume_key(keys, key));
+    if pressed(Modifiers::COMMAND, Key::A) {
+        selection.all(clips);
+    }
+    if pressed(Modifiers::NONE, Key::Escape) {
+        match selection.drag {
+            Some(_) => selection.drag = Some(Drag::Over),
+            None => selection.clear(),
+        }
+    }
+    if selection.is_empty() {
+        LibraryAction::None
+    } else if pressed(Modifiers::NONE, Key::Delete) {
+        LibraryAction::Selected(GroupAction::Delete)
+    } else if ctx.input(|i| i.events.contains(&Event::Copy)) {
+        LibraryAction::Selected(GroupAction::Copy)
+    } else {
+        LibraryAction::None
+    }
+}
+
+/// Where the mouse began to drag this, if it does. Only holding it still isn't dragging.
+fn dragged_from(resp: &egui::Response) -> Option<Pos2> {
+    let (from, to) = resp.ctx.input(|i| (i.pointer.press_origin(), i.pointer.latest_pos()));
+    // Without a place, the mouse has left the window.
+    from.filter(|from| resp.dragged_by(PointerButton::Primary) && to.is_none_or(|to| from.distance(to) > 6.0))
+}
+
+/// Draws the box that selects the clips it touches, and scrolls when the mouse gets near an end of
+/// the list. `top` is where the scrolled contents start.
+fn follow_box(
+    ui: &Ui,
+    empty: &egui::Response,
+    selection: &mut Selection,
+    clips: &[&ClipMetadata],
+    top: f32,
+    area: Rect,
+    touched: &mut dyn FnMut(Rect) -> HashSet<PathBuf>,
+) {
+    let (at, keys) = ui.input(|i| (i.pointer.interact_pos(), i.modifiers));
+    let Some(at) = at else { return };
+    if let Some(start) = dragged_from(empty).filter(|_| selection.drag.is_none()) {
+        let kept = if keys.command || keys.shift { selection.files().clone() } else { HashSet::new() };
+        selection.drag = Some(Drag::Box { from: start - vec2(0.0, top), kept });
+    }
+    let Some(Drag::Box { from, kept }) = &selection.drag else { return };
+    let drawn = Rect::from_two_pos(*from + vec2(0.0, top), at);
+    let picked = touched(drawn).union(kept).cloned().collect();
+    selection.set(picked, clips);
+
+    let list = area.with_min_y(area.top() + TOP);
+    let p = ui.painter().with_clip_rect(list);
+    p.rect_filled(drawn, 0.0, ACCENT_AMBER.gamma_multiply(0.12));
+    p.rect_stroke(drawn, 0.0, Stroke::new(1.0_f32, ACCENT_AMBER), StrokeKind::Inside);
+
+    let (above, below) = (list.top() + FILTER_H + 24.0 - at.y, at.y - (list.bottom() - 40.0));
+    let speed = above.max(0.0) - below.max(0.0);
+    if speed != 0.0 {
+        let dt = ui.input(|i| i.stable_dt).min(0.05);
+        let by = (speed * 14.0).clamp(-1600.0, 1600.0) * dt;
+        ui.scroll_with_delta_animation(vec2(0.0, by), egui::style::ScrollAnimation::none());
+        ui.ctx().request_repaint();
+    }
+}
+
+/// Shows the albums while clips are dragged, and notices when they're dropped or taken out of the
+/// window.
+fn follow_clip_drag(
+    ui: &Ui,
+    all: &[ClipMetadata],
+    selection: &mut Selection,
+    area: Rect,
+    action: &mut LibraryAction,
+) {
+    let Some(Drag::Clips { files, from }) = &selection.drag else { return };
+    let ctx = ui.ctx();
+    let (at, down) = ctx.input(|i| (i.pointer.latest_pos(), i.pointer.primary_down()));
+    let inside = at.filter(|at| !selection.covered && ctx.screen_rect().contains(*at));
+    let Some(at) = inside else {
+        if down {
+            *action = LibraryAction::DragOut(files.clone());
+            selection.drag = Some(Drag::Over);
+        }
+        return;
+    };
+    ctx.set_cursor_icon(CursorIcon::Grabbing);
+    // Away from where the drag began, or letting go at once could already be a drop.
+    let at_top = from.y > area.center().y;
+    let list = area.with_min_y(area.top() + TOP);
+    let album = show_album_strip(ctx, list, &albums(all), files.len(), at, at_top);
+    if !down {
+        if let Some(album) = album {
+            *action = LibraryAction::Dropped(files.clone(), album);
+        }
+        selection.drag = Some(Drag::Over);
+    }
+}
+
 /// The whole library: the newest clip as a big picture, the filters, and all other clips. It runs
 /// under the title bar.
 pub fn show_library(
@@ -886,11 +1176,18 @@ pub fn show_library(
         (p.primary_pressed(), p.primary_down() || p.primary_released())
     });
     filter.closing_menu = if pressed { menu_was_open } else { filter.closing_menu && held };
+    filter.selection.follow(clips);
+    if !held {
+        filter.selection.drag = None;
+    }
+    let from_keys = if menu_was_open { LibraryAction::None } else { use_keys(ui, clips, &mut filter.selection) };
 
     let area = ui.max_rect();
     let margin = if area.width() < 1000.0 { 20.0 } else { 32.0 };
     // Someone who searches or reads a list wants to see all of it at once.
-    let hero = clips.first().copied().filter(|_| filter.grid_mode && filter.search_query.trim().is_empty());
+    let hero = clips.first().copied().filter(|_| {
+        filter.sort == SortBy::Newest && filter.grid_mode && filter.search_query.trim().is_empty()
+    });
     let rest = if hero.is_some() { &clips[1..] } else { clips };
     let hero_h = match hero {
         None => TOP,
@@ -903,15 +1200,21 @@ pub fn show_library(
         true => ((card_w * 9.0 / 16.0).round(), CARD_GAP),
         false => (LIST_ROW_H, 4.0),
     };
-    let rows = rest.len().div_ceil(cols);
-    let clips_h = rows as f32 * (row_h + gap);
+    let under = headings(rest, filter.sort, &chrono::Local::now());
+    let rows = ClipRows::new(under, rest.len(), cols, vec2(card_w, row_h), gap);
 
-    // The list can be dragged, so it ends before the edges where the window is resized. What's in
-    // it doesn't.
+    // A box can be drawn in it, so the list ends before the edges where the window is resized.
+    // What's in it doesn't.
     let list = area.shrink2(vec2(EDGE_CLEARANCE, 0.0)).with_min_y(area.top() + EDGE_CLEARANCE);
     let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(list));
     let mut on_screen: HashSet<&PathBuf> = hero.iter().filter_map(|c| c.thumbnail_path.as_ref()).collect();
-    let mut action = LibraryAction::None;
+    let mut action = from_keys;
+    // Behind the clips, so it only gets what misses them.
+    let empty = list.with_min_y(area.top() + TOP).with_max_y(area.bottom() - EDGE_CLEARANCE);
+    let empty = ui.interact(empty, Id::new("library_empty"), Sense::click_and_drag());
+    if empty.clicked() && !filter.closing_menu {
+        filter.selection.clear();
+    }
     let mut take = |picked: LibraryAction| {
         if !matches!(picked, LibraryAction::None) {
             action = picked;
@@ -919,11 +1222,12 @@ pub fn show_library(
     };
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
+        .drag_to_scroll(false)
         .scroll_bar_rect(list.with_min_y(area.top() + TOP))
         .show_viewport(ui, |ui, view| {
             ui.set_clip_rect(area);
             let top = ui.max_rect().top() - EDGE_CLEARANCE;
-            ui.set_height(hero_h + FILTER_H + clips_h + BOTTOM - EDGE_CLEARANCE);
+            ui.set_height(hero_h + FILTER_H + rows.height + BOTTOM - EDGE_CLEARANCE);
             // The filters stay below the title bar while the clips scroll by.
             let line_y = hero_h.max(view.top() + TOP);
             // Dark before the title gets there, which would run into the words in the bar.
@@ -936,19 +1240,27 @@ pub fn show_library(
             }
             let mut cards = ui.new_child(egui::UiBuilder::new().max_rect(ui.max_rect()));
             cards.set_clip_rect(ui.clip_rect().with_min_y(line.bottom()));
+            let first = vec2(area.left() + margin, top + hero_h + FILTER_H);
+            for (heading, y) in rows.headings() {
+                let text = fit_poster(&cards, heading, &[21.0], TEXT_PRIMARY, width, 1);
+                let bottom = Pos2::new(first.x, first.y + y + HEADING_H - 12.0);
+                let high = text.height();
+                text.paint(cards.painter(), bottom - vec2(0.0, high));
+            }
             // Only clips on screen are laid out, so their pictures load as they scroll into view.
-            let row_at = |y: f32| ((y - hero_h - FILTER_H) / (row_h + gap)).max(0.0) as usize;
-            let (from, to) = (row_at(view.top()), row_at(view.top() + area.height()) + 1);
-            for (i, clip) in rest.iter().enumerate().take(to * cols).skip(from * cols) {
-                let min = Pos2::new(
-                    area.left() + margin + (i % cols) as f32 * (card_w + gap),
-                    top + hero_h + FILTER_H + (i / cols) as f32 * (row_h + gap),
-                );
-                let rect = Rect::from_min_size(min, vec2(card_w, row_h));
+            let from = view.top() - hero_h - FILTER_H;
+            for (i, place) in rows.between(from, from + area.height()) {
+                let clip = rest[i];
                 on_screen.extend(&clip.thumbnail_path);
                 let show = if filter.grid_mode { clip_card } else { clip_row };
-                take(show(&mut cards, clip, rect, filter, &mut pictures, drive));
+                take(show(&mut cards, clip, place.translate(first), filter, &mut pictures, drive));
             }
+            let mut touched = |drawn: Rect| {
+                let in_hero = hero.filter(|_| drawn.top() < top + hero_h);
+                let in_rows = rows.touched(drawn.translate(-first)).map(|i| rest[i]);
+                in_hero.into_iter().chain(in_rows).map(|c| c.file_path.clone()).collect()
+            };
+            follow_box(ui, &empty, &mut filter.selection, clips, top, area, &mut touched);
             if clips.is_empty() {
                 let below = Rect::from_min_max(line.left_bottom(), area.max);
                 show_no_matches(&mut ui.new_child(egui::UiBuilder::new().max_rect(below)), filter);
@@ -961,11 +1273,20 @@ pub fn show_library(
             let inner = line.shrink2(vec2(margin - 8.0, 0.0));
             let layout = egui::Layout::left_to_right(egui::Align::Center);
             let mut line = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(layout));
-            take(show_filter_line(&mut line, totals, clips.len(), filter, drive.is_some()));
+            take(match filter.selection.is_empty() {
+                true => show_filter_line(&mut line, totals, clips.len(), filter, drive.is_some()),
+                false => show_selection_line(&mut line, &mut filter.selection),
+            });
         });
+    follow_clip_drag(ui, totals.clips, &mut filter.selection, area, &mut action);
 
     if pictures.thumbs.len() > on_screen.len() + KEPT_PICTURES {
         pictures.thumbs.retain(|path, _| on_screen.contains(path));
+    }
+    if let LibraryAction::Pick(clip) = &action {
+        filter.selection.pick(clips, clip, ui.input(|i| i.modifiers));
+        ui.ctx().request_repaint();
+        return LibraryAction::None;
     }
     if let LibraryAction::OpenClip(id) | LibraryAction::Trim(id) | LibraryAction::Share(id) = &action {
         filter.selected_clip_id = Some(id.clone());

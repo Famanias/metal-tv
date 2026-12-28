@@ -6,7 +6,6 @@ use crate::ipc_client::{shut_down_recorder, BackgroundDaemonClient, DaemonIpcCli
 use crate::jobs::{Desktop, ExportJob, JobQueue, JobState, Then};
 use crate::mic_test::{MicTestPhase, MicTester};
 use crate::player::ClipPlayer;
-use crate::recycle::recycle;
 use crate::share::check_setup;
 use crate::share::secrets::{Secret, SecretStore};
 use crate::startup::{is_hidden, set_launch_on_startup, WindowMemory};
@@ -62,6 +61,9 @@ use std::path::PathBuf;
 use std::sync::mpsc::TryRecvError;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+mod clips;
+use clips::{Deleted, Message};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ActiveRoute {
@@ -129,6 +131,12 @@ pub struct MetalApp {
     pub adding_to_album: Option<AddingToAlbum>,
     /// Clip waiting on the delete confirmation.
     pub pending_delete: Option<String>,
+    /// The same for every selected clip.
+    pub ask_delete_selected: bool,
+    deleting: Option<std::sync::mpsc::Receiver<Deleted>>,
+    message: Option<Message>,
+    /// The files that were last dragged out of the window. They may come back in.
+    dragged_out: Vec<PathBuf>,
     /// The daemon's `library_version` this list of clips reflects.
     pub library_version: u64,
     pub thumbs: HashMap<PathBuf, egui::TextureHandle>,
@@ -221,6 +229,10 @@ impl MetalApp {
             renaming: None,
             adding_to_album: None,
             pending_delete: None,
+            ask_delete_selected: false,
+            deleting: None,
+            message: None,
+            dragged_out: Vec::new(),
             library_version: 0,
             thumbs: HashMap::new(),
             big_picture: BigPicture::default(),
@@ -563,6 +575,7 @@ impl MetalApp {
                     }
                 }
             }
+            self.no_longer_new(idx);
             let clip = self.clips[idx].clone();
             let mut viewer = ViewerState::for_clip(&clip);
             match EditList::load(&clip.file_path) {
@@ -591,6 +604,18 @@ impl MetalApp {
         }
     }
 
+    fn no_longer_new(&mut self, idx: usize) {
+        let clip = &mut self.clips[idx];
+        if std::mem::take(&mut clip.is_new) {
+            // If it can't be saved, it's only new again the next time.
+            let _ = self.store.update_clip(&clip.file_path, |saved| saved.is_new = false);
+            // It may have read this clip before that.
+            if self.reload_rx.is_some() {
+                self.reload_library();
+            }
+        }
+    }
+
     /// Does what was picked on a clip in the library.
     fn apply_library_action(&mut self, action: LibraryAction) {
         match action {
@@ -611,19 +636,8 @@ impl MetalApp {
                 self.open_share();
             }
             LibraryAction::Copy(id) => {
-                let Some(clip) = self.clips.iter().find(|c| c.id == id) else { return };
-                self.notice = match self.private_in(clip) {
-                    _ if FsLibraryStore::private_since(&clip.file_path).is_some() => {
-                        Some(format!("{OLDER_EXPORT}, so it can't be copied. Share the clip it came from instead."))
-                    }
-                    Some(why) => Some(format!("{why}, so the original can't be copied. Use Share instead.")),
-                    None => match (self.jobs.desktop.copy_file)(&clip.file_path) {
-                        Err(e) => Some(e),
-                        Ok(()) => EditList::load(&clip.file_path)
-                            .is_ok_and(|edit| edit.trim.is_some() && edit.segments.is_empty())
-                            .then(|| "The whole clip was copied. Use Share for the trimmed one.".into()),
-                    },
-                };
+                let clip = self.clips.iter().find(|c| c.id == id).cloned();
+                self.copy_clips(clip.as_slice());
             }
             LibraryAction::ShowInFolder(id) => {
                 let Some(clip) = self.clips.iter().find(|c| c.id == id) else { return };
@@ -642,7 +656,7 @@ impl MetalApp {
                 self.renaming = title.map(|title| Renaming::new(id, title));
             }
             LibraryAction::AddToAlbum(id) => {
-                self.adding_to_album = Some(AddingToAlbum::new(id));
+                self.adding_to_album = Some(AddingToAlbum::new(vec![id]));
             }
             LibraryAction::UploadToDrive(id) => {
                 let Some(clip) = self.clips.iter().find(|c| c.id == id) else { return };
@@ -654,9 +668,12 @@ impl MetalApp {
                 self.drive.upload(&self.ipc, path);
             }
             LibraryAction::Delete(id) => self.pending_delete = Some(id),
+            LibraryAction::Selected(action) => self.apply_group_action(action),
+            LibraryAction::Dropped(files, album) => self.drop_on_album(&files, album),
+            LibraryAction::DragOut(files) => self.drag_out(&files),
             LibraryAction::OpenStorageModal => self.show_storage_modal = true,
             LibraryAction::Import => self.pick_videos(),
-            LibraryAction::None => {}
+            LibraryAction::Pick(_) | LibraryAction::None => {}
         }
     }
 
@@ -871,6 +888,7 @@ impl MetalApp {
                 clip: ClipMetadata {
                     id: uuid::Uuid::new_v4().to_string(),
                     title,
+                    is_new: true,
                     game: FsLibraryStore::IMPORTS_DIR.into(),
                     file_path: file,
                     ..ClipMetadata::default()
@@ -897,6 +915,16 @@ impl MetalApp {
     /// Videos dragged from Explorer onto any page.
     fn take_dropped(&mut self, ctx: &egui::Context) {
         let (over, dropped) = ctx.input(|i| (!i.raw.hovered_files.is_empty(), i.raw.dropped_files.clone()));
+        // Clips on their way out can come back over the window, or be let go of there.
+        let ours = |path: Option<&PathBuf>| path.is_some_and(|p| self.dragged_out.contains(p));
+        if ctx.input(|i| i.raw.hovered_files.iter().any(|f| ours(f.path.as_ref())))
+            || dropped.iter().any(|f| ours(f.path.as_ref()))
+        {
+            return;
+        }
+        if ctx.input(|i| i.pointer.any_pressed()) {
+            self.dragged_out.clear();
+        }
         if !dropped.is_empty() {
             self.import(dropped.into_iter().filter_map(|f| f.path).collect());
         } else if over {
@@ -1323,6 +1351,8 @@ impl MetalApp {
                         let corner = corner + egui::vec2(12.0, 17.0);
                         self.show_status_at(ui, corner, ui.max_rect().width() * 0.6, true);
                     } else {
+                        self.filter.selection.covered = self.filter.selection.is_dragging_clips()
+                            && (self.jobs.desktop.over_another_window)();
                         let uncovered = self.uncovered().map(str::to_owned);
                         let drive = self.drive.connected.then_some(&self.drive);
                         let visible = filter_clips(&self.clips, &self.filter, drive.map(|d| &d.cloud));
@@ -1661,14 +1691,16 @@ impl MetalApp {
         }
 
         if let Some(adding) = self.adding_to_album.as_mut() {
-            let action = match self.clips.iter().find(|c| c.id == adding.clip_id) {
-                Some(clip) => show_album_modal(ctx, clip, &self.clips, adding),
-                None => AlbumAction::Cancel,
+            let picked = self.clips.iter().filter(|c| adding.clip_ids.contains(&c.id));
+            let picked: Vec<ClipMetadata> = picked.cloned().collect();
+            let action = match picked.is_empty() {
+                false => show_album_modal(ctx, &picked, &self.clips, adding),
+                true => AlbumAction::Cancel,
             };
             if action != AlbumAction::None {
-                let done = self.adding_to_album.take();
-                if let (AlbumAction::Add(name), Some(done)) = (action, done) {
-                    self.edit_clip(&done.clip_id, ClipEdit::AddTag(name));
+                self.adding_to_album = None;
+                if let AlbumAction::Add(name) = action {
+                    self.add_to_album(&picked, name);
                 }
             }
         }
@@ -1689,34 +1721,23 @@ impl MetalApp {
         // It reads the edit that was just saved.
         self.keep_thumbnail(ctx);
 
-        if let Some(id) = self.pending_delete.clone() {
-            match self.clips.iter().find(|c| c.id == id).cloned() {
-                Some(clip) => match show_delete_modal(ctx, &clip, self.drive.has_copy(&clip.id)) {
-                    DeleteModalAction::Confirm => {
-                        self.pending_delete = None;
-                        if self.jobs.needs(&clip.file_path) {
-                            self.notice = Some("Delete this clip once its export has finished.".into());
-                        } else {
-                            // Release the file before removing it.
-                            self.player = None;
-                            match self.store.delete_clip(&clip, &|file| recycle(file).map(drop)) {
-                                Err(e) => self.notice = Some(format!("Couldn't delete clip: {e}")),
-                                Ok(()) => {
-                                    self.clips.retain(|c| c.id != clip.id);
-                                    self.count_storage();
-                                    self.reload_library();
-                                    self.show_prep_share = false;
-                                    self.route = ActiveRoute::Library;
-                                }
-                            }
-                        }
-                    }
-                    DeleteModalAction::Cancel => self.pending_delete = None,
-                    DeleteModalAction::None => {}
-                },
-                None => self.pending_delete = None,
+        if self.pending_delete.is_some() || self.ask_delete_selected {
+            let one = self.clips.iter().find(|c| Some(&c.id) == self.pending_delete.as_ref()).cloned();
+            let clips = if self.pending_delete.is_some() { Vec::from_iter(one) } else { self.selected_clips() };
+            let on_drive = clips.iter().filter(|c| self.drive.has_copy(&c.id)).count();
+            let action = match clips.is_empty() {
+                false => show_delete_modal(ctx, &clips, on_drive),
+                true => DeleteModalAction::Cancel,
+            };
+            if action != DeleteModalAction::None {
+                self.pending_delete = None;
+                self.ask_delete_selected = false;
+            }
+            if action == DeleteModalAction::Confirm {
+                self.delete_clips(clips);
             }
         }
+        self.show_message(ctx);
 
         if self.show_storage_modal {
             let dir_str = self.config.clips_dir.to_string_lossy().into_owned();

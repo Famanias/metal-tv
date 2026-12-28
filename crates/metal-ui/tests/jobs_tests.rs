@@ -32,10 +32,13 @@ fn fake_desktop() -> Desktop {
             OUTSIDE.lock().unwrap().push(format!("text {text}"));
             Ok(())
         },
-        copy_file: |file| {
-            OUTSIDE.lock().unwrap().push(format!("file {}", file.display()));
+        copy_files: |files| {
+            OUTSIDE.lock().unwrap().extend(files.iter().map(|f| format!("file {}", f.display())));
             Ok(())
         },
+        drag_files: |_| {},
+        over_another_window: || false,
+        recycle: |_| Err(std::io::Error::other("not in this test")),
         show_file: |file| {
             OUTSIDE.lock().unwrap().push(format!("shown {}", file.display()));
             Ok(())

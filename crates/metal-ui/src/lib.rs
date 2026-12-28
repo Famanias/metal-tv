@@ -2,6 +2,7 @@ pub mod albums;
 pub mod app;
 pub mod audio_player;
 pub mod big_picture;
+pub mod drag_out;
 pub mod drive;
 pub mod editing;
 pub mod icons;

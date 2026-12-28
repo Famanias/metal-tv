@@ -6,7 +6,7 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 use windows::core::{w, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{
-    CloseHandle, GetLastError, BOOL, ERROR_CANCELLED, HANDLE, HWND, RPC_E_CHANGED_MODE,
+    CloseHandle, GetLastError, GlobalFree, BOOL, ERROR_CANCELLED, HANDLE, HGLOBAL, HWND, RPC_E_CHANGED_MODE,
 };
 use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_CLOAK, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
@@ -112,34 +112,65 @@ pub fn apply_win11_dwm_frame(hwnd: HWND) {
     }
 }
 
-/// Copies a local file path to the Windows clipboard as `CF_HDROP` so the user can Ctrl+V
-/// directly into Discord, Slack, or Explorer.
-pub fn copy_file_to_clipboard_hdrop(path: &Path) -> Result<(), String> {
-    let abs = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let path_str = abs.to_string_lossy();
-    let clean = path_str.strip_prefix(r"\\?\").unwrap_or(&path_str);
-    let mut wide: Vec<u16> = clean.encode_utf16().collect();
-    wide.push(0);
-    wide.push(0);
+/// Paths as `CF_HDROP` lists them: each ends with a zero, and the list with one more.
+pub fn hdrop_list(files: &[PathBuf]) -> Vec<u16> {
+    let mut list = Vec::new();
+    for file in files {
+        let abs = std::fs::canonicalize(file).unwrap_or_else(|_| file.clone());
+        let path = abs.to_string_lossy();
+        list.extend(path.strip_prefix(r"\\?\").unwrap_or(&path).encode_utf16());
+        list.push(0);
+    }
+    list.push(0);
+    list
+}
 
+/// Files as `CF_HDROP`, the way the clipboard and dragging both want them.
+pub fn files_in_memory(files: &[PathBuf]) -> Result<HGLOBAL, String> {
     let header = DROPFILES {
         pFiles: std::mem::size_of::<DROPFILES>() as u32,
         fWide: true.into(),
         ..Default::default()
     };
-    set_clipboard(u32::from(CF_HDROP.0), Some(header), &wide)
+    in_memory(Some(header), &hdrop_list(files))
+}
+
+/// Copies files to the Windows clipboard as `CF_HDROP` so the user can Ctrl+V directly into
+/// Discord, Slack, or Explorer.
+pub fn copy_files_to_clipboard(files: &[PathBuf]) -> Result<(), String> {
+    set_clipboard(u32::from(CF_HDROP.0), files_in_memory(files)?)
 }
 
 /// Copies plain text to the Windows clipboard.
 pub fn copy_text_to_clipboard(text: &str) -> Result<(), String> {
     let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
-    set_clipboard(u32::from(CF_UNICODETEXT.0), None, &wide)
+    set_clipboard(u32::from(CF_UNICODETEXT.0), in_memory(None, &wide)?)
 }
 
-fn set_clipboard(format: u32, header: Option<DROPFILES>, wide: &[u16]) -> Result<(), String> {
+/// Memory that Windows can pass on to other programs.
+fn in_memory(header: Option<DROPFILES>, wide: &[u16]) -> Result<HGLOBAL, String> {
     let header_size = header.map_or(0, |_| std::mem::size_of::<DROPFILES>());
     let total_bytes = header_size + wide.len() * 2;
+    unsafe {
+        let hglobal =
+            GlobalAlloc(GMEM_MOVEABLE, total_bytes).map_err(|e| format!("GlobalAlloc failed: {e}"))?;
+        let ptr = GlobalLock(hglobal);
+        if ptr.is_null() {
+            let _ = GlobalFree(hglobal);
+            return Err("GlobalLock returned null".into());
+        }
+        if let Some(header) = header {
+            std::ptr::write(ptr.cast::<DROPFILES>(), header);
+        }
+        let dest_wide = ptr.cast::<u8>().add(header_size).cast::<u16>();
+        std::ptr::copy_nonoverlapping(wide.as_ptr(), dest_wide, wide.len());
+        let _ = GlobalUnlock(hglobal);
+        Ok(hglobal)
+    }
+}
 
+/// Puts `memory` on the clipboard, which owns it from then on.
+fn set_clipboard(format: u32, memory: HGLOBAL) -> Result<(), String> {
     unsafe {
         // Another app may be holding the clipboard for a moment.
         let mut opened = OpenClipboard(None);
@@ -150,33 +181,17 @@ fn set_clipboard(format: u32, header: Option<DROPFILES>, wide: &[u16]) -> Result
             std::thread::sleep(std::time::Duration::from_millis(30));
             opened = OpenClipboard(None);
         }
-        opened.map_err(|e| format!("OpenClipboard failed: {e}"))?;
-        let _ = EmptyClipboard();
-
-        let hglobal = GlobalAlloc(GMEM_MOVEABLE, total_bytes).map_err(|e| {
+        let result = opened.map_err(|e| format!("OpenClipboard failed: {e}")).and_then(|()| {
+            let _ = EmptyClipboard();
+            let set = SetClipboardData(format, HANDLE(memory.0));
             let _ = CloseClipboard();
-            format!("GlobalAlloc failed: {e}")
-        })?;
-
-        let ptr = GlobalLock(hglobal);
-        if ptr.is_null() {
-            let _ = CloseClipboard();
-            return Err("GlobalLock returned null".into());
+            set.map(drop).map_err(|e| format!("SetClipboardData failed: {e}"))
+        });
+        if result.is_err() {
+            let _ = GlobalFree(memory);
         }
-
-        if let Some(header) = header {
-            std::ptr::write(ptr.cast::<DROPFILES>(), header);
-        }
-        let dest_wide = ptr.cast::<u8>().add(header_size).cast::<u16>();
-        std::ptr::copy_nonoverlapping(wide.as_ptr(), dest_wide, wide.len());
-        let _ = GlobalUnlock(hglobal);
-
-        let res = SetClipboardData(format, HANDLE(hglobal.0));
-        let _ = CloseClipboard();
-        res.map_err(|e| format!("SetClipboardData failed: {e}"))?;
+        result
     }
-
-    Ok(())
 }
 
 /// Opens Windows Explorer with `path` selected using Win32 `SHOpenFolderAndSelectItems`

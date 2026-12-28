@@ -1,7 +1,7 @@
 use metal_core::models::{AudioTrack, ExportTarget};
 use metal_ui::audio_player::TrackMixer;
 use metal_ui::views::prep_share::SharePlatform;
-use metal_ui::win_shell::{copy_file_to_clipboard_hdrop, open_url, validate_https_url};
+use metal_ui::win_shell::{hdrop_list, open_url, validate_https_url};
 use tempfile::tempdir;
 
 #[test]
@@ -29,11 +29,10 @@ fn mixer_applies_each_tracks_volume_and_mute() {
 }
 
 #[test]
-fn clipboard_hdrop_succeeds_for_local_file() {
-    let dir = tempdir().unwrap();
-    let f = dir.path().join("sample.mp4");
-    std::fs::write(&f, b"mp4bytes").unwrap();
-    copy_file_to_clipboard_hdrop(&f).unwrap();
+fn copied_files_are_listed_the_way_other_programs_read_them() {
+    let files = [r"Z:\gone\1v5, ace é.mp4".into(), r"\\?\Z:\gone\two.mp4".into()];
+    let list = String::from_utf16(&hdrop_list(&files)).unwrap();
+    assert_eq!(list, "Z:\\gone\\1v5, ace é.mp4\0Z:\\gone\\two.mp4\0\0");
 }
 
 #[test]

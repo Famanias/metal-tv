@@ -97,6 +97,9 @@ fn main() -> eframe::Result<()> {
                 let on_drive = screen.strip_suffix("-drive");
                 let screen = on_drive.unwrap_or(screen);
                 app.mixer.quiet.store(true, std::sync::atomic::Ordering::Relaxed);
+                // These run off the screen while the real mouse is busy elsewhere.
+                app.jobs.desktop.over_another_window = || false;
+                app.jobs.desktop.drag_files = |_| {};
                 match screen {
                     "empty" => {
                         app.clips.clear();
@@ -179,18 +182,22 @@ fn main() -> eframe::Result<()> {
                             ..Default::default()
                         }));
                     }
-                    "library-list" | "library-filter" | "storage" | "delete" | "rename" | "quit" => {
+                    "library-list" | "library-selected" | "library-selected-list" | "library-filter" | "storage" | "delete" | "rename" | "quit" => {
                         if app.clips.is_empty() {
                             let _ = seed_qa_clips(&app.config.clips_dir);
                             app.refresh_library();
                         }
-                        app.filter.grid_mode = screen != "library-list";
+                        app.filter.grid_mode = !screen.ends_with("-list");
                         if screen == "library-filter" {
                             app.filter.drive = DriveFilter::There;
                             cc.egui_ctx.memory_mut(|m| m.open_popup(egui::Id::new(DRIVE_FILTER_MENU)));
                         }
                         app.show_storage_modal = screen == "storage";
                         app.ask_quit = screen == "quit";
+                        if screen.starts_with("library-selected") {
+                            let some: Vec<_> = app.clips.iter().skip(1).step_by(2).take(4).collect();
+                            app.filter.selection.all(&some);
+                        }
                         if let Some(clip) = app.clips.first().filter(|_| screen == "rename") {
                             app.renaming = Some(Renaming::new(clip.id.clone(), clip.title.clone()));
                         }

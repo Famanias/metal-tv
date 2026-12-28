@@ -4,16 +4,16 @@ use crate::widgets::{dialog_title, hint, modal, secondary_button, section_label,
 use egui::{vec2, Align, Key, Layout, Margin, RichText, TextEdit, TextWrapMode};
 use metal_core::models::ClipMetadata;
 
-/// A clip being added to an album from the library.
+/// Clips being added to an album from the library.
 pub struct AddingToAlbum {
-    pub clip_id: String,
+    pub clip_ids: Vec<String>,
     name: String,
     opened: bool,
 }
 
 impl AddingToAlbum {
-    pub fn new(clip_id: String) -> Self {
-        Self { clip_id, name: String::new(), opened: false }
+    pub fn new(clip_ids: Vec<String>) -> Self {
+        Self { clip_ids, name: String::new(), opened: false }
     }
 }
 
@@ -26,13 +26,17 @@ pub enum AlbumAction {
 
 pub fn show_album_modal(
     ctx: &egui::Context,
-    clip: &ClipMetadata,
+    picked: &[ClipMetadata],
     clips: &[ClipMetadata],
     adding: &mut AddingToAlbum,
 ) -> AlbumAction {
     let (action, dismissed) = modal(ctx, "album_modal", 380.0, |ui| {
         let mut action = AlbumAction::None;
-        dialog_title(ui, "Add to album");
+        let title = match picked.len() {
+            1 => "Add to album".to_owned(),
+            n => format!("Add {n} clips to album"),
+        };
+        dialog_title(ui, &title);
         ui.add_space(6.0);
         let field = ui.add(
             TextEdit::singleline(&mut adding.name)
@@ -51,7 +55,7 @@ pub fn show_album_modal(
 
         let (inside, others): (Vec<String>, Vec<String>) = albums(clips)
             .into_iter()
-            .partition(|name| clip.tags.iter().any(|t| same_tag(t, name)));
+            .partition(|name| picked.iter().all(|c| c.tags.iter().any(|t| same_tag(t, name))));
         if !others.is_empty() {
             ui.add_space(6.0);
             section_label(ui, "YOUR ALBUMS");

@@ -7,7 +7,7 @@ use crate::views::library::{search_box, ClipTypeFilter, LibraryFilterState, SEAR
 use crate::views::settings::target_menu;
 use crate::widgets::{fit_text, paint_fade, paint_focus, paint_text_left, status_pill, Button, ButtonKind};
 use egui::{
-    popup_above_or_below_widget, vec2, AboveOrBelow, Align, Color32, FontId, Key, Layout,
+    popup_above_or_below_widget, vec2, AboveOrBelow, Align, Color32, FontId, Key, Layout, Modifiers,
     PopupCloseBehavior, Rect, ScrollArea, Sense, TextWrapMode, Ui, UiBuilder, WidgetInfo, WidgetType,
 };
 use metal_core::models::{CaptureSource, CaptureState, CaptureStatus, CaptureTargets, WebcamStatus};
@@ -229,6 +229,11 @@ fn tab(ui: &mut Ui, label: &str, active: bool, quiet: Color32) -> bool {
 
 /// The search field, or the icon that opens it.
 fn search(ui: &mut Ui, filter: &mut LibraryFilterState, color: Color32) {
+    let dialog = ui.memory(|m| m.top_modal_layer().is_some());
+    if !dialog && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::F)) {
+        filter.searching = true;
+        ui.memory_mut(|m| m.request_focus(egui::Id::new(SEARCH_FIELD)));
+    }
     if !filter.searching && filter.search_query.is_empty() {
         if ghost_icon_button(ui, VectorIcon::Search, 28.0, color, BG_HOVER, "Search").clicked() {
             filter.searching = true;
@@ -239,7 +244,8 @@ fn search(ui: &mut Ui, filter: &mut LibraryFilterState, color: Color32) {
     let field = search_box(ui, &mut filter.search_query, (ui.available_width() - 40.0).clamp(120.0, 260.0));
     if field.lost_focus() {
         filter.searching = false;
-        if ui.input(|i| i.key_pressed(Key::Escape)) {
+        // Taken, so it doesn't also clear the selection.
+        if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
             filter.search_query.clear();
         }
     }

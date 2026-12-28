@@ -1,6 +1,8 @@
 pub mod add_clip_modal;
 pub mod blur;
 pub mod album_modal;
+pub mod album_strip;
+pub mod clip_rows;
 pub mod delete_modal;
 pub mod details;
 pub mod drive_card;
@@ -12,6 +14,7 @@ pub mod jobs;
 pub mod library;
 pub mod prep_share;
 pub mod rename_modal;
+pub mod selection;
 pub mod settings;
 pub mod share_settings;
 pub mod storage_modal;

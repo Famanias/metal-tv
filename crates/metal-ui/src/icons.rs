@@ -53,6 +53,8 @@ pub enum VectorIcon {
     Picture,
     Clock,
     Warning,
+    Check,
+    Sort,
 }
 
 /// The app's icon.
@@ -135,6 +137,12 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: VectorIcon, color: 
         VectorIcon::Restore => {
             boxed(4.0, 8.0, 16.0, 20.0, 1.5);
             path(&[(8.0, 8.0), (8.0, 4.0), (20.0, 4.0), (20.0, 16.0), (16.0, 16.0)]);
+        }
+        VectorIcon::Check => path(&[(4.0, 12.5), (9.5, 18.0), (20.0, 6.5)]),
+        VectorIcon::Sort => {
+            path(&[(4.0, 6.0), (20.0, 6.0)]);
+            path(&[(4.0, 12.0), (15.0, 12.0)]);
+            path(&[(4.0, 18.0), (10.0, 18.0)]);
         }
         VectorIcon::Minimize => path(&[(5.0, 12.0), (19.0, 12.0)]),
         VectorIcon::SettingsGear => {
