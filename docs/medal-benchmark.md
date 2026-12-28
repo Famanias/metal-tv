@@ -91,7 +91,7 @@ Metal TV's defaults come from `crates/metal-core/src/config.rs`. Medal's names c
 
 ### Check the measuring script
 
-The script was written without a Windows PC at hand and **hasn't been run yet**, so try it before relying on it.
+Every part of the script was tried on GitHub's Windows machine, with a test video as the game and a stand-in for Medal. That machine has no graphics card, so it **hasn't been tried with a real game, Medal, or hardware encoding**. Do that before relying on it.
 
 1. Right-click Start, open **Terminal (Admin)** and type:
 
