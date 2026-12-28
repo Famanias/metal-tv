@@ -1,9 +1,10 @@
 use metal_core::config::ToastCorner;
+use metal_ffmpeg::import::VIDEO_TYPES;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
-use windows::core::{w, PCWSTR};
+use windows::core::{w, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{
     CloseHandle, GetLastError, BOOL, ERROR_CANCELLED, HANDLE, HWND, RPC_E_CHANGED_MODE,
 };
@@ -30,8 +31,9 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::Shell::{
     FileOpenDialog, IFileOpenDialog, ILCreateFromPathW, IShellItem, SHCreateItemFromParsingName,
     SHOpenFolderAndSelectItems, ShellExecuteW, DROPFILES, FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR,
-    FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
+    FOS_ALLOWMULTISELECT, FOS_FILEMUSTEXIST, FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
 };
+use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowW, SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL,
 };
@@ -217,9 +219,20 @@ pub fn open_url(url: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Opens a native Windows folder picker (`IFileOpenDialog` with `FOS_PICKFOLDERS`).
-/// Returns `Ok(None)` if the user cancels the dialog.
+/// Lets the user pick a folder in Windows' own dialog. `Ok(None)` if they cancel.
 pub fn pick_folder_dialog(initial_dir: Option<&Path>) -> Result<Option<PathBuf>, String> {
+    let picked = open_dialog("Select Metal TV Clip Storage Folder", initial_dir, None)?;
+    Ok(picked.into_iter().next())
+}
+
+/// Lets the user pick videos. Empty if they cancel.
+pub fn pick_videos_dialog() -> Result<Vec<PathBuf>, String> {
+    let types = VIDEO_TYPES.map(|t| format!("*.{t}")).join(";");
+    open_dialog("Import videos", None, Some(&types))
+}
+
+/// Windows' dialog for a folder, or for any number of files of these `types`.
+fn open_dialog(title: &str, initial_dir: Option<&Path>, types: Option<&str>) -> Result<Vec<PathBuf>, String> {
     unsafe {
         let coinit = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let should_uninit = if coinit.is_ok() {
@@ -244,18 +257,19 @@ pub fn pick_folder_dialog(initial_dir: Option<&Path>) -> Result<Option<PathBuf>,
             CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)
                 .map_err(|e| format!("Failed to create FileOpenDialog: {e}"))?;
 
+        let kind = if types.is_some() { FOS_ALLOWMULTISELECT | FOS_FILEMUSTEXIST } else { FOS_PICKFOLDERS };
         let opts = dialog
             .GetOptions()
             .map_err(|e| format!("GetOptions failed: {e}"))?;
         dialog
-            .SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR)
+            .SetOptions(opts | kind | FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR)
             .map_err(|e| format!("SetOptions failed: {e}"))?;
 
-        let title: Vec<u16> = "Select Metal TV Clip Storage Folder"
-            .encode_utf16()
-            .chain(std::iter::once(0))
-            .collect();
-        let _ = dialog.SetTitle(PCWSTR(title.as_ptr()));
+        let _ = dialog.SetTitle(&HSTRING::from(title));
+        if let Some(types) = types.map(HSTRING::from) {
+            let videos = COMDLG_FILTERSPEC { pszName: w!("Videos"), pszSpec: PCWSTR(types.as_ptr()) };
+            let _ = dialog.SetFileTypes(&[videos]);
+        }
 
         if let Some(dir) = initial_dir.filter(|p| p.exists()) {
             let clean = dir.to_string_lossy();
@@ -274,23 +288,23 @@ pub fn pick_folder_dialog(initial_dir: Option<&Path>) -> Result<Option<PathBuf>,
 
         if let Err(err) = dialog.Show(None) {
             if err.code() == ERROR_CANCELLED.to_hresult() {
-                return Ok(None);
+                return Ok(Vec::new());
             }
             return Err(format!("Folder picker failed: {err}"));
         }
 
-        let item = dialog
-            .GetResult()
-            .map_err(|e| format!("GetResult failed: {e}"))?;
-        let raw_name = item
-            .GetDisplayName(SIGDN_FILESYSPATH)
-            .map_err(|e| format!("GetDisplayName failed: {e}"))?;
-        let path_string = raw_name
-            .to_string()
-            .map_err(|e| format!("Invalid UTF-16 path: {e}"))?;
-        CoTaskMemFree(Some(raw_name.as_ptr().cast()));
-
-        Ok(Some(PathBuf::from(path_string)))
+        let items = dialog.GetResults().map_err(|e| format!("GetResults failed: {e}"))?;
+        let count = items.GetCount().map_err(|e| format!("GetCount failed: {e}"))?;
+        let path = |i| {
+            let item = items.GetItemAt(i).map_err(|e| format!("GetItemAt failed: {e}"))?;
+            let raw_name = item
+                .GetDisplayName(SIGDN_FILESYSPATH)
+                .map_err(|e| format!("GetDisplayName failed: {e}"))?;
+            let name = raw_name.to_string().map_err(|e| format!("Invalid UTF-16 path: {e}"));
+            CoTaskMemFree(Some(raw_name.as_ptr().cast()));
+            name.map(PathBuf::from)
+        };
+        (0..count).map(path).collect()
     }
 }
 

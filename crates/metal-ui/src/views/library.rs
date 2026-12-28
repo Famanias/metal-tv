@@ -90,6 +90,7 @@ pub enum LibraryAction {
     UploadToDrive(String),
     Delete(String),
     OpenStorageModal,
+    Import,
 }
 
 /// Loads and caches local thumbnail JPEG/PNG files directly via `image::open` into `egui::TextureHandle`
@@ -353,6 +354,8 @@ fn show_filter_controls(
     }
 }
 
+pub const IMPORT: &str = "Import videos";
+
 /// The line of small text between the big picture and the clips.
 fn show_filter_line(
     ui: &mut Ui,
@@ -374,6 +377,9 @@ fn show_filter_line(
         }
         if view(ui, VectorIcon::Grid, filter.grid_mode, "Grid view") {
             filter.grid_mode = true;
+        }
+        if view(ui, VectorIcon::Plus, true, IMPORT) {
+            action = LibraryAction::Import;
         }
         if storage_meter(ui, totals, shown).clicked() {
             action = LibraryAction::OpenStorageModal;

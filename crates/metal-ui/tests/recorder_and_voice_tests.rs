@@ -5,7 +5,8 @@ use metal_core::models::{
 };
 use metal_daemon::ipc_server::run_ipc_server;
 use metal_ui::ipc_client::{
-    replace_mismatched_recorder, replace_other_version, shut_down_recorder, DaemonIpcClient,
+    replace_mismatched_recorder, replace_other_version, shut_down_recorder, BackgroundDaemonClient,
+    DaemonIpcClient,
 };
 use metal_ui::theme::{apply_theme, ACCENT_AMBER, STATUS_DANGER, STATUS_LIVE};
 use metal_ui::views::elevation_bar::show_elevation_bar;
@@ -403,4 +404,47 @@ fn teaching_a_voice_ends_with_something_to_save() {
     assert_eq!(VoicePrint::load(&path).unwrap(), Some(voice));
     tester.reset();
     assert_eq!(tester.poll_snapshot().lesson, None);
+}
+
+#[test]
+fn a_new_clip_wakes_the_window_at_once() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    let pipe = format!(r"\\.\pipe\metal-tv-test-{}", uuid::Uuid::new_v4().simple());
+    let clips = Arc::new(AtomicU64::new(0));
+    let (name, saved) = (pipe.clone(), Arc::clone(&clips));
+    std::thread::spawn(move || {
+        run_ipc_server(&name, Arc::default(), |req| match req {
+            IpcRequest::Ping => IpcResponse::Pong { version: env!("CARGO_PKG_VERSION").into() },
+            _ => IpcResponse::Status {
+                status: Box::new(CaptureStatus {
+                    library_version: saved.load(Ordering::SeqCst),
+                    ..CaptureStatus::default()
+                }),
+            },
+        })
+    });
+    let window = egui::Context::default();
+    let (woken, wakes) = std::sync::mpsc::channel();
+    window.set_request_repaint_callback(move |_| {
+        let _ = woken.send(());
+    });
+    let ipc = BackgroundDaemonClient::spawn(pipe, || Ok(()));
+    ipc.wake(&window);
+    let start = Instant::now();
+    while !ipc.snapshot().0 {
+        assert!(start.elapsed().as_secs() < 10, "never connected");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    std::thread::sleep(Duration::from_millis(700));
+    assert!(wakes.try_recv().is_err(), "nothing new, so the window sleeps");
+
+    clips.store(1, Ordering::SeqCst);
+    let saved_at = Instant::now();
+    wakes.recv_timeout(Duration::from_secs(5)).expect("the window was never woken");
+    println!("woken after {} ms", saved_at.elapsed().as_millis());
+    assert_eq!(ipc.snapshot().1.library_version, 1);
+    assert!(saved_at.elapsed() < Duration::from_millis(1500));
 }

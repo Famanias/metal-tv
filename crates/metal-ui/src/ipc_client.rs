@@ -122,6 +122,8 @@ struct SharedDaemonState {
     status: CaptureStatus,
     targets: CaptureTargets,
     targets_version: u64,
+    /// The window to redraw when there's a new clip. It sleeps while nothing happens in it.
+    window: Option<egui::Context>,
 }
 
 /// What the recorder answered, or why it couldn't be reached.
@@ -149,6 +151,7 @@ impl BackgroundDaemonClient {
                 status: CaptureStatus::default(),
                 targets: CaptureTargets::default(),
                 targets_version: 0,
+                window: None,
             })),
             tx: None,
         }
@@ -174,6 +177,7 @@ impl BackgroundDaemonClient {
             status: CaptureStatus::default(),
             targets: CaptureTargets::default(),
             targets_version: 0,
+            window: None,
         }));
         let state_bg = Arc::clone(&state);
         let (tx, rx) = mpsc::channel::<(IpcRequest, Option<Sender<Answer>>)>();
@@ -211,10 +215,7 @@ impl BackgroundDaemonClient {
                 // Poll status in background
                 match client.send(&IpcRequest::GetStatus) {
                     Ok(IpcResponse::Status { status }) => {
-                        if let Ok(mut guard) = state_bg.lock() {
-                            guard.online = true;
-                            guard.status = *status;
-                        }
+                        Self::apply_response(&state_bg, IpcResponse::Status { status });
                         if untold.get() {
                             pass_on(IpcRequest::DriveChanged, None);
                         }
@@ -233,8 +234,8 @@ impl BackgroundDaemonClient {
                     }
                 }
 
-                // Wait up to 2s, waking immediately if a command arrives
-                match rx.recv_timeout(Duration::from_secs(2)) {
+                // Asking takes about a millisecond, and a new clip should show at once.
+                match rx.recv_timeout(Duration::from_millis(300)) {
                     Ok((req, reply)) => pass_on(req, reply),
                     Err(mpsc::RecvTimeoutError::Timeout) => {}
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -251,9 +252,16 @@ impl BackgroundDaemonClient {
     fn apply_response(state_bg: &Arc<Mutex<SharedDaemonState>>, resp: IpcResponse) {
         match resp {
             IpcResponse::Status { status } => {
+                let mut window = None;
                 if let Ok(mut guard) = state_bg.lock() {
+                    if guard.status.library_version != status.library_version {
+                        window = guard.window.clone();
+                    }
                     guard.online = true;
                     guard.status = *status;
+                }
+                if let Some(window) = window {
+                    window.request_repaint();
                 }
             }
             IpcResponse::Targets { targets } => {
@@ -264,6 +272,13 @@ impl BackgroundDaemonClient {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Redraws this window as soon as there's a new clip.
+    pub fn wake(&self, window: &egui::Context) {
+        if let Ok(mut guard) = self.state.lock() {
+            guard.window.get_or_insert_with(|| window.clone());
         }
     }
 

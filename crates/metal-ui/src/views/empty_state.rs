@@ -9,7 +9,7 @@ use egui::{pos2, vec2, FontId, Rect, Sense, Shape, Ui, WidgetInfo, WidgetType};
 pub enum EmptyStateAction {
     None,
     PickSource,
-    OpenFolder,
+    Import,
 }
 
 /// Larger letters than this would make the font's texture take tens of megabytes, so on a large
@@ -70,10 +70,10 @@ pub fn show_empty_state(ui: &mut Ui, clip_hotkey: &str) -> (EmptyStateAction, eg
 
     let mut action = EmptyStateAction::None;
     let (right, y) = (area.right() - margin, area.bottom() - margin - 4.0);
-    let tip = "Shows your clips folder. Videos you put in it show up here.";
-    let (left, open) = text_button(ui, right, y, "Add clips you already have", tip);
+    let tip = "Copies videos into your library. You can also drag them into this window.";
+    let (left, open) = text_button(ui, right, y, "Import videos you already have", tip);
     if open {
-        action = EmptyStateAction::OpenFolder;
+        action = EmptyStateAction::Import;
     }
     if text_button(ui, left - 28.0, y, "Choose what to record", "Opens the settings").1 {
         action = EmptyStateAction::PickSource;

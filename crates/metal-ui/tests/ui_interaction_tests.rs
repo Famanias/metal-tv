@@ -1499,3 +1499,28 @@ fn the_webcam_icon_shows_only_while_it_is_on_and_still_moves_the_window() {
     }
     assert!(sent.contains(&ViewportCommand::StartDrag), "{sent:?}");
 }
+
+#[test]
+fn videos_can_be_dropped_on_any_page() {
+    let (dir, elsewhere) = (tempdir().unwrap(), tempdir().unwrap());
+    let video = elsewhere.path().join("ace.MP4");
+    std::fs::write(&video, "not really a video").unwrap();
+    let mut app = MetalApp::new(Some(dir.path().to_path_buf()));
+    app.route = ActiveRoute::Settings;
+    let ctx = egui::Context::default();
+    apply_theme(&ctx);
+    let mut frame = |input: RawInput| {
+        let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1280.0, 760.0)));
+        let out = ctx.run(RawInput { screen_rect, ..input }, |c| app.render_ui(c));
+        let shown = out.shapes.iter().any(|s| {
+            matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "DROP TO IMPORT")
+        });
+        (shown, app.jobs.list().into_iter().map(|j| j.title).collect::<Vec<_>>())
+    };
+    assert_eq!(frame(RawInput::default()), (false, vec![]));
+    let over = egui::HoveredFile { path: Some(video.clone()), ..Default::default() };
+    assert_eq!(frame(RawInput { hovered_files: vec![over], ..Default::default() }), (true, vec![]));
+    let dropped = egui::DroppedFile { path: Some(video), ..Default::default() };
+    let input = RawInput { dropped_files: vec![dropped], ..Default::default() };
+    assert_eq!(frame(input), (false, vec!["ace".to_owned()]));
+}

@@ -4,6 +4,7 @@ pub mod animation;
 pub mod discovery;
 pub mod export;
 pub mod fmp4;
+pub mod import;
 pub mod job_object;
 pub mod pipeline;
 pub mod preview;

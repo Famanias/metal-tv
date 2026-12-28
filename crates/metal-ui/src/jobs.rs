@@ -9,7 +9,7 @@ use crate::win_shell::{
     copy_file_to_clipboard_hdrop, copy_text_to_clipboard, reveal_in_explorer, show_toast,
 };
 use metal_core::config::ToastCorner;
-use metal_core::edit::{total_duration, BlurBox, EditList, MadeFrom, Private, Segment};
+use metal_core::edit::{original_is_shareable, total_duration, BlurBox, EditList, MadeFrom, Private, Segment};
 use metal_core::library::FsLibraryStore;
 use metal_core::models::{AudioTrack, ClipMetadata, EncoderKind, ExportRequest, TrackKind};
 use metal_core::sanitize::resolve_unique_path;
@@ -18,6 +18,7 @@ use metal_core::traits::LibraryStore;
 use metal_ffmpeg::animation::{render_edit_animation, AnimationFormat};
 use metal_ffmpeg::discovery::discover_ffmpeg;
 use metal_ffmpeg::export::{run_export, ExportError, UNFINISHED};
+use metal_ffmpeg::import::import_video;
 use metal_ffmpeg::job_object::JobObject;
 use metal_ffmpeg::probe::{pick_best_encoder, probe_media};
 use std::path::{Path, PathBuf};
@@ -34,6 +35,8 @@ pub enum Then {
     Keep,
     CopyFile,
     Share(ShareConfig),
+    /// Not an export: a video from elsewhere is copied into the library. It's the only segment.
+    Import,
 }
 
 #[derive(Debug, Clone)]
@@ -325,6 +328,11 @@ impl JobQueue {
             self.with_job(id, |job| job.state = JobState::Running { doing, fraction });
             !cancel.load(Ordering::Relaxed)
         };
+        if work.then == Then::Import {
+            import(work, |fraction| progress("Importing".into(), fraction))?;
+            self.lock().exports_made += 1;
+            return Ok(JobState::Done { message: "Added to your library".into(), link: None });
+        }
         let reusable = |e: &Export| e.file.is_file() && check_may_leave(e).is_ok();
         let export = match exported.filter(reusable) {
             Some(export) => export,
@@ -366,6 +374,39 @@ impl JobQueue {
         };
         done(message, Some(shared.link))
     }
+}
+
+/// Copies the video into the library and lists it there. The original stays where it is.
+fn import(work: &ExportJob, on_progress: impl Fn(f32) -> bool) -> Result<(), SendError> {
+    let failed = SendError::Failed;
+    let source = &work.clip.file_path;
+    if !original_is_shareable(source) {
+        // The note of what's hidden doesn't come along, so the copy would show it.
+        let why = "Parts of this clip are hidden or muted. Export it first, then import the export.";
+        return Err(failed(why.into()));
+    }
+    let paths = discover_ffmpeg().map_err(|e| failed(e.to_string()))?;
+    let job = JobObject::new().map_err(|e| failed(e.to_string()))?;
+    let folder = work.library.join(FsLibraryStore::IMPORTS_DIR);
+    let file = resolve_unique_path(&folder, &work.clip.title, "mp4");
+    let encoder = || match work.encoder_checked {
+        true => work.request.encoder,
+        false => pick_best_encoder(&paths, work.encoder_override),
+    };
+    import_video(&paths, &job, source, &file, encoder, &mut |p| on_progress(p.fraction)).map_err(|e| match e {
+        ExportError::Cancelled => SendError::Cancelled,
+        ExportError::Failed(_) => failed("This video can't be converted.".into()),
+        ExportError::Probe(_) => failed("This file isn't a video that can be read.".into()),
+        e => failed(format!("Import failed: {e}")),
+    })?;
+    let mut listed = ClipMetadata { created_at: chrono::Utc::now(), file_path: file.clone(), ..work.clip.clone() };
+    if let Ok(probe) = probe_media(&paths, &file) {
+        (listed.width, listed.height, listed.fps) = (probe.width, probe.height, probe.fps);
+        listed.duration_secs = probe.duration_secs;
+        listed.tracks = probe.tracks;
+    }
+    let _ = FsLibraryStore::new(work.library.clone()).save_sidecar(&listed);
+    Ok(())
 }
 
 /// The saved edit of each of these videos. An error if one can't be read, because there's no

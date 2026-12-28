@@ -169,6 +169,9 @@ impl FsLibraryStore {
     /// Exported copies live in this folder inside the library.
     pub const EXPORTS_DIR: &'static str = "exports";
 
+    /// Videos brought in from elsewhere. The library shows it like a game's folder.
+    pub const IMPORTS_DIR: &'static str = "Imported";
+
     pub fn is_export(video_path: &Path) -> bool {
         video_path
             .parent()

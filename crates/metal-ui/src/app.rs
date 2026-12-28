@@ -10,7 +10,7 @@ use crate::recycle::recycle;
 use crate::share::check_setup;
 use crate::share::secrets::{Secret, SecretStore};
 use crate::startup::{is_hidden, set_launch_on_startup, WindowMemory};
-use crate::theme::{load_script_fonts, BG_CANVAS};
+use crate::theme::{load_script_fonts, poster, BG_CANVAS, TEXT_PRIMARY};
 use crate::tray::{TrayCommand, TrayHandle};
 use crate::views::add_clip_modal::{show_add_clip_modal, AddClipAction};
 use crate::views::album_modal::{show_album_modal, AddingToAlbum, AlbumAction};
@@ -34,7 +34,7 @@ use crate::views::titlebar::{show_status, show_titlebar, Recorder, TitlebarActio
 use crate::views::update_bar::{show_update_bar, UpdateBarAction};
 use crate::views::viewer::{clip_picture, show_viewer, ViewerAction, ViewerState};
 use crate::win_shell::{
-    copy_text_to_clipboard, launch_elevated_self, open_url, pick_folder_dialog,
+    copy_text_to_clipboard, launch_elevated_self, open_url, pick_folder_dialog, pick_videos_dialog,
     reveal_in_explorer, spawn_sibling_daemon,
 };
 use crate::window_resize::handle_window_resize;
@@ -43,16 +43,17 @@ use metal_core::config::{default_config_path, AppConfig};
 use metal_core::voice_match::print_path;
 use metal_core::edit::{
     blur_presets_path, load_blur_presets, original_is_shareable, save_blur_presets, BlurPreset,
-    EditList,
+    EditList, FrameShape,
 };
 use metal_core::hotkeys::key_problem;
 use metal_core::ipc::IpcRequest;
 use metal_core::library::{protected_bytes, FsLibraryStore};
-use metal_core::models::{CaptureStatus, ClipMetadata, ExportRequest};
+use metal_core::models::{CaptureStatus, ClipMetadata, ExportRequest, ExportTarget};
 use metal_core::share::ShareService;
 use metal_core::traits::LibraryStore;
 use metal_ffmpeg::animation::AnimationFormat;
 use metal_ffmpeg::discovery::discover_ffmpeg;
+use metal_ffmpeg::import::is_video;
 use metal_ffmpeg::job_object::JobObject;
 use metal_ffmpeg::probe::probe_media;
 use metal_ffmpeg::thumbnail::{drop_stale_thumbnail, generate_thumbnail};
@@ -157,6 +158,7 @@ pub struct MetalApp {
     quit_by: Option<Instant>,
     pub folder_picker_rx: Option<std::sync::mpsc::Receiver<Result<Option<PathBuf>, String>>>,
     pub folder_picker_hook: Option<FolderPickerHook>,
+    videos_rx: Option<std::sync::mpsc::Receiver<Result<Vec<PathBuf>, String>>>,
     pub mic_test: MicTester,
     pub mixer: Arc<TrackMixer>,
     pub tray: TrayHandle,
@@ -240,6 +242,7 @@ impl MetalApp {
             quit_by: None,
             folder_picker_rx: None,
             folder_picker_hook: None,
+            videos_rx: None,
             mic_test: MicTester::new(),
             mixer: TrackMixer::new(),
             tray,
@@ -652,6 +655,7 @@ impl MetalApp {
             }
             LibraryAction::Delete(id) => self.pending_delete = Some(id),
             LibraryAction::OpenStorageModal => self.show_storage_modal = true,
+            LibraryAction::Import => self.pick_videos(),
             LibraryAction::None => {}
         }
     }
@@ -840,6 +844,70 @@ impl MetalApp {
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
 
+    fn pick_videos(&mut self) {
+        if self.videos_rx.is_some() {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.videos_rx = Some(rx);
+        std::thread::spawn(move || drop(tx.send(pick_videos_dialog())));
+    }
+
+    /// Queues videos to be copied into the library.
+    pub fn import(&mut self, files: Vec<PathBuf>) {
+        let given = files.len();
+        let ours = |file: &PathBuf| file.starts_with(&self.config.clips_dir);
+        let (there, others): (Vec<_>, Vec<_>) = files.into_iter().partition(ours);
+        let videos: Vec<PathBuf> = others.into_iter().filter(|f| is_video(f)).collect();
+        self.notice = match given - videos.len() {
+            0 => None,
+            n if n == there.len() => Some("Videos in your clips folder are in your library already.".into()),
+            1 if given == 1 => Some("This file can't be imported. Only videos can.".into()),
+            n => Some(format!("{n} of {given} files weren't imported. Only videos from other folders can be.")),
+        };
+        for file in videos {
+            let title = file.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+            self.jobs.add(ExportJob {
+                clip: ClipMetadata {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    title,
+                    game: FsLibraryStore::IMPORTS_DIR.into(),
+                    file_path: file,
+                    ..ClipMetadata::default()
+                },
+                request: ExportRequest {
+                    segments: Vec::new(),
+                    output_path: PathBuf::new(),
+                    target: ExportTarget::Original,
+                    tracks: Vec::new(),
+                    frame: FrameShape::Original,
+                    blur: Vec::new(),
+                    encoder: self.status.encoder,
+                },
+                animation: None,
+                encoder_checked: self.daemon_online,
+                encoder_override: self.config.encoder_override,
+                library: self.config.clips_dir.clone(),
+                then: Then::Import,
+                toast: None,
+            });
+        }
+    }
+
+    /// Videos dragged from Explorer onto any page.
+    fn take_dropped(&mut self, ctx: &egui::Context) {
+        let (over, dropped) = ctx.input(|i| (!i.raw.hovered_files.is_empty(), i.raw.dropped_files.clone()));
+        if !dropped.is_empty() {
+            self.import(dropped.into_iter().filter_map(|f| f.path).collect());
+        } else if over {
+            let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::new("drop_videos"));
+            let (painter, screen) = (ctx.layer_painter(layer), ctx.screen_rect());
+            painter.rect_filled(screen, 0.0, egui::Color32::from_black_alpha(215));
+            let font = poster("DROP TO IMPORT", 64.0);
+            painter.text(screen.center(), egui::Align2::CENTER_CENTER, "DROP TO IMPORT", font, TEXT_PRIMARY);
+        }
+    }
+
     fn start_folder_picker(&mut self) {
         if let Some(hook) = self.folder_picker_hook.as_ref() {
             let res = hook(Some(self.config.clips_dir.as_path()));
@@ -896,7 +964,8 @@ impl MetalApp {
         self.ipc.send_async(IpcRequest::UpdateConfig { config: Box::new(config) });
     }
 
-    fn poll_daemon(&mut self) {
+    fn poll_daemon(&mut self, ctx: &egui::Context) {
+        self.ipc.wake(ctx);
         let (online, status) = self.ipc.snapshot();
         let source_changed = self.daemon_online != online
             || self.status.state != status.state
@@ -924,6 +993,14 @@ impl MetalApp {
             self.settings_ui.refreshing_targets = false;
             self.settings_ui.feedback_message =
                 Some("Daemon offline — start Metal TV daemon to list windows & monitors".into());
+        }
+
+        if let Some(picked) = self.videos_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.videos_rx = None;
+            match picked {
+                Ok(files) => self.import(files),
+                Err(e) => self.notice = Some(e),
+            }
         }
 
         if let Some(rx) = &self.folder_picker_rx {
@@ -1104,7 +1181,7 @@ impl MetalApp {
     }
 
     pub fn render_ui(&mut self, ctx: &egui::Context) {
-        self.poll_daemon();
+        self.poll_daemon(ctx);
         self.guard_quit(ctx);
         let jobs = self.jobs.list();
 
@@ -1167,6 +1244,7 @@ impl MetalApp {
             })
             .inner;
         self.apply_titlebar_action(ctx, action);
+        self.take_dropped(ctx);
 
         if let Some(action) = show_jobs_strip(ctx, &jobs, self.notice.as_deref()) {
             self.apply_job_action(action);
@@ -1239,10 +1317,7 @@ impl MetalApp {
                                 self.route = ActiveRoute::Settings;
                                 self.ipc.send_async(IpcRequest::ListTargets);
                             }
-                            EmptyStateAction::OpenFolder => {
-                                let _ = std::fs::create_dir_all(&self.config.clips_dir);
-                                self.notice = reveal_in_explorer(&self.config.clips_dir).err();
-                            }
+                            EmptyStateAction::Import => self.pick_videos(),
                             EmptyStateAction::None => {}
                         }
                         let corner = corner + egui::vec2(12.0, 17.0);
@@ -1742,7 +1817,7 @@ impl eframe::App for MetalApp {
             return;
         }
         // Without input egui stops repainting, and new clips or status changes wouldn't show.
-        let wait = match (self.reload_rx.is_some() || self.drive.is_adding(), self.jobs.busy()) {
+        let wait = match (self.reload_rx.is_some() || self.videos_rx.is_some() || self.drive.is_adding(), self.jobs.busy()) {
             (true, _) => 50,
             (_, true) => 150,
             _ => 1000,
