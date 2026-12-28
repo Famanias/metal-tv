@@ -1,0 +1,82 @@
+name: Medal bench smoke (temporary)
+on:
+  push:
+    branches: ['claude/project-thread-h6d06b']
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: choco install ffmpeg --version=8.1.2 --yes --no-progress
+      - name: Smoke
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Continue'
+          New-Item -ItemType Directory -Force C:\Bench\MetalTV, C:\Bench\app, C:\Bench\fake | Out-Null
+          Copy-Item docs\medal-benchmark.ps1 C:\Bench
+          gh release download v0.4.4 -R Famanias/metal-tv -p '*Portable.zip' -D C:\Bench\app
+          Expand-Archive (Get-Item C:\Bench\app\*.zip) C:\Bench\app
+          $ui = (Get-ChildItem C:\Bench\app -Recurse -Filter metal-ui.exe | Select-Object -First 1).FullName
+          "UI: $ui"
+          $rel = Invoke-RestMethod https://api.github.com/repos/GameTechDev/PresentMon/releases/latest -Headers @{ Authorization = "Bearer $env:GH_TOKEN" }
+          $a = $rel.assets | Where-Object { $_.name -match '^PresentMon-[\d.]+-x64\.exe$' } | Select-Object -First 1
+          "PresentMon asset: $($a.name)"
+          Invoke-WebRequest $a.browser_download_url -OutFile C:\Bench\PresentMon.exe -UseBasicParsing
+          $ff = (Get-ChildItem C:\ProgramData\chocolatey\lib\ffmpeg -Recurse -Filter ffplay.exe | Select-Object -First 1).FullName
+          Start-Process $ff '-hide_banner -loglevel error -f lavfi -i testsrc=size=1280x720:rate=60'
+          Start-Sleep 5
+          cd C:\Bench; function bench { powershell -ExecutionPolicy Bypass -File .\medal-benchmark.ps1 @args; "exit code $LASTEXITCODE" }
+          # Presses a key like a person would, and can write a stand-in clip in two steps after it.
+          $press = {
+              param($key, $first, $every, $times, $folder)
+              Add-Type -Namespace B -Name K -MemberDefinition '[DllImport("user32.dll")] public static extern void keybd_event(byte k, byte s, uint f, UIntPtr e);'
+              Start-Sleep $first
+              for ($i = 0; $i -lt $times; $i++) {
+                  [B.K]::keybd_event($key, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 80; [B.K]::keybd_event($key, 0, 2, [UIntPtr]::Zero)
+                  if ($folder) { Start-Sleep -Milliseconds 920; Set-Content "$folder\c$i.mp4" 'part'; Start-Sleep 1; Add-Content "$folder\c$i.mp4" 'rest' }
+                  Start-Sleep $every
+              }
+          }
+          '=== Run Baseline (warm-up, then twice)'
+          foreach ($note in 'warm-up', 'round 1', 'round 2') {
+              $j = Start-Job $press -ArgumentList 0x7A, 8, 0, 1, $null
+              bench -Mode Run -App Baseline -Game ffplay.exe -Seconds 15 -Note $note
+              Receive-Job $j -Wait
+          }
+          '=== Open MetalTV'
+          bench -Mode Open -App MetalTV -Exe $ui -Note again
+          Start-Sleep 5
+          Get-Process metal-ui, metal-daemon -ErrorAction SilentlyContinue | Format-Table Name, Id, MainWindowHandle, @{ n = 'PrivateMB'; e = { $_.PrivateMemorySize64 / 1MB } }
+          if (-not (Get-Process metal-daemon -ErrorAction SilentlyContinue)) { Start-Process (Join-Path (Split-Path $ui) metal-daemon.exe) -WindowStyle Hidden; Start-Sleep 5 }
+          '=== Baseline must refuse now'
+          bench -Mode Idle -App Baseline -Seconds 5
+          '=== Idle MetalTV'
+          bench -Mode Idle -App MetalTV -Seconds 15 -Note 'window open'
+          '=== Run MetalTV'
+          $j = Start-Job $press -ArgumentList 0x7A, 8, 0, 1, $null
+          bench -Mode Run -App MetalTV -Game ffplay.exe -Seconds 15 -Note 'round 1'
+          Receive-Job $j -Wait
+          '=== Save, with stand-in files finished about 2 s after the key'
+          $j = Start-Job $press -ArgumentList 0x77, 8, 70, 2, 'C:\Bench\MetalTV'
+          bench -Mode Save -App MetalTV -Folder C:\Bench\MetalTV -Times 2
+          Receive-Job $j -Wait
+          Get-Process metal-ui, metal-daemon -ErrorAction SilentlyContinue | Stop-Process -Force
+          '=== Stand-in for Medal'
+          Copy-Item (Split-Path $ff) C:\Bench\fake -Recurse
+          $fake = (Get-ChildItem C:\Bench\fake -Recurse -Filter ffplay.exe | Select-Object -First 1).FullName
+          Rename-Item $fake MedalEncoder.exe
+          Start-Process (Join-Path (Split-Path $fake) MedalEncoder.exe) '-hide_banner -loglevel error -f lavfi -i testsrc=size=640x360:rate=30'
+          Start-Sleep 5
+          bench -Mode Idle -App Medal -Seconds 15 -Note 'window open'
+          '=== Summary'
+          bench -Mode Summary
+          Get-Content C:\Bench\results\runs.csv
+          Get-Content (Get-Item C:\Bench\results\frames-*.csv)[0] -TotalCount 3
+          exit 0
