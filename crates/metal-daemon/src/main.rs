@@ -120,6 +120,8 @@ fn main() {
                     cfg_path = PathBuf::from(v);
                 }
             }
+            // Logs how long each step of capturing a frame takes. See docs/capture-timing.md.
+            "--time-capture" => metal_daemon::capture_timing::enable(),
             "--list-targets" => {
                 list_targets_only = true;
             }
