@@ -126,7 +126,7 @@ fn real_ffmpeg_probe_thumbnail_export_and_preview() {
         encoder: EncoderKind::CpuX264,
     };
     let mut saw_done = false;
-    run_export(&paths, &job, &req, |p| {
+    run_export(&paths, &job, &req, || req.encoder, |p| {
         if p.done {
             saw_done = true;
         }
@@ -141,7 +141,7 @@ fn real_ffmpeg_probe_thumbnail_export_and_preview() {
     let files = || std::fs::read_dir(dir.path()).unwrap().count();
     let before = files();
     let again = ExportRequest { output_path: dir.path().join("cancelled.mp4"), ..req };
-    let cancelled = run_export(&paths, &job, &again, |_| false);
+    let cancelled = run_export(&paths, &job, &again, || again.encoder, |_| false);
     assert!(matches!(cancelled, Err(metal_ffmpeg::export::ExportError::Cancelled)));
     assert_eq!(files(), before, "a cancelled export leaves nothing behind");
 
@@ -233,7 +233,7 @@ fn windows_encoder_makes_a_playable_export_within_the_size_limit() {
         blur: Vec::new(),
         encoder: EncoderKind::MediaFoundation,
     };
-    run_export(&paths, &job, &req, |_| true).unwrap();
+    run_export(&paths, &job, &req, || req.encoder, |_| true).unwrap();
 
     let probe = probe_media(&paths, &out).unwrap();
     assert!(probe.size_bytes < 2 * 1024 * 1024, "got {} bytes", probe.size_bytes);
@@ -358,7 +358,7 @@ fn an_export_that_came_out_too_large_is_not_left_behind_when_the_next_try_is_can
     };
     // Goes on until a finished try is there, and then cancels the next one.
     let mut too_large = false;
-    let result = run_export(&paths, &job, &req, |_| {
+    let result = run_export(&paths, &job, &req, || req.encoder, |_| {
         too_large |= out.exists();
         !too_large
     });

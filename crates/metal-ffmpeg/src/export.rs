@@ -67,11 +67,13 @@ impl Budget {
 
 /// Exports the parts of `req` as one video, with every track mixed into one. A single part at
 /// original quality keeps its picture untouched; anything else is encoded again.
+/// `encoder` is only asked for in that case, as finding one that works takes a while.
 /// `on_progress` returns `false` to cancel, which removes the unfinished file.
 pub fn run_export<F>(
     paths: &FfmpegPaths,
     job: &JobObject,
     req: &ExportRequest,
+    encoder: impl FnOnce() -> EncoderKind,
     mut on_progress: F,
 ) -> Result<(), ExportError>
 where
@@ -103,7 +105,7 @@ where
                     max_short: u32::MAX,
                     max_fps: u32::MAX,
                 };
-                encode_args(req, &sources, &budget)
+                encode_args(req, &sources, &budget, encoder())
             }
         };
         run_ffmpeg(paths, job, &args, &req.output_path, duration, &mut on_progress)?;
@@ -111,7 +113,7 @@ where
         return Ok(());
     };
 
-    let result = export_to_size(paths, job, req, &sources, duration, target_mb, &mut on_progress);
+    let result = export_to_size(paths, job, req, &sources, encoder(), target_mb, &mut on_progress);
     match result {
         Ok(()) => {
             on_progress(finished);
@@ -128,10 +130,11 @@ fn export_to_size(
     job: &JobObject,
     req: &ExportRequest,
     sources: &Sources,
-    duration: f64,
+    encoder: EncoderKind,
     target_mb: f64,
     on_progress: &mut impl FnMut(ExportProgress) -> bool,
 ) -> Result<(), ExportError> {
+    let duration = total_duration(&req.segments);
     let limit = target_mb * 1024.0 * 1024.0;
     let mut aim = limit;
     // Encoders can overshoot. Measure, and go again with less if that happened.
@@ -139,11 +142,11 @@ fn export_to_size(
         let mut budget = Budget::for_size(aim, duration).ok_or(ExportError::TooLong(target_mb))?;
         // Windows' encoder overshoots a low bitrate, by up to five times at 1080p60. At 720p it
         // stays within a few percent.
-        if req.encoder == EncoderKind::MediaFoundation {
+        if encoder == EncoderKind::MediaFoundation {
             budget.video_kbps = budget.video_kbps * 9 / 10;
             budget.max_short = budget.max_short.min(720);
         }
-        let args = encode_args(req, sources, &budget);
+        let args = encode_args(req, sources, &budget, encoder);
         run_ffmpeg(paths, job, &args, &req.output_path, duration, on_progress)?;
         let size = std::fs::metadata(&req.output_path)?.len() as f64;
         if size <= limit {
@@ -194,7 +197,12 @@ fn copy_args(req: &ExportRequest, sources: &Sources, duration: f64) -> Vec<Strin
     args
 }
 
-fn encode_args(req: &ExportRequest, sources: &Sources, budget: &Budget) -> Vec<String> {
+fn encode_args(
+    req: &ExportRequest,
+    sources: &Sources,
+    budget: &Budget,
+    encoder: EncoderKind,
+) -> Vec<String> {
     let fps = sources.max_fps().min(budget.max_fps);
     let out = sources.canvas(&req.segments, req.frame, budget.max_short);
     let (mut args, graph) = sources.graph(&req.segments, &req.tracks, req.frame, out, fps);
@@ -202,7 +210,7 @@ fn encode_args(req: &ExportRequest, sources: &Sources, budget: &Budget) -> Vec<S
     args.extend(["-filter_complex".into(), graph, "-map".into(), "[v]".into()]);
     args.extend([
         "-c:v".into(),
-        req.encoder.ffmpeg_encoder().into(),
+        encoder.ffmpeg_encoder().into(),
         "-pix_fmt".into(),
         "yuv420p".into(),
         "-b:v".into(),

@@ -109,7 +109,7 @@ impl Rig {
     }
 
     fn export(&self, req: &ExportRequest) -> Result<(), ExportError> {
-        run_export(&self.paths, &self.job, req, |_| true)
+        run_export(&self.paths, &self.job, req, || req.encoder, |_| true)
     }
 }
 
@@ -121,6 +121,15 @@ fn assert_near(found: &[f64], expected: &[f64]) {
     for (f, e) in found.iter().zip(expected) {
         assert!((f - e).abs() < 0.008, "{found:?} vs {expected:?}");
     }
+}
+
+#[test]
+fn an_export_that_copies_the_picture_looks_for_no_encoder() {
+    let rig = Rig::new();
+    let clip = rig.clip("a.mp4", "color=s=640x360:r=30", 2, &[GAME]);
+    let req = rig.request(vec![Segment::new(clip, 0.0, 2.0)]);
+    let encoder = || panic!("finding an encoder takes a while");
+    run_export(&rig.paths, &rig.job, &req, encoder, |_| true).unwrap();
 }
 
 #[test]
