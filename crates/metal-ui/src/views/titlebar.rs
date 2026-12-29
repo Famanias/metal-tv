@@ -339,7 +339,7 @@ pub fn show_titlebar(
 
     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
         let red = Color32::from_rgb(0xB4, 0x2B, 0x2B);
-        if ghost_icon_button(ui, VectorIcon::Close, 26.0, quiet, red, "Quit").clicked() {
+        if ghost_icon_button(ui, VectorIcon::Close, 26.0, quiet, red, "Close").clicked() {
             action = TitlebarAction::Close;
         }
         let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));

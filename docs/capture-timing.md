@@ -27,7 +27,7 @@
 
 ## Run it
 
-1. Close Metal TV with the X and **Confirm**. A recorder that's still running makes the new one exit at once.
+1. Right-click Metal TV's tray icon and click **Quit Metal TV**. A recorder that's still running makes the new one exit at once.
 2. In PowerShell, in a checkout that has this change, build the recorder into its own folder. The copy you normally use stays as it is.
 
    ```powershell

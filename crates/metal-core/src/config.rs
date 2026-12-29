@@ -139,6 +139,10 @@ pub struct AppConfig {
     pub storage_cap_gb: Option<u32>,
     pub custom_game_exes: HashMap<String, String>,
     pub launch_on_startup: bool,
+    /// The window's X quits the app and the recorder. Otherwise it hides the window in the tray.
+    pub close_quits: bool,
+    /// The notice that the app goes on in the tray was shown. It's only shown once.
+    pub tray_notice_shown: bool,
     pub capture_source: CaptureSource,
     /// Hotkeys left empty are off.
     pub bookmark_hotkey: String,
@@ -197,6 +201,8 @@ impl Default for AppConfig {
             storage_cap_gb: Some(50),
             custom_game_exes: HashMap::new(),
             launch_on_startup: false,
+            close_quits: false,
+            tray_notice_shown: false,
             capture_source: CaptureSource::Auto,
             bookmark_hotkey: "F10".to_string(),
             screenshot_hotkey: "F7".to_string(),

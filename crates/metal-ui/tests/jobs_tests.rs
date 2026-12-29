@@ -1,7 +1,7 @@
 //! The job queue with real exports, and uploads to fake servers on this PC.
 
 use egui::{Event, Modifiers, PointerButton, Pos2, RawInput, Rect, ViewportCommand, ViewportEvent, ViewportId};
-use metal_core::config::ToastCorner;
+use metal_core::config::{AppConfig, ToastCorner};
 use metal_core::edit::{BlurBox, BlurStyle, EditList};
 use metal_core::library::FsLibraryStore;
 use metal_core::models::{AudioTrack, ClipMetadata, ExportTarget, TrackKind};
@@ -11,6 +11,7 @@ use metal_ui::app::{ActiveRoute, MetalApp};
 use metal_ui::jobs::{Desktop, JobQueue, JobState, JobView, Then};
 use metal_ui::share::secrets::{Secret, SecretStore};
 use metal_ui::theme::apply_theme;
+use metal_ui::tray::TrayCommand;
 use metal_ui::views::details::ClipEdit;
 use metal_ui::views::settings::SettingsSection;
 use std::io::{Read, Write};
@@ -277,61 +278,78 @@ fn an_interrupted_upload_is_tried_again_with_the_same_export() {
     assert_ne!(sent, std::fs::read(s.dir.path().join("clip.mp4")).unwrap());
 }
 
-#[test]
-fn the_x_asks_before_shutting_down() {
-    let mut s = setup("Idle", 1);
-    let closes = |c: Vec<ViewportCommand>| c.contains(&ViewportCommand::Close);
-    let x = Pos2::new(1253.0, 25.0);
-    // Tries each height, as the buttons move with the length of the text.
-    let press_at = |s: &mut Setup, x: f32, heights: [f32; 4]| {
-        for y in heights {
-            let sent = s.click(Pos2::new(x, y));
-            if !s.app.ask_quit {
-                return sent;
-            }
-        }
-        panic!("the button wasn't where it was expected");
-    };
-    let press = |s: &mut Setup, x: f32| press_at(s, x, [410.0, 420.0, 430.0, 440.0]);
-    s.click(x);
-    assert!(s.app.ask_quit);
-    s.app.viewer.as_mut().unwrap().playing = true;
-    let sent = press(&mut s, 690.0); // "Minimize"
-    // Tests have no tray icon, so it goes to the taskbar instead.
-    assert!(sent.contains(&ViewportCommand::Minimized(true)) && !closes(sent));
-    assert!(!s.app.viewer.as_ref().unwrap().playing, "nothing plays on unseen");
-    assert!(!closes(s.frame(vec![], false)));
-    s.click(x);
-    let sent = press_at(&mut s, 820.0, [310.0, 320.0, 330.0, 340.0]); // The question's own X
-    assert!(sent.is_empty() && !closes(s.frame(vec![], false)), "only the question closes: {sent:?}");
-    s.click(x);
-    press(&mut s, 780.0); // "Shut Down"
-    assert!(closes(s.frame(vec![], false)));
-}
+const CLOSE: Pos2 = Pos2::new(1253.0, 25.0);
 
-#[test]
-fn closing_while_a_job_runs_asks_first() {
-    let mut s = setup("Busy", 20);
-    s.app.viewer.as_mut().unwrap().target = ExportTarget::Discord50Mb;
-    let cancels_close = |c: &Vec<ViewportCommand>| c.contains(&ViewportCommand::CancelClose);
-    assert!(!cancels_close(&s.frame(vec![], true)), "nothing to wait for");
-
-    s.app.export_current_clip(Then::Keep);
-    assert!(cancels_close(&s.frame(vec![], true)));
-    assert!(s.app.ask_quit && s.app.jobs.busy());
-    // "Quit Anyway", right of "Minimize".
-    for y in [410.0, 420.0, 430.0, 440.0] {
+/// Clicks a button of the question whether to quit. Tries each height, as the buttons move with
+/// the length of the text.
+fn answer(s: &mut Setup, x: f32) {
+    for y in [390.0, 400.0, 410.0, 420.0, 430.0] {
         if s.app.ask_quit {
-            s.click(Pos2::new(780.0, y));
+            s.click(Pos2::new(x, y));
         }
     }
     assert!(!s.app.ask_quit, "the button wasn't where it was expected");
+}
+const KEEP_RUNNING: f32 = 650.0;
+const QUIT_ANYWAY: f32 = 780.0;
+
+#[test]
+fn the_x_hides_in_the_tray_and_quit_is_in_its_menu() {
+    let mut s = setup("Idle", 1);
+    s.app.tray.active = true;
+    let hides = |c: &Vec<ViewportCommand>| c.last() == Some(&ViewportCommand::Visible(false));
+    let notices = || OUTSIDE.lock().unwrap().iter().filter(|t| t.contains("Still running in the tray")).count();
+    s.app.viewer.as_mut().unwrap().playing = true;
+    assert!(hides(&s.click(CLOSE)) && !s.app.ask_quit);
+    assert!(!s.app.viewer.as_ref().unwrap().playing, "nothing plays on unseen");
+    // Alt+F4 does the same.
+    let sent = s.frame(vec![], true);
+    assert!(sent.contains(&ViewportCommand::CancelClose) && hides(&sent));
+    assert_eq!(notices(), 1, "said once");
+    assert!(AppConfig::load_or_default(&s.app.config_path).unwrap().tray_notice_shown);
+
+    s.app.tray.push_command(TrayCommand::Quit);
+    assert!(s.frame(vec![], false).contains(&ViewportCommand::Close));
+    assert!(!s.frame(vec![], true).contains(&ViewportCommand::CancelClose), "it really closes");
+}
+
+#[test]
+fn the_x_quits_if_set_to_or_without_a_tray_icon() {
+    for (tray, close_quits) in [(true, true), (false, false)] {
+        let mut s = setup("Idle", 1);
+        s.app.tray.active = tray;
+        s.app.config.close_quits = close_quits;
+        s.app.saved_config = s.app.config.clone();
+        assert!(s.click(CLOSE).contains(&ViewportCommand::Close));
+        assert!(!s.frame(vec![], true).contains(&ViewportCommand::CancelClose));
+    }
+}
+
+#[test]
+fn quitting_while_a_job_runs_asks_first() {
+    let mut s = setup("Busy", 20);
+    s.app.tray.active = true;
+    s.app.saved_config.tray_notice_shown = true; // Another test counts the notices.
+    s.app.config = s.app.saved_config.clone();
+    s.app.viewer.as_mut().unwrap().target = ExportTarget::Discord50Mb;
+    s.app.export_current_clip(Then::Keep);
+    s.click(CLOSE);
+    assert!(s.app.jobs.busy() && !s.app.ask_quit, "hiding doesn't stop it");
+
+    s.app.tray.push_command(TrayCommand::Quit);
+    assert!(s.frame(vec![], false).contains(&ViewportCommand::Visible(true)));
+    assert!(s.app.ask_quit);
+    answer(&mut s, KEEP_RUNNING);
+    assert!(s.app.jobs.busy());
+    s.app.tray.push_command(TrayCommand::Quit);
+    s.frame(vec![], false);
+    answer(&mut s, QUIT_ANYWAY);
     let started = Instant::now();
     while !s.frame(vec![], false).contains(&ViewportCommand::Close) {
         assert!(started.elapsed().as_secs() < 5);
         std::thread::sleep(Duration::from_millis(10));
     }
-    assert!(!cancels_close(&s.frame(vec![], true)));
+    assert!(!s.frame(vec![], true).contains(&ViewportCommand::CancelClose));
     assert!(s.exports().is_empty(), "the half-made export is gone");
 }
 

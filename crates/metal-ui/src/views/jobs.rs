@@ -7,14 +7,13 @@ use crate::theme::{
     mono, ACCENT_AMBER, BG_HOVER, BG_SURFACE, BORDER_ACTIVE, STATUS_DANGER, TEXT_PRIMARY,
     TEXT_SECONDARY,
 };
-use crate::views::drive_card::count_clips;
 use crate::widgets::{
     dialog_title, fit_text, modal, paint_text_left, secondary_button, Button, ButtonKind,
 };
 use metal_core::brand::APP_NAME;
 use metal_core::library::SCREENSHOTS_DIR;
 use std::path::Path;
-use egui::{pos2, vec2, Align, Color32, FontId, Layout, Margin, Rect, RichText, Sense, Ui};
+use egui::{vec2, Align, Color32, FontId, Layout, Margin, Rect, RichText, Sense, Ui};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JobAction {
@@ -147,65 +146,36 @@ pub fn show_jobs_strip(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QuitModalAction {
     None,
-    Stay,
-    ToTray,
+    KeepRunning,
     QuitAnyway,
 }
 
-/// Asks before closing the app, saying what it would stop. `to_upload` is how many clips still
-/// have to go to Google Drive.
-pub fn show_quit_modal(
-    ctx: &egui::Context,
-    job_running: bool,
-    recording: bool,
-    to_upload: u32,
-    unsaved_settings: bool,
-) -> QuitModalAction {
-    let ask = format!("Shut down {APP_NAME}?");
-    let (title, text, quit) = if job_running {
-        let text = "An export or upload hasn't finished. Quitting now cancels it.";
-        ("Still working", text, "Quit Anyway")
-    } else if recording {
-        let text = "Your recording is stopped and saved first. The hotkeys won't work until you open it again.";
-        (ask.as_str(), text, "Shut Down")
-    } else {
-        let text = "Recording and hotkeys stop until you open it again.";
-        (ask.as_str(), text, "Shut Down")
-    };
+/// Asks before quitting, saying what would be lost.
+pub fn show_quit_modal(ctx: &egui::Context, job_running: bool, unsaved_settings: bool) -> QuitModalAction {
     let (action, dismissed) = modal(ctx, "quit_modal", 380.0, |ui| {
         let mut action = QuitModalAction::None;
-        let top = ui.max_rect();
-        let corner = Rect::from_min_size(pos2(top.right() - 24.0, top.top() - 4.0), vec2(28.0, 28.0));
-        let mut corner = ui.new_child(egui::UiBuilder::new().max_rect(corner));
-        if ghost_icon_button(&mut corner, VectorIcon::Close, 28.0, TEXT_SECONDARY, BG_HOVER, "Close").clicked() {
-            action = QuitModalAction::Stay;
-        }
-        dialog_title(ui, title);
-        ui.label(RichText::new(text).color(TEXT_SECONDARY));
-        ui.label(RichText::new("Minimize keeps it running in the tray.").color(TEXT_SECONDARY));
-        if to_upload > 0 {
-            let left = format!(
-                "Still to upload to Google Drive: {}. That goes on next time.",
-                count_clips(to_upload)
-            );
-            ui.label(RichText::new(left).color(TEXT_SECONDARY));
+        dialog_title(ui, &format!("Quit {APP_NAME}?"));
+        if job_running {
+            let text = "An export or upload hasn't finished. Quitting now cancels it.";
+            ui.label(RichText::new(text).color(TEXT_SECONDARY));
         }
         if unsaved_settings {
-            ui.label(RichText::new("Your changes in Settings aren't saved and will be lost.").color(ACCENT_AMBER));
+            let text = "Your changes in Settings aren't saved and will be lost.";
+            ui.label(RichText::new(text).color(TEXT_SECONDARY));
         }
         ui.add_space(14.0);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if ui.add(Button::new(ButtonKind::Danger, quit)).clicked() {
+            if ui.add(Button::new(ButtonKind::Danger, "Quit Anyway")).clicked() {
                 action = QuitModalAction::QuitAnyway;
             }
-            if secondary_button(ui, "Minimize").clicked() {
-                action = QuitModalAction::ToTray;
+            if secondary_button(ui, "Keep Running").clicked() {
+                action = QuitModalAction::KeepRunning;
             }
         });
         action
     });
     if dismissed && action == QuitModalAction::None {
-        return QuitModalAction::Stay;
+        return QuitModalAction::KeepRunning;
     }
     action
 }

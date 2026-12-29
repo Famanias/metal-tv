@@ -445,9 +445,11 @@ pub fn show_settings(
                     ui.add_space(CARD_GAP);
                     show_webcam_card(ui, scene, config, state, status, daemon_online, &mut action);
                     ui.add_space(CARD_GAP);
-                    card(ui, "STARTUP", |ui| {
+                    card(ui, "STARTING & CLOSING", |ui| {
                         toggle_row(ui, "Start With Windows", &mut config.launch_on_startup);
                         hint(ui, "Opens in the tray, ready to save replays.");
+                        toggle_row(ui, "Quit With the X", &mut config.close_quits);
+                        hint(ui, "Off, the X hides the window and Metal TV keeps running in the tray. Right-click its icon there to quit.");
                     });
                 }
                 SettingsSection::AudioTracks => {

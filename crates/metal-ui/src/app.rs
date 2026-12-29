@@ -111,7 +111,7 @@ pub struct MetalApp {
     /// As shown on the settings page, where changes wait for its button.
     pub config: AppConfig,
     /// The settings without the changes that are still waiting.
-    saved_config: AppConfig,
+    pub saved_config: AppConfig,
     pub config_path: PathBuf,
     pub store: FsLibraryStore,
     pub ipc: BackgroundDaemonClient,
@@ -170,9 +170,9 @@ pub struct MetalApp {
     share_service: ShareService,
     /// What still has to be set up before uploading.
     pub share_problem: Option<String>,
-    /// Asking whether to quit: the X was clicked, or a job still runs.
+    /// Asking whether to quit, as that would lose something.
     pub ask_quit: bool,
-    /// The user chose to quit anyway: close once the jobs have stopped, or by then.
+    /// Quitting: close once the jobs have stopped, or by then.
     quit_by: Option<Instant>,
     pub folder_picker_rx: Option<std::sync::mpsc::Receiver<Result<Option<PathBuf>, String>>>,
     pub folder_picker_hook: Option<FolderPickerHook>,
@@ -983,22 +983,32 @@ impl MetalApp {
         }
     }
 
-    /// Holds back closing while a job runs, until it's done or the user gives it up.
+    /// Quitting now would lose something: a job that runs, or settings that aren't saved.
+    fn quitting_loses_something(&self) -> bool {
+        self.jobs.busy() || self.has_unsaved_settings()
+    }
+
+    /// Without a tray icon nothing could bring a hidden window back.
+    fn close_hides(&self) -> bool {
+        self.tray.active && !self.saved_config.close_quits
+    }
+
+    /// Hides the window instead of closing it, or holds back quitting while that would lose
+    /// something, until the user gives it up.
     fn guard_quit(&mut self, ctx: &egui::Context) {
         let busy = self.jobs.busy();
-        if ctx.input(|i| i.viewport().close_requested()) && busy && self.quit_by.is_none() {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.ask_quit = true;
+        if ctx.input(|i| i.viewport().close_requested()) && self.quit_by.is_none() {
+            if self.close_hides() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.hide_in_tray(ctx);
+            } else if self.quitting_loses_something() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.ask_quit = true;
+            }
         }
         if self.ask_quit {
-            let recording = self.status.state == metal_core::models::CaptureState::Recording;
-            let to_upload = if self.daemon_online { self.status.drive.left } else { 0 };
-            match show_quit_modal(ctx, busy, recording, to_upload, self.has_unsaved_settings()) {
-                QuitModalAction::Stay => self.ask_quit = false,
-                QuitModalAction::ToTray => {
-                    self.ask_quit = false;
-                    self.hide_in_tray(ctx);
-                }
+            match show_quit_modal(ctx, busy, self.has_unsaved_settings()) {
+                QuitModalAction::KeepRunning => self.ask_quit = false,
                 QuitModalAction::QuitAnyway => {
                     self.ask_quit = false;
                     self.jobs.cancel_all();
@@ -1015,27 +1025,32 @@ impl MetalApp {
 
     /// Hides the window. The recorder, the hotkeys, exports and uploads go on.
     fn hide_in_tray(&mut self, ctx: &egui::Context) {
+        self.ask_quit = false;
+        self.keep_note();
+        self.keep_edit();
         if let Some(vs) = self.viewer.as_mut() {
             vs.playing = false;
         }
         if let Some(player) = self.player.as_mut() {
             player.stop_playback();
         }
-        // Without a tray icon nothing could bring a hidden window back.
-        if !self.tray.is_active() {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
-            return;
-        }
         // `restore_main_window` shows it behind winit's back, which then skips hiding a window it
         // takes to be hidden already.
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        if !self.saved_config.tray_notice_shown {
+            let (title, text) = ("Still running in the tray", "Right-click its icon to quit");
+            (self.jobs.desktop.toast)(self.saved_config.toast_corner, title, text, "", false);
+            self.change_setting(|c| c.tray_notice_shown = true);
+        }
     }
 
-    /// Closes the app and, in `on_exit`, the recorder. Asks first if that would stop a job.
+    /// Closes the app and, in `on_exit`, the recorder. Asks first if that would lose something.
     fn quit_or_ask(&mut self, ctx: &egui::Context) {
-        if self.jobs.busy() {
+        if self.quitting_loses_something() {
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
             self.ask_quit = true;
         } else {
             self.quit(ctx);
@@ -1043,6 +1058,8 @@ impl MetalApp {
     }
 
     fn quit(&mut self, ctx: &egui::Context) {
+        // Closing isn't held back from here on.
+        self.quit_by.get_or_insert_with(Instant::now);
         self.player = None;
         self.tray.remove();
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
@@ -1393,7 +1410,8 @@ impl MetalApp {
                 let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
             }
-            TitlebarAction::Close => self.ask_quit = true,
+            TitlebarAction::Close if self.close_hides() => self.hide_in_tray(ctx),
+            TitlebarAction::Close => self.quit_or_ask(ctx),
             TitlebarAction::OtherClip(by) => self.open_other_clip(ctx, by),
             TitlebarAction::None => {}
         }
