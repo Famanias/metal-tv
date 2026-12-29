@@ -1,6 +1,6 @@
 # Making a public release
 
-Every merge to `main` is released to everyone by itself.
+Nothing here has run for real yet: no release has been made, and the workflows have never run. Plan for one private trial first (below).
 
 ## Decide first
 
@@ -15,11 +15,11 @@ Every merge to `main` is released to everyone by itself.
 
 Before the first release with Google Drive: add `GOOGLE_PC_CLIENT_ID` and `GOOGLE_PC_CLIENT_SECRET` to the repository's Actions secrets, and publish the Google project. In test mode, every sign-in stops working after 7 days.
 
-1. Merge to `main`. The Release workflow runs the tests, builds, packs and publishes. It takes about 20 minutes, and nothing is published if a step fails.
-2. The version goes up by itself, such as from 0.4.6 to 0.4.7. The tag has it; `Cargo.toml` doesn't change. For a bigger step, such as 0.5.0, set `version` in `Cargo.toml`, run `cargo check` to update `Cargo.lock`, and merge that.
-3. The release notes list the merged pull requests, followed by `packaging/release-notes.md`. Edit them on GitHub to say more.
-
-Installed copies check once a day. **Check Now** in Settings > Updates offers a release at once.
+1. Set the new `version` in `Cargo.toml`, run `cargo check` to update `Cargo.lock`, and commit.
+2. Push a matching tag by hand: `git tag v0.2.0`, then `git push origin v0.2.0`. Nothing else starts a release.
+3. The Release workflow runs the tests, builds, packs, and uploads a **draft** release.
+4. Download `...Setup.exe` from the draft and go through "Try it" below.
+5. Write the release notes and publish. From then on, installed copies offer the update within a day.
 
 A bad release: publish a higher version. Copies never go back to a lower one.
 

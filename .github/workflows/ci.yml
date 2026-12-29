@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: ['**', '!main'] # on main, the release workflow runs these checks itself
+    branches: ['**'] # not tags: the release workflow runs these checks itself
   pull_request:
   workflow_call:
 
