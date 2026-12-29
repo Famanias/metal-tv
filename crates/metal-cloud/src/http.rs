@@ -141,6 +141,9 @@ pub struct Reply {
 pub enum SendError {
     Cancelled,
     Failed(String),
+    /// Everything was sent, but whether it arrived isn't known. Sending it again could make a second
+    /// one.
+    Unconfirmed(String),
 }
 
 struct Handle(*mut c_void);
@@ -348,8 +351,10 @@ fn transfer_with(
             if lost.is_none() {
                 lost = write(body.after).err();
             }
-            // Too late to cancel: the server has everything, so report what it says.
-            on_progress(body.len);
+            if lost.is_none() {
+                // Too late to cancel: the server has everything, so report what it says.
+                on_progress(body.len);
+            }
         }
 
         // A server that refuses the file may hang up before reading it all, so look for its answer

@@ -496,7 +496,8 @@ pub fn show_settings(
                 SettingsSection::Share => {
                     show_drive_card(ui, drive, &status.drive, daemon_online, config, &mut action);
                     ui.add_space(CARD_GAP);
-                    show_share_card(ui, &mut config.share, state, &mut action);
+                    let posts = daemon_online.then_some(&status.discord);
+                    show_share_card(ui, &mut config.share, state, posts, &mut action);
                 }
                 SettingsSection::Updates => {
                     show_updates_card(ui, config, updates, update_blocker, &mut action);

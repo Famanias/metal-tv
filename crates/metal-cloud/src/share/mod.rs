@@ -2,7 +2,7 @@
 
 pub mod sigv4;
 
-pub use metal_cloud::{http, secrets};
+pub use crate::{http, secrets};
 
 use http::{Body, Reply, SendError, Url};
 use metal_core::share::{S3Config, ShareConfig, ShareService};
@@ -166,7 +166,15 @@ fn send_politely(
     on_step: &mut dyn FnMut(Step) -> bool,
 ) -> Result<Reply, SendError> {
     for attempt in 1.. {
-        let reply = http::send(method, url, headers, body, &mut |sent| on_step(Step::Uploading(sent)))?;
+        let mut all_sent = false;
+        let reply = http::send(method, url, headers, body, &mut |sent| {
+            all_sent = sent >= 1.0;
+            on_step(Step::Uploading(sent))
+        });
+        let reply = reply.map_err(|e| match e {
+            SendError::Failed(why) if all_sent => SendError::Unconfirmed(why),
+            e => e,
+        })?;
         if reply.status != 429 {
             return Ok(reply);
         }
@@ -249,7 +257,9 @@ fn to_discord(
 
     // Links to the file itself expire. A link to the message doesn't.
     let sent: Value = serde_json::from_slice(&reply.body).unwrap_or_default();
-    let (channel, message) = (id(&sent, "channel_id")?, id(&sent, "id")?);
+    let (Ok(channel), Ok(message)) = (id(&sent, "channel_id"), id(&sent, "id")) else {
+        return Err(SendError::Unconfirmed("Discord's reply had no link in it.".into()));
+    };
     Ok(format!("https://discord.com/channels/{guild}/{channel}/{message}"))
 }
 

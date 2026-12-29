@@ -180,7 +180,7 @@ pub fn game_or_full_screen(detector: &GameDetector) -> Option<String> {
 
 /// Dates of a clip's files, to notice changes without reading them.
 #[derive(Debug, Clone, PartialEq)]
-struct Stamp {
+pub(crate) struct Stamp {
     details: SystemTime,
     edit: Option<SystemTime>,
     picture: Option<SystemTime>,
@@ -189,7 +189,7 @@ struct Stamp {
 }
 
 /// Every clip in the library that has saved details. Only looks at folders, not into files.
-fn walk(root: &Path) -> std::io::Result<HashMap<PathBuf, Stamp>> {
+pub(crate) fn walk(root: &Path) -> std::io::Result<HashMap<PathBuf, Stamp>> {
     let mut found = HashMap::new();
     let mut dirs = vec![root.to_path_buf()];
     while let Some(dir) = dirs.pop() {

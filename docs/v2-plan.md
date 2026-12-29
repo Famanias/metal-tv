@@ -7,7 +7,7 @@ Status: all six phases are built and merged into `v2`. What still has to be chec
 ## What stays fixed
 
 - Pure Rust: `metal-daemon`, native `egui` app, `metal-toast`. No Electron or WebView2.
-- No accounts, telemetry or watermarks. The app makes a network request only for an upload the user starts or an update check they can turn off.
+- No accounts, telemetry or watermarks. The app makes a network request only for an upload the user starts or turned on, or an update check they can turn off.
 - No injection, no graphics or keyboard hooks, no reading of game memory. This is what we can promise. Whether an anti-cheat accepts us is the vendor's decision, so each phase that touches a running game gets a check with real protected games.
 
 ## Phases

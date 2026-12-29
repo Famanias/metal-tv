@@ -32,13 +32,6 @@ pub fn events_in(segments: &[Segment], clip: &ClipMetadata) -> Vec<SessionEvent>
     kept
 }
 
-fn with_saved_volume(track: AudioTrack, edit: &EditList) -> AudioTrack {
-    match edit.volumes.iter().find(|v| v.kind == track.kind) {
-        Some(saved) => AudioTrack { gain: saved.gain, muted: saved.muted, ..track },
-        None => track,
-    }
-}
-
 impl ViewerState {
     /// Whether the clip has been cut into parts. Until then the viewer is a plain trimmer.
     pub fn is_editing(&self) -> bool {
@@ -194,7 +187,7 @@ impl ViewerState {
             let known = self.tracks.iter().any(|t| t.kind == track.kind);
             if !known && self.tracks.len() < MAX_TRACKS {
                 let new = AudioTrack::new(track.kind, track.stream);
-                self.tracks.push(with_saved_volume(new, &self.edit));
+                self.tracks.push(self.edit.with_volume(new));
             }
         }
     }
@@ -203,7 +196,7 @@ impl ViewerState {
     pub fn restore(&mut self, edit: EditList) {
         self.edit = edit;
         for track in &mut self.tracks {
-            *track = with_saved_volume(*track, &self.edit);
+            *track = self.edit.with_volume(*track);
         }
         self.restore_trim();
     }

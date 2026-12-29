@@ -15,7 +15,7 @@ pub mod player;
 pub mod qa_seed;
 pub mod recycle;
 pub mod save_frame;
-pub mod share;
+pub use metal_cloud::share;
 pub mod startup;
 pub mod theme;
 pub mod thumbs;

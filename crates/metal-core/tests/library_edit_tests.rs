@@ -152,6 +152,7 @@ fn share_settings_survive_the_config_file() {
         share: ShareConfig {
             service: ShareService::S3,
             http_url: "https://clips.example/upload".into(),
+            discord_new_clips: true,
             s3: S3Config { bucket: "clips".into(), ..S3Config::default() },
         },
         ..AppConfig::default()

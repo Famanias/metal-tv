@@ -32,7 +32,7 @@ Never commit to `main`; it's merged only when the owner says so. The owner runs 
 - Pure Rust. No Electron, WebView2, telemetry or watermarks. No accounts of our own: the only sign-in is to the user's own Google Drive, and it's optional.
 - No injection, graphics or keyboard hooks, and no reading of game memory.
 - Never record the whole screen because a chosen window or game is missing.
-- Network requests are only made for an upload the user starts, for signing in to Google Drive and uploading to it, and for an update check they can turn off. While Google Drive isn't connected, neither program contacts Google. The app itself does so only while the user signs in.
+- Network requests are only made for an upload the user starts, for posting new clips to their Discord channel once they've turned that on, for signing in to Google Drive and uploading to it, and for an update check they can turn off. While Google Drive isn't connected, neither program contacts Google. The app itself does so only while the user signs in.
 - Automatic clips only talk to games on this PC, over the interfaces that those games offer officially, or look at the picture that's being recorded anyway.
 - Secrets go in Windows Credential Manager, never in `config.toml` or a log. The address of an unfinished Drive upload works like a password too, but has to survive a restart, so it's in `cloud.json`. It and the user's email address are never logged.
 - The storage limit only deletes clips with `made_by_us`, and never favourites or the newest clip.
@@ -93,6 +93,11 @@ Never commit to `main`; it's merged only when the owner says so. The owner runs 
   - How full Drive is goes out in `DriveStatus` with every look at the account: before each video, and every half hour with nothing to upload and no game open.
   - The details file has a `kind` (`clip`, `session` or `export`, the library's label), which older files don't have. The details file names joined parts by clip ID, because Windows paths have user names in them.
   - Deleting a clip here leaves its copy on Drive. The storage limit skips clips that are waiting to upload, unless uploads have stopped.
+- **Posting new clips to Discord** (`metal-daemon/discord.rs`, off by default): `ShareConfig::discord_new_clips`, which only counts while Discord is the service. Every `SaveJob` hands its clip to `NewClips`, except full recordings.
+  - It waits like the Google Drive uploads: for a full recording, a listed game or a full-screen program. If one of those starts in the middle, the clip starts over later.
+  - What's sent is always a new 20 MB file, made from the clip's saved edit at that moment and deleted afterwards. The edits are read again before sending, and if one changed, the file is made again. `check_may_leave` in `jobs.rs` isn't used, because this file never gets into the library.
+  - `discord.json`, beside `config.toml`, has the clips that wait. A clip is taken out before its upload starts, so a crash can't post it twice. `SendError::Unconfirmed` means that everything was sent but no answer came: that isn't tried again either. Other failures are, up to 10 times.
+  - Turning it off forgets the clips that wait. The storage limit doesn't know about them, so it may delete one first.
 - **Phone app** (`mobile/`, Android, its own Gradle project): only reads the files that the recorder uploads. `ClipDetails.kt` there has to follow `metal-cloud/src/details.rs`: a new field is fine, but anything that an older phone app would get wrong needs a higher `DETAILS_VERSION`. PC and phone share one Google project, so neither may revoke the access at Google.
 - **Files of a clip**: `COMPANION_SUFFIXES` in `library.rs`. Rename and delete work from it, so add new kinds there. Deleting moves them to the Recycle Bin, or refuses if Windows can't (`metal-ui/recycle.rs`); only the storage limit deletes for good. The edit file of a clip with hidden parts or muted sound stays behind, so a restored video keeps them.
 - **Updates**: off until `UPDATE_REPO` in `brand.rs` is set. Refused while recording or while a job runs.

@@ -314,7 +314,7 @@ impl JobQueue {
             .unwrap_or_else(|_| Err(SendError::Failed("Something went wrong.".into())))
             .unwrap_or_else(|e| match e {
                 SendError::Cancelled => JobState::Cancelled,
-                SendError::Failed(why) => JobState::Failed(why),
+                SendError::Failed(why) | SendError::Unconfirmed(why) => JobState::Failed(why),
             });
         if let (Then::Share(_), Some(corner)) = (&work.then, work.toast) {
             let title = work.clip.title.as_str();

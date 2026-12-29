@@ -1,5 +1,6 @@
 pub mod camera;
 pub mod capture_timing;
+pub mod discord;
 pub mod engine;
 pub mod events;
 pub mod frame_counts;

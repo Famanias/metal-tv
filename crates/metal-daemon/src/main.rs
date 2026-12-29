@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use metal_cloud::secrets::SecretStore;
 use metal_core::brand::{DAEMON_MUTEX_NAME, IPC_PIPE_NAME};
 use metal_core::config::{default_config_path, AppConfig};
 use metal_core::games::GameDetector;
@@ -7,6 +8,7 @@ use metal_core::hotkeys::HotkeyAction;
 use metal_core::ipc::{IpcRequest, IpcResponse};
 use metal_core::models::{CaptureStatus, DriveActivity, DriveStatus, EncoderKind};
 use metal_core::sounds::{self, Sound};
+use metal_daemon::discord::{self, Poster};
 use metal_daemon::engine::{recover_recordings, notify, Engine, SaveJob};
 use metal_daemon::game_events::{watch_screen, GameEvents};
 use metal_daemon::hud::Hud;
@@ -96,6 +98,14 @@ fn listen_for_command(engine: &Engine, tx: &std::sync::mpsc::Sender<DaemonEvent>
     engine.voice_clip.configure(&engine.config, move || {
         let _ = tx.send(DaemonEvent::VoiceClip);
     });
+}
+
+/// Why uploads have to wait, completing "Waiting …".
+fn playing_or_recording(is_recording: &AtomicBool, detector: &GameDetector) -> Option<String> {
+    if is_recording.load(Ordering::SeqCst) {
+        return Some("until your recording ends".into());
+    }
+    game_or_full_screen(detector)
 }
 
 fn hotkeys(config: &AppConfig) -> [String; HotkeyAction::ALL.len()] {
@@ -206,6 +216,17 @@ fn main() {
     let state_path = metal_cloud::state::state_path(&cfg_path);
     let mut engine = Engine::new(config.clone(), status, ffmpeg.clone());
     engine.cloud_state = Some(state_path.clone());
+    let recording = Arc::clone(&engine.is_recording);
+    let poster = Poster::start(discord::Setup {
+        config_path: cfg_path.clone(),
+        config: config.clone(),
+        ffmpeg: ffmpeg.clone(),
+        secrets: SecretStore::for_config(&cfg_path),
+        busy: Box::new(move |detector| playing_or_recording(&recording, detector)),
+        check_every: std::time::Duration::from_secs(5),
+        announce: Box::new(|config, title, why| notify(config, Sound::Failed, title, why, "")),
+    });
+    engine.discord = Some(poster.new_clips());
     engine.voice_clip.set_print_path(metal_core::voice_match::print_path(&cfg_path));
     let is_recording = Arc::clone(&engine.is_recording);
     let webcam = Arc::clone(&engine.webcam);
@@ -387,15 +408,10 @@ fn main() {
         config: config.clone(),
         ffmpeg: ffmpeg.map(|p| p.ffmpeg),
         connect: google_drive(&cfg_path),
-        busy: Box::new(move |detector| {
-            if is_recording.load(Ordering::SeqCst) {
-                return Some("until your recording ends".into());
-            }
-            game_or_full_screen(detector)
-        }),
+        busy: Box::new(move |detector| playing_or_recording(&is_recording, detector)),
         check_every: std::time::Duration::from_secs(5),
     });
-    let uploads = &uploader;
+    let (uploads, posts) = (&uploader, &poster);
     let mut drive = DriveStatus::default();
 
     let state_ipc = Arc::clone(&state);
@@ -413,6 +429,7 @@ fn main() {
                 drive = uploads.status().unwrap_or_else(|| drive.clone());
                 let status = CaptureStatus {
                     drive: drive.clone(),
+                    discord: posts.status(),
                     auto_clip_error: game_events.error(),
                     ..st.current_status()
                 };
@@ -486,6 +503,7 @@ fn main() {
                 hud.sync(&st.config);
                 game_events.configure(st.config.auto_clip.enabled);
                 uploads.tell(News::Settings(Box::new(st.config.clone())));
+                posts.configure(&st.config);
 
                 if encoder_changed {
                     if let Some(paths) = st.ffmpeg.clone() {
@@ -521,6 +539,7 @@ fn main() {
             }
             IpcRequest::Shutdown => {
                 uploads.ask_to_stop();
+                posts.ask_to_stop();
                 let job = st.shut_down();
                 let highlights = st.take_highlights();
                 drop(st);
@@ -537,6 +556,7 @@ fn main() {
 
     webcam.shut_down();
     uploader.finish();
+    poster.finish();
     if let Ok(mut el) = event_loop.lock() {
         el.stop();
     }
