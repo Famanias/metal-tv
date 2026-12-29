@@ -1,3 +1,4 @@
+use crate::edit::write_whole;
 use crate::brand::{APPDATA_DIR_NAME, SAVE_DIR_NAME};
 use crate::webcam::WebcamSpot;
 use crate::models::{CaptureSource, EncoderKind, ResolutionPreset};
@@ -286,9 +287,6 @@ impl AppConfig {
             std::fs::create_dir_all(parent)?;
         }
         let content = toml::to_string_pretty(self)?;
-        let tmp = path.with_extension("toml.tmp");
-        std::fs::write(&tmp, content)?;
-        std::fs::rename(&tmp, path)?;
-        Ok(())
+        Ok(write_whole(path, &content)?)
     }
 }

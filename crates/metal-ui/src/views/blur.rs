@@ -27,6 +27,12 @@ pub struct BlurUi {
     pub preset: Option<String>,
 }
 
+impl BlurUi {
+    pub fn stop_dragging(&mut self) {
+        self.drag = None;
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 struct BoxDrag {
     /// `None` while drawing a new box.

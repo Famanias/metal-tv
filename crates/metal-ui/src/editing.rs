@@ -107,6 +107,8 @@ impl ViewerState {
         let last = self.edit.segments.len().saturating_sub(1);
         self.editor.selected = self.editor.selected.min(last);
         self.blur.selected = self.blur.selected.filter(|i| *i < self.edit.blur.len());
+        // The box being dragged may be another one by now, or gone.
+        self.blur.stop_dragging();
         let (start, end) = self.range();
         self.playhead_secs = self.playhead_secs.clamp(start, end);
         // An older export no longer matches what's on screen.

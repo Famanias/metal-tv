@@ -332,6 +332,8 @@ fn decode_to_stereo_f32(
 
 struct WasapiStream {
     endpoint: Endpoint,
+    /// Which device was the default one, if that's what was opened.
+    default_device: Option<String>,
     _client: IAudioClient,
     capture: IAudioCaptureClient,
     src_channels: u16,
@@ -355,6 +357,7 @@ impl WasapiStream {
             let capture: IAudioCaptureClient = client.GetService()?;
             client.Start()?;
             Ok(Self {
+                default_device: default_device(&endpoint),
                 endpoint,
                 _client: client,
                 capture,
@@ -365,6 +368,20 @@ impl WasapiStream {
                     .then(|| Resampler::new(src_rate, target_rate)),
             })
         }
+    }
+}
+
+/// ID of the device that `endpoint` stands for right now, if that's Windows' default one.
+fn default_device(endpoint: &Endpoint) -> Option<String> {
+    let flow = match endpoint {
+        Endpoint::Speakers => eRender,
+        Endpoint::Microphone(id) if id.as_deref().is_none_or(|id| id.trim().is_empty()) => eCapture,
+        _ => return None,
+    };
+    unsafe {
+        let enumerator: IMMDeviceEnumerator =
+            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
+        device_id(&enumerator.GetDefaultAudioEndpoint(flow, eConsole).ok()?)
     }
 }
 
@@ -458,6 +475,8 @@ pub struct WasapiAudioCapture {
     stream: Option<WasapiStream>,
     wanted: Option<Endpoint>,
     retry_at: Option<Instant>,
+    /// When to look next whether the default device is still the same.
+    check_at: Option<Instant>,
     // Last, so that COM outlives the stream.
     com: Option<ComGuard>,
 }
@@ -476,8 +495,23 @@ impl WasapiAudioCapture {
             stream: None,
             wanted: None,
             retry_at: None,
+            check_at: None,
             com: None,
         }
+    }
+
+    /// Whether the user has switched to other speakers or another microphone. Windows leaves an
+    /// open stream on the old device, which only gives silence from then on.
+    fn default_device_changed(&mut self) -> bool {
+        let Some(opened) = self.stream.as_ref().filter(|s| s.default_device.is_some()) else {
+            return false;
+        };
+        if self.check_at.is_some_and(|at| Instant::now() < at) {
+            return false;
+        }
+        self.check_at = Some(Instant::now() + RETRY_DELAY);
+        let now = default_device(&opened.endpoint);
+        now.is_some() && now != opened.default_device
     }
 
     /// Switches streams when the source has changed, and reopens one that was lost.
@@ -491,8 +525,9 @@ impl WasapiAudioCapture {
             self.stream = None;
             return;
         };
+        let moved = self.default_device_changed();
         let current = self.stream.as_ref().map(|s| &s.endpoint);
-        if current == Some(&endpoint) || self.retry_at.is_some_and(|at| Instant::now() < at) {
+        if (current == Some(&endpoint) && !moved) || self.retry_at.is_some_and(|at| Instant::now() < at) {
             return;
         }
         let first_try = self.retry_at.is_none();

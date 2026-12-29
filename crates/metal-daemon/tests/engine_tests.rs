@@ -1,6 +1,7 @@
 //! Drives the recorder's decisions with a pretend window, so no game or screen is needed.
 
 use metal_core::config::AppConfig;
+use metal_core::library::FsLibraryStore;
 use metal_core::models::{CaptureSource, CaptureState, CaptureStatus, EncoderKind, ResolutionPreset, TrackKind};
 use metal_core::traits::{AudioBackend, CaptureBackend};
 use metal_daemon::engine::Engine;
@@ -751,4 +752,52 @@ fn recording_is_kept_and_the_replay_returns_when_their_encoder_dies() {
     tick_until(&mut engine, 15, |_| started.load(Ordering::SeqCst) == 2);
     assert_eq!(engine.status.state, CaptureState::Buffering);
     engine.stop_replay();
+}
+
+#[test]
+fn a_clip_and_a_recording_of_the_same_second_get_their_own_files() {
+    let dir = tempdir().unwrap();
+    let (mut engine, world) = engine(dir.path(), ffmpeg(), |_| {});
+    *world.open.lock().unwrap() = Some(window("Game"));
+    engine.start_replay();
+    tick_until(&mut engine, 20, |e| e.current_status().buffer_fragments >= 2);
+
+    let clip = engine.begin_save(None).unwrap();
+    engine.start_recording(None).unwrap();
+    let another = engine.begin_save(None).unwrap();
+    let clip = clip.run().unwrap();
+    let another = another.run().unwrap();
+    std::thread::sleep(Duration::from_secs(2));
+    let recording = engine.shut_down().expect("the recording still has to be saved").run().unwrap();
+    let mut files = vec![clip.file_path, another.file_path, recording.file_path];
+    assert!(files.iter().all(|f| f.exists()));
+    files.sort();
+    files.dedup();
+    assert_eq!(files.len(), 3);
+
+    // Closing has begun, so nothing starts again while that was being saved.
+    let captures = world.captures_started.load(Ordering::SeqCst);
+    engine.tick();
+    assert!(engine.start_recording(None).is_err() && engine.begin_save(None).is_err());
+    assert_eq!(world.captures_started.load(Ordering::SeqCst), captures);
+}
+
+#[test]
+fn a_recovered_recording_keeps_its_date() {
+    let dir = tempdir().unwrap();
+    let raw = dir.path().join("Game_2026-01-02_03-04-05.recording");
+    let ffmpeg = ffmpeg();
+    let made = std::process::Command::new(&ffmpeg.ffmpeg)
+        .args(["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color=s=160x90:r=30:d=1"])
+        .args(["-c:v", "libx264", "-f", "mp4", "-movflags", "frag_keyframe+empty_moov"])
+        .arg(&raw)
+        .status();
+    assert!(made.unwrap().success());
+    let cut_off = std::time::SystemTime::now() - Duration::from_secs(4 * 24 * 3600);
+    std::fs::File::options().write(true).open(&raw).unwrap().set_modified(cut_off).unwrap();
+
+    metal_daemon::engine::recover_recordings(vec![raw.clone()], dir.path(), &ffmpeg, 30);
+    let clip = FsLibraryStore::saved_details(&raw.with_extension("mp4")).unwrap();
+    let off = chrono::DateTime::<chrono::Utc>::from(cut_off) - clip.created_at;
+    assert!(off.num_seconds().abs() < 3, "{off}");
 }

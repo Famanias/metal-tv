@@ -66,6 +66,8 @@ pub struct SettingsUiState {
     pub targets_version: u64,
     pub refreshing_targets: bool,
     pub feedback_message: Option<String>,
+    /// Clips folder being typed, until the settings are saved.
+    pub folder_draft: Option<String>,
     /// When the microphone level was last asked for, in egui's time.
     pub level_asked_at: f64,
     /// Secret being typed for the chosen sharing service, until the settings are saved.
@@ -90,6 +92,7 @@ impl Default for SettingsUiState {
             targets_version: 0,
             refreshing_targets: false,
             feedback_message: None,
+            folder_draft: None,
             level_asked_at: 0.0,
             secret_draft: Secret::default(),
             secret_saved: false,
@@ -463,7 +466,7 @@ pub fn show_settings(
                         });
                     });
                 }
-                SettingsSection::Storage => show_storage_card(ui, config, &mut action),
+                SettingsSection::Storage => show_storage_card(ui, config, state, &mut action),
                 SettingsSection::Share => {
                     show_drive_card(ui, drive, &status.drive, daemon_online, config, &mut action);
                     ui.add_space(CARD_GAP);
@@ -1106,13 +1109,19 @@ fn show_audio_tracks_card(
     });
 }
 
-fn show_storage_card(ui: &mut Ui, config: &mut AppConfig, action: &mut SettingsAction) {
+fn show_storage_card(
+    ui: &mut Ui,
+    config: &AppConfig,
+    state: &mut SettingsUiState,
+    action: &mut SettingsAction,
+) {
     card(ui, "", |ui| {
         form_row(ui, "Save Folder", |ui| {
-            let mut dir = config.clips_dir.to_string_lossy().into_owned();
+            let saved = || config.clips_dir.to_string_lossy().into_owned();
+            let mut dir = state.folder_draft.clone().unwrap_or_else(saved);
             let width = (ui.available_width() - 90.0).clamp(160.0, 420.0);
             if text_field(ui, &mut dir, width).changed() {
-                config.clips_dir = std::path::PathBuf::from(dir);
+                state.folder_draft = Some(dir);
             }
             if secondary_button(ui, "Browse").clicked() {
                 *action = SettingsAction::BrowseFolder;

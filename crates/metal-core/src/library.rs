@@ -1,4 +1,4 @@
-use crate::edit::{original_is_shareable, EditList, MadeFrom, Private};
+use crate::edit::{original_is_shareable, write_whole, EditList, MadeFrom, Private};
 use crate::models::{AudioTrack, ClipKind, ClipMetadata, TrackKind};
 use crate::sanitize::{resolve_unique_path, sanitize_filename_segment};
 use crate::traits::{LibraryStore, StoreError};
@@ -16,14 +16,16 @@ const SIDECAR_SUFFIX: &str = ".meta.json";
 const THUMBNAIL_SUFFIX: &str = ".thumb.jpg";
 const WAVEFORM_SUFFIX: &str = ".peaks";
 const EDIT_SUFFIX: &str = ".edit.json";
+/// Where a sidecar goes that can't be read, before a new one takes its place.
+const DAMAGED_SUFFIX: &str = ".meta.json.unreadable";
 
 /// Folder for screenshots inside the clips folder. The library only looks at videos.
 pub const SCREENSHOTS_DIR: &str = "Screenshots";
 
 /// Files kept beside a clip, named `<clip>.mp4<suffix>`. Delete and rename both work from this
 /// list, so a new kind of file only has to be added here.
-pub const COMPANION_SUFFIXES: [&str; 5] =
-    [SIDECAR_SUFFIX, THUMBNAIL_SUFFIX, ".events.jsonl", EDIT_SUFFIX, WAVEFORM_SUFFIX];
+pub const COMPANION_SUFFIXES: [&str; 6] =
+    [SIDECAR_SUFFIX, THUMBNAIL_SUFFIX, ".events.jsonl", EDIT_SUFFIX, WAVEFORM_SUFFIX, DAMAGED_SUFFIX];
 
 /// What enforcing the storage limit came to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,6 +80,28 @@ fn parse_sidecar(json: &str) -> Option<ClipMetadata> {
         }
     }
     Some(clip)
+}
+
+/// Finds the clips in an export again after the whole library was moved to another folder. How
+/// the export's own place changed, from `clip.file_path` to `video_path`, tells where they went.
+fn follow_moved_library(clip: &mut ClipMetadata, video_path: &Path) {
+    let (mut was, mut is) = (clip.file_path.as_path(), video_path);
+    while let (Some(a), Some(b)) = (was.file_name(), is.file_name()) {
+        if a != b {
+            break;
+        }
+        (was, is) = (was.parent().unwrap_or(was), is.parent().unwrap_or(is));
+    }
+    if was == is || was.as_os_str().is_empty() {
+        return;
+    }
+    for made in &mut clip.made_from {
+        let Ok(inside) = made.video.strip_prefix(was) else { continue };
+        let moved = is.join(inside);
+        if moved.exists() || EditList::path_for(&moved).exists() {
+            made.video = moved;
+        }
+    }
 }
 
 impl FsLibraryStore {
@@ -141,12 +165,23 @@ impl FsLibraryStore {
 
     /// The clips in an export. Empty for any other video.
     pub fn made_from(video_path: &Path) -> Vec<MadeFrom> {
-        Self::saved_details(video_path).map(|clip| clip.made_from).unwrap_or_default()
+        let Some(mut clip) = Self::saved_details(video_path) else { return Vec::new() };
+        follow_moved_library(&mut clip, video_path);
+        clip.made_from
     }
 
     /// Why an export may not leave this PC any more: a clip in it hides or mutes more than when it
     /// was made. `None` if it still may, and for any other video.
     pub fn private_since(video_path: &Path) -> Option<Private> {
+        let damaged = Self::companion_path(video_path, DAMAGED_SUFFIX).exists()
+            || match std::fs::read_to_string(Self::sidecar_path_for(video_path)) {
+                Ok(json) => parse_sidecar(&json).is_none(),
+                Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+            };
+        if damaged && Self::is_export(video_path) {
+            // What it was made from is lost, so there's no telling.
+            return Some(Private::Unreadable);
+        }
         Self::made_from(video_path).iter().find_map(MadeFrom::private_now)
     }
 
@@ -216,11 +251,14 @@ impl FsLibraryStore {
         if !dir.exists() {
             return Ok(());
         }
-        for entry in std::fs::read_dir(dir)? {
-            let entry = entry?;
+        for entry in std::fs::read_dir(dir)?.flatten() {
             let path = entry.path();
             if path.is_dir() {
-                Self::collect_mp4s(&path, out)?;
+                // The library can be a whole drive, with Windows' own folders in it. One that may
+                // not be read is left out, and deleted clips stay out of sight.
+                if !entry.file_name().eq_ignore_ascii_case("$RECYCLE.BIN") {
+                    let _ = Self::collect_mp4s(&path, out);
+                }
             } else if path
                 .extension()
                 .and_then(|e| e.to_str())
@@ -285,12 +323,12 @@ impl FsLibraryStore {
         let Some(mut clip) = saved else {
             return self.infer_metadata(video_path);
         };
+        follow_moved_library(&mut clip, video_path);
         clip.file_path = video_path.to_path_buf();
         clip.size_bytes = std::fs::metadata(video_path)?.len();
-        if clip.thumbnail_path.is_none() {
-            let thumb = Self::thumbnail_path_for(video_path);
-            clip.thumbnail_path = thumb.exists().then_some(thumb);
-        }
+        // Not the saved path: that's out of date once the library was moved.
+        let thumb = Self::thumbnail_path_for(video_path);
+        clip.thumbnail_path = thumb.exists().then_some(thumb);
         if clip.title.trim().is_empty() {
             clip.title = video_path
                 .file_stem()
@@ -302,12 +340,18 @@ impl FsLibraryStore {
     }
 
     /// Reads a clip that's about to be saved again. Unlike `load_clip`, a sidecar that's there but
-    /// can't be read is an error: carrying on would replace the user's tags with nothing.
+    /// can't be read is an error: carrying on would replace the user's tags with nothing. One with
+    /// damaged contents is kept under another name first.
     fn load_for_change(&self, video_path: &Path) -> Result<ClipMetadata, StoreError> {
-        match std::fs::read(Self::sidecar_path_for(video_path)) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
-            _ => self.load_clip(video_path),
+        let sidecar = Self::sidecar_path_for(video_path);
+        match std::fs::read(&sidecar) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+            Ok(raw) if std::str::from_utf8(&raw).ok().and_then(parse_sidecar).is_none() => {
+                std::fs::rename(&sidecar, Self::companion_path(video_path, DAMAGED_SUFFIX))?;
+            }
+            _ => {}
         }
+        self.load_clip(video_path)
     }
 
     /// Changes a clip's saved details. `change` is given what's on disk now, never an older copy
@@ -422,9 +466,7 @@ impl LibraryStore for FsLibraryStore {
             std::fs::create_dir_all(parent)?;
         }
         let json = serde_json::to_string_pretty(clip)?;
-        let tmp = sidecar.with_extension("json.tmp");
-        std::fs::write(&tmp, json)?;
-        std::fs::rename(&tmp, &sidecar)?;
+        write_whole(&sidecar, &json)?;
         Ok(())
     }
 
@@ -447,7 +489,7 @@ impl LibraryStore for FsLibraryStore {
         let parent = old.parent().unwrap_or(&self.root);
         let same_name = old
             .file_stem()
-            .is_some_and(|name| name.eq_ignore_ascii_case(&stem));
+            .is_some_and(|name| name.to_string_lossy().to_lowercase() == stem.to_lowercase());
         let new = if same_name {
             parent.join(format!("{stem}.mp4"))
         } else {

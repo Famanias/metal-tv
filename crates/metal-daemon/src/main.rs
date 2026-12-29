@@ -494,8 +494,7 @@ fn main() {
             }
             IpcRequest::Shutdown => {
                 uploads.ask_to_stop();
-                st.stop_replay();
-                let job = st.end_recording();
+                let job = st.shut_down();
                 drop(st);
                 if let Some(job) = job {
                     let _ = job.run();

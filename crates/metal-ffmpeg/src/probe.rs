@@ -93,7 +93,15 @@ struct FfprobeStream {
     #[serde(default)]
     side_data_list: Vec<FfprobeSideData>,
     #[serde(default)]
+    disposition: FfprobeDisposition,
+    #[serde(default)]
     tags: std::collections::HashMap<String, String>,
+}
+
+#[derive(Default, Deserialize)]
+struct FfprobeDisposition {
+    #[serde(default)]
+    attached_pic: u8,
 }
 
 #[derive(Deserialize)]
@@ -152,7 +160,8 @@ pub fn probe_media(paths: &FfmpegPaths, media_path: &Path) -> Result<MediaProbe,
 
     for stream in &parsed.streams {
         match stream.codec_type.as_deref() {
-            Some("video") => {
+            // A cover picture is listed as a video too.
+            Some("video") if stream.disposition.attached_pic == 0 => {
                 if let Some(w) = stream.width {
                     width = w;
                 }

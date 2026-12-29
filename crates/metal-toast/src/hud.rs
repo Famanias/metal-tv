@@ -7,7 +7,7 @@ use metal_core::config::ToastCorner;
 use metal_core::ipc::{send_request, IpcRequest, IpcResponse};
 use metal_core::models::{CaptureState, CaptureStatus, MicState};
 use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tiny_skia::{Color, FillRule, LineCap, Paint, PathBuilder, Pixmap, Stroke, Transform};
 use windows::core::w;
 use windows::Win32::Foundation::{ERROR_PIPE_BUSY, LPARAM, WPARAM};
@@ -18,7 +18,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 const POLL: Duration = Duration::from_millis(250);
 /// How long the recorder can be unreachable before the HUD gives up on it.
-const GONE_AFTER: Duration = Duration::from_secs(3);
+const GONE_AFTER: u32 = 12;
 
 const HEIGHT: u32 = 28;
 const TEXT_PX: f32 = 12.5;
@@ -145,11 +145,12 @@ pub fn render_hud(content: &HudContent, font: Option<&Font>) -> Pixmap {
 /// Asks the recorder for its status until it goes away, passing on what changed.
 fn watch(pipe: &str, mut changed: impl FnMut(HudContent)) {
     let mut shown = None;
-    let mut last_seen = Instant::now();
-    while last_seen.elapsed() < GONE_AFTER {
+    // Counted, not timed: the time a PC spends asleep would count too, and end the HUD.
+    let mut missed = 0;
+    while missed < GONE_AFTER {
         match send_request(pipe, &IpcRequest::GetStatus) {
             Ok(IpcResponse::Status { status }) => {
-                last_seen = Instant::now();
+                missed = 0;
                 let content = HudContent::from(&*status);
                 if shown.as_ref() != Some(&content) {
                     changed(content.clone());
@@ -157,10 +158,8 @@ fn watch(pipe: &str, mut changed: impl FnMut(HudContent)) {
                 }
             }
             // It's there, but answering someone else.
-            Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY.0 as i32) => {
-                last_seen = Instant::now();
-            }
-            _ => {}
+            Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY.0 as i32) => missed = 0,
+            _ => missed += 1,
         }
         std::thread::sleep(POLL);
     }

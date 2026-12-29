@@ -289,22 +289,22 @@ fn screenshots_leave_the_webcam_out_until_told_otherwise() {
     engine.webcam = webcam;
     assert_eq!(engine.current_status().webcam, WebcamStatus::Off);
     engine.start_replay();
-    let shot = |engine: &Engine| engine.take_screenshot().ok().map(|s| s.frame.bgra.to_vec());
+    let shot = |engine: &mut Engine| engine.take_screenshot().ok().map(|s| s.frame.bgra.to_vec());
 
-    wait_for("a screenshot", || shot(&engine).is_some());
+    wait_for("a screenshot", || shot(&mut engine).is_some());
     wait_for("the webcam", || engine.current_status().webcam == WebcamStatus::On);
     for _ in 0..20 {
-        assert!(shot(&engine).unwrap() == bare());
+        assert!(shot(&mut engine).unwrap() == bare());
         std::thread::sleep(Duration::from_millis(7));
     }
 
     config.webcam_in_screenshots = true;
     engine.webcam.configure(&config);
-    wait_for("the webcam in it", || shot(&engine).unwrap() == with_face(config.webcam_spot));
+    wait_for("the webcam in it", || shot(&mut engine).unwrap() == with_face(config.webcam_spot));
 
     config.webcam_in_screenshots = false;
     engine.webcam.configure(&config);
-    wait_for("it to be gone", || shot(&engine).unwrap() == bare());
+    wait_for("it to be gone", || shot(&mut engine).unwrap() == bare());
     assert_eq!(engine.current_status().webcam, WebcamStatus::On);
     assert_eq!(desk.opened.load(SeqCst), 1);
 

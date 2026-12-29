@@ -197,6 +197,24 @@ fn neighbour(order: &[String], clips: &[ClipMetadata], id: &str, by: isize) -> O
     found.cloned()
 }
 
+/// A clip copied in Explorer has the ID of the original, so what's done to one would be done to the
+/// other. The oldest file keeps the ID, as in the recorder's uploader.
+fn tell_copies_apart(clips: &mut [ClipMetadata]) {
+    let mut same: HashMap<String, Vec<usize>> = HashMap::new();
+    for (i, clip) in clips.iter().enumerate() {
+        same.entry(clip.id.clone()).or_default().push(i);
+    }
+    for mut copies in same.into_values().filter(|c| c.len() > 1) {
+        copies.sort_by_cached_key(|i| {
+            let file = &clips[*i].file_path;
+            (std::fs::metadata(file).and_then(|m| m.created()).ok(), file.clone())
+        });
+        for i in copies.into_iter().skip(1) {
+            clips[i].id = uuid::Uuid::new_v4().to_string();
+        }
+    }
+}
+
 impl MetalApp {
     pub fn new(clips_dir_override: Option<PathBuf>) -> Self {
         let isolated = clips_dir_override.is_some();
@@ -491,6 +509,7 @@ impl MetalApp {
                 clip.id.clone_from(id);
             }
         }
+        tell_copies_apart(&mut clips);
         self.clips = clips;
         self.new_titles = true;
         self.count_storage();
@@ -659,7 +678,7 @@ impl MetalApp {
 
     pub fn open_clip_viewer(&mut self, clip_id: &str) {
         self.keep_note();
-        self.keep_edit();
+        self.keep_edit_for_good();
         if let Some(idx) = self.clips.iter().position(|c| c.id == clip_id) {
             // If duration hasn't been probed yet, probe immediately so Viewer never loops at 0.2s/0.5s
             if self.clips[idx].duration_secs <= 0.0 {
@@ -810,6 +829,27 @@ impl MetalApp {
         }
     }
 
+    /// The same, before the clip is let go of. If saving failed earlier it's tried once more:
+    /// nothing else remembers what was hidden.
+    fn keep_edit_for_good(&mut self) {
+        if self.viewer.as_ref().is_some_and(|vs| vs.edit_failed) {
+            let open = self.viewer.as_ref().map(|vs| &vs.clip_id);
+            let clip = self.clips.iter().find(|c| Some(&c.id) == open).cloned();
+            if let Some((clip, vs)) = clip.zip(self.viewer.as_mut()) {
+                match vs.edit_to_save(&clip).save(&clip.file_path) {
+                    Ok(()) => vs.edit_failed = false,
+                    Err(e) => {
+                        self.notice = Some(format!(
+                            "Your edit of {} couldn't be saved, so nothing in it is hidden or muted: {e}",
+                            clip.title
+                        ));
+                    }
+                }
+            }
+        }
+        self.keep_edit();
+    }
+
     /// Keeps the open clip's edit beside it as it changes.
     fn save_edit(&mut self, clip: &ClipMetadata) {
         let Some(vs) = self.viewer.as_mut() else { return };
@@ -821,10 +861,12 @@ impl MetalApp {
         if current {
             return;
         }
-        if let Err(e) = edit.save(&clip.file_path) {
+        let saved = edit.save(&clip.file_path);
+        vs.edit_failed = saved.is_err();
+        if let Err(e) = saved {
             vs.status_message = Some(format!("Your edit couldn't be saved: {e}"));
         }
-        // Not tried again until the next change.
+        // Not tried again until the next change, or when the clip is left.
         vs.saved_edit = Some(edit);
     }
 
@@ -862,6 +904,9 @@ impl MetalApp {
     }
 
     pub fn queue_export(&mut self, then: Then, animation: Option<AnimationFormat>) {
+        if self.is_restarting() {
+            return;
+        }
         let Some(v) = &self.viewer else { return };
         let Some(clip) = self.clips.iter().find(|c| c.id == v.clip_id) else {
             return;
@@ -984,6 +1029,9 @@ impl MetalApp {
 
     /// Queues videos to be copied into the library.
     pub fn import(&mut self, files: Vec<PathBuf>) {
+        if self.is_restarting() {
+            return;
+        }
         let given = files.len();
         let ours = |file: &PathBuf| file.starts_with(&self.config.clips_dir);
         let (there, others): (Vec<_>, Vec<_>) = files.into_iter().partition(ours);
@@ -1070,16 +1118,11 @@ impl MetalApp {
     fn apply_folder_picker_result(&mut self, res: Result<Option<PathBuf>, String>) {
         match res {
             Ok(Some(path)) => {
-                self.config.clips_dir = path.clone();
-                let save_res = self.config.save_atomic(&self.config_path);
-                self.ipc.send_async(IpcRequest::UpdateConfig {
-                    config: Box::new(self.config.clone()),
-                });
+                self.settings_ui.folder_draft = None;
+                self.change_setting(|c| c.clips_dir.clone_from(&path));
                 self.reload_library();
-                self.settings_ui.feedback_message = Some(match save_res {
-                    Ok(()) => format!("Storage folder updated: {}", path.display()),
-                    Err(e) => format!("Updated folder (save warning: {e})"),
-                });
+                self.settings_ui.feedback_message =
+                    Some(format!("Storage folder updated: {}", path.display()));
             }
             Ok(None) => {
                 self.settings_ui.feedback_message = None;
@@ -1201,6 +1244,16 @@ impl MetalApp {
                 let _ = spawn_sibling_daemon();
             }
         }
+    }
+
+    /// Whether the app is about to close for its restart as administrator. A job started now would
+    /// keep it open, with the recorder already stopped.
+    fn is_restarting(&mut self) -> bool {
+        let restarting = self.elevation_rx.is_some();
+        if restarting {
+            self.notice = Some("Wait until Metal TV has restarted.".into());
+        }
+        restarting
     }
 
     fn begin_elevated_restart(&mut self) {
@@ -1668,6 +1721,10 @@ impl MetalApp {
                         SettingsAction::RestartAsAdmin => self.begin_elevated_restart(),
                         SettingsAction::ShowShortcuts => self.show_shortcuts = true,
                         SettingsAction::SaveAndSync => {
+                            let folder = self.settings_ui.folder_draft.take();
+                            if let Some(folder) = folder.filter(|f| !f.trim().is_empty()) {
+                                self.config.clips_dir = PathBuf::from(folder.trim());
+                            }
                             let mut save_res = self
                                 .config
                                 .save_atomic(&self.config_path)
@@ -1904,7 +1961,9 @@ impl MetalApp {
             ) {
                 StorageModalAction::Close => {
                     self.show_storage_modal = false;
-                    let _ = self.config.save_atomic(&self.config_path);
+                    // The recorder has to hear of it too: it's the one that deletes clips.
+                    let cap = self.config.storage_cap_gb;
+                    self.change_setting(|c| c.storage_cap_gb = cap);
                 }
                 StorageModalAction::EnforceCapNow => {
                     if let Some(gb) = self.config.storage_cap_gb {
@@ -1912,7 +1971,8 @@ impl MetalApp {
                         // Read again, because a clip may have been saved a moment ago.
                         match CloudState::load(&state_path(&self.config_path)) {
                             Ok(cloud) => {
-                                let _ = self.store.enforce_storage_cap_except(cap, &|c| cloud.keeps(c));
+                                let keep = |c: &ClipMetadata| cloud.keeps(c) || self.jobs.needs(&c.file_path);
+                                let _ = self.store.enforce_storage_cap_except(cap, &keep);
                             }
                             Err(e) => {
                                 self.notice = Some(format!(
@@ -2009,7 +2069,7 @@ impl eframe::App for MetalApp {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.mic_test.reset();
         self.keep_note();
-        self.keep_edit();
+        self.keep_edit_for_good();
         if self.ipc.is_enabled() && recorder_running() {
             shut_down_recorder(DaemonIpcClient::default(), Duration::from_secs(2));
         }
