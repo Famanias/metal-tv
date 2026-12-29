@@ -540,10 +540,11 @@ fn export(work: &ExportJob, mut on_progress: impl FnMut(f32) -> bool) -> Result<
             on_progress(p.fraction)
         })
     } else {
-        if !work.encoder_checked {
-            request.encoder = pick_best_encoder(&paths, work.encoder_override);
-        }
-        run_export(&paths, &job, &request, |p| on_progress(p.fraction))
+        let encoder = || match work.encoder_checked {
+            true => request.encoder,
+            false => pick_best_encoder(&paths, work.encoder_override),
+        };
+        run_export(&paths, &job, &request, encoder, |p| on_progress(p.fraction))
     };
     if let Err(e) = result {
         return Err(match e {

@@ -55,7 +55,8 @@ fn test_encoder(ffmpeg: &Path, encoder: EncoderKind) -> bool {
 }
 
 /// The H.264 encoders that work here, best first: graphics card, then x264, then Windows' own.
-pub fn probe_encoders(paths: &FfmpegPaths) -> Vec<EncoderKind> {
+/// Each is only tried once it's asked for, as starting one can take a second.
+pub fn probe_encoders(paths: &FfmpegPaths) -> impl Iterator<Item = EncoderKind> + '_ {
     [
         EncoderKind::Nvenc,
         EncoderKind::Amf,
@@ -65,7 +66,6 @@ pub fn probe_encoders(paths: &FfmpegPaths) -> Vec<EncoderKind> {
     ]
     .into_iter()
     .filter(|kind| test_encoder(&paths.ffmpeg, *kind))
-    .collect()
 }
 
 pub fn pick_best_encoder(paths: &FfmpegPaths, override_kind: Option<EncoderKind>) -> EncoderKind {
@@ -74,10 +74,7 @@ pub fn pick_best_encoder(paths: &FfmpegPaths, override_kind: Option<EncoderKind>
             return kind;
         }
     }
-    probe_encoders(paths)
-        .into_iter()
-        .next()
-        .unwrap_or(EncoderKind::MediaFoundation)
+    probe_encoders(paths).next().unwrap_or(EncoderKind::MediaFoundation)
 }
 
 #[derive(Deserialize)]

@@ -28,7 +28,7 @@ fn make_largesize_box(box_type: &[u8; 4], payload: &[u8]) -> Vec<u8> {
 fn discover_and_probe_encoders() {
     let paths = discover_ffmpeg().expect("ffmpeg.exe should be installed on PATH");
     assert!(paths.ffmpeg.is_file());
-    let encoders = probe_encoders(&paths);
+    let encoders: Vec<_> = probe_encoders(&paths).collect();
     assert!(encoders.contains(&EncoderKind::CpuX264));
     assert_eq!(encoders.last(), Some(&EncoderKind::MediaFoundation), "the last resort");
 
@@ -37,7 +37,7 @@ fn discover_and_probe_encoders() {
         ffmpeg: r"C:\Windows\System32\where.exe".into(),
         ffprobe: None,
     };
-    assert!(probe_encoders(&none).is_empty());
+    assert!(probe_encoders(&none).next().is_none());
     let picked = pick_best_encoder(&none, Some(EncoderKind::CpuX264));
     assert_eq!(picked, EncoderKind::MediaFoundation);
 }

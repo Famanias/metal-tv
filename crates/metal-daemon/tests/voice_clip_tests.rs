@@ -105,19 +105,28 @@ fn listening() -> Option<(Arc<VoiceClip>, Receiver<Instant>)> {
     Some((voice, heard))
 }
 
-/// Passes sound on faster than it was spoken, but slowly enough that none is dropped.
-fn feed(sound: &[f32], mut hear: impl FnMut(&[f32])) {
+/// Passes sound on faster than it was spoken. Waits whenever the listener is behind, as on a busy
+/// PC or while the engine still loads, so none is dropped.
+fn feed(voice: &VoiceClip, sound: &[f32]) {
     for (i, block) in sound.chunks(BLOCK).enumerate() {
-        hear(block);
+        let started = Instant::now();
+        while !voice.hear(block, 2) {
+            assert!(started.elapsed() < Duration::from_secs(60), "the listener is stuck");
+            std::thread::sleep(Duration::from_millis(5));
+        }
         if i % 20 == 19 {
             std::thread::sleep(Duration::from_millis(20));
         }
     }
 }
 
-fn count(heard: &Receiver<Instant>) -> usize {
+/// How often the command was heard. Gives a slow PC time to hear it `expected` times, then
+/// listens a moment longer for one too many.
+fn count(heard: &Receiver<Instant>, expected: usize) -> usize {
+    let limit = Duration::from_secs(20);
+    let wanted = (0..expected).map_while(|_| heard.recv_timeout(limit).ok()).count();
     std::thread::sleep(Duration::from_millis(500));
-    heard.try_iter().count()
+    wanted + heard.try_iter().count()
 }
 
 #[test]
@@ -133,17 +142,17 @@ fn hears_the_command_once_and_ignores_other_talk() {
         let (Ok(talk), Ok(command)) = (say(speaker, 0, talk), say(speaker, 0, COMMAND)) else {
             continue;
         };
-        feed(&talk, |s| voice.hear(s, 2));
-        assert_eq!(count(&heard), 0, "voice {speaker}, ordinary talk");
-        feed(&command, |s| voice.hear(s, 2));
-        assert_eq!(count(&heard), 1, "voice {speaker}, the command");
-        feed(&say(speaker, 0, "Nice shot! Metal, clip that").unwrap(), |s| voice.hear(s, 2));
-        assert_eq!(count(&heard), 1, "voice {speaker}, straight after other words");
+        feed(&voice, &talk);
+        assert_eq!(count(&heard, 0), 0, "voice {speaker}, ordinary talk");
+        feed(&voice, &command);
+        assert_eq!(count(&heard, 1), 1, "voice {speaker}, the command");
+        feed(&voice, &say(speaker, 0, "Nice shot! Metal, clip that").unwrap());
+        assert_eq!(count(&heard, 1), 1, "voice {speaker}, straight after other words");
     }
 
     voice.configure(&config(|c| c.voice_clip = false), || {});
-    feed(&say(0, 0, COMMAND).unwrap(), |s| voice.hear(s, 2));
-    assert_eq!(count(&heard), 0, "turned off");
+    feed(&voice, &say(0, 0, COMMAND).unwrap());
+    assert_eq!(count(&heard, 0), 0, "turned off");
 }
 
 /// Plays a recording back at the speed a microphone would deliver it, then silence.
@@ -182,11 +191,11 @@ fn hears_nothing_while_the_push_to_talk_key_is_up() {
     let mut mic = GatedMic::new(Spoken(sound), Arc::clone(&control), Some(voice));
     let mut out = Vec::new();
     (0..blocks).for_each(|_| assert!(mic.read_samples_f32(&mut out) > 0));
-    assert_eq!(count(&heard), 0);
+    assert_eq!(count(&heard, 0), 0);
 
     control.configure(&config(|_| {}));
     (0..blocks).for_each(|_| assert!(mic.read_samples_f32(&mut out) > 0));
-    assert_eq!(count(&heard), 1);
+    assert_eq!(count(&heard, 1), 1);
 }
 
 #[test]
@@ -196,7 +205,7 @@ fn never_holds_up_the_thread_recording_the_microphone() {
     // An hour, far more than the engine keeps up with. The rest has to be dropped.
     let started = Instant::now();
     let block = vec![0.1; BLOCK];
-    (0..3600 * 50).for_each(|_| voice.hear(&block, 2));
+    (0..3600 * 50).for_each(|_| _ = voice.hear(&block, 2));
     let each = started.elapsed() / (3600 * 50);
     assert!(each < Duration::from_millis(1), "took {each:?} per 20 ms of sound");
 }
@@ -380,7 +389,7 @@ fn measure() {
                         if let Some(ratio) = ratio {
                             add_noise(&mut sound, ratio);
                         }
-                        feed(&sound, |s| voice.hear(s, 2));
+                        feed(&voice, &sound);
                         std::thread::sleep(Duration::from_millis(100));
                         heard.try_iter().count()
                     };
@@ -499,15 +508,15 @@ fn hears_shouted_quiet_and_clipped_commands_without_false_alarms() {
     }
 
     for (label, sample) in cases {
-        feed(&sample, |s| voice.hear(s, 2));
-        assert_eq!(count(&heard), 1, "should hear: {label}");
+        feed(&voice, &sample);
+        assert_eq!(count(&heard, 1), 1, "should hear: {label}");
     }
 
     // Shouted near-misses must still not false-trigger.
     for phrase in ["clip that", "bro clip that", "little clip hat", "the metal door"] {
         let loud = scale_clip(&say(0, 2, phrase).unwrap(), 6.0, 0.0);
-        feed(&loud, |s| voice.hear(s, 2));
-        assert_eq!(count(&heard), 0, "shouted false alarm on: {phrase}");
+        feed(&voice, &loud);
+        assert_eq!(count(&heard, 0), 0, "shouted false alarm on: {phrase}");
     }
 }
 
@@ -533,7 +542,7 @@ fn hears_the_command_even_when_a_strict_noise_gate_is_on() {
         }
     }
     assert!(recorded_peak < 0.001, "recorded mic track should stay gated");
-    assert_eq!(count(&heard), 1, "voice command should still hear through the noise gate");
+    assert_eq!(count(&heard, 1), 1, "voice command should still hear through the noise gate");
 }
 
 /// Realistic continuous room noise (normalized to `target_peak_db` like a live Fifine USB mic)
@@ -599,8 +608,8 @@ fn hears_command_after_continuous_room_noise_and_clicks() {
         let base = room_noise_with_clicks(14.0, noise_db, true, 101);
         let with_talk = mix_at(&base, 3.0, &talk, speech_gain);
         let with_cmd = mix_at(&with_talk, 10.0, &cmd, speech_gain);
-        feed(&with_cmd, |s| voice.hear(s, 2));
-        assert_eq!(count(&heard), 1, "should hear over continuous noise: {label}");
+        feed(&voice, &with_cmd);
+        assert_eq!(count(&heard, 1), 1, "should hear over continuous noise: {label}");
     }
 
     // Real-time 20 ms paced stream over -52 dB room noise + clicks (exact live daemon cadence).
@@ -612,7 +621,7 @@ fn hears_command_after_continuous_room_noise_and_clicks() {
         std::thread::sleep(due.saturating_sub(started.elapsed()));
         voice.hear(block, 2);
     }
-    assert_eq!(count(&heard), 1, "should hear in real-time paced room noise + clicks");
+    assert_eq!(count(&heard, 1), 1, "should hear in real-time paced room noise + clicks");
 }
 
 #[test]
@@ -635,8 +644,8 @@ fn hears_natural_and_accented_variants_with_zero_false_alarms() {
         "Nice shot, metal, clip dot",
     ] {
         let spoken = say(0, 0, phrase).unwrap();
-        feed(&noise_bg(&spoken, 0.316), |s| voice.hear(s, 2));
-        assert_eq!(count(&heard), 1, "should hear variant: {phrase}");
+        feed(&voice, &noise_bg(&spoken, 0.316));
+        assert_eq!(count(&heard, 1), 1, "should hear variant: {phrase}");
     }
 
     // Explicit 450 ms pause between "Metal" and "clip that" over continuous room noise.
@@ -657,8 +666,8 @@ fn hears_natural_and_accented_variants_with_zero_false_alarms() {
     paused.resize(paused.len() + RATE * 450 / 1000 * 2, 0.0);
     paused.extend_from_slice(&trim_silence(&say(0, 0, "clip that").unwrap()));
     paused.resize(paused.len() + RATE * 2, 0.0);
-    feed(&noise_bg(&paused, 0.316), |s| voice.hear(s, 2));
-    assert_eq!(count(&heard), 1, "should hear command with pause after Metal");
+    feed(&voice, &noise_bg(&paused, 0.316));
+    assert_eq!(count(&heard, 1), 1, "should hear command with pause after Metal");
 
     // Near-miss negatives (including "a metal clip" and "clip it"/"clip dot") must never trigger
     // across either installed English voice (voice ordering differs between Win 11 and Server 2025).
@@ -682,9 +691,9 @@ fn hears_natural_and_accented_variants_with_zero_false_alarms() {
         ] {
             for gain in [0.316_f32, 6.0] {
                 let spoken = say(speaker, 2, phrase).unwrap();
-                feed(&noise_bg(&spoken, gain), |s| voice.hear(s, 2));
+                feed(&voice, &noise_bg(&spoken, gain));
                 assert_eq!(
-                    count(&heard),
+                    count(&heard, 0),
                     0,
                     "false alarm on voice {speaker} '{phrase}' at gain {gain}"
                 );
@@ -730,16 +739,16 @@ fn a_taught_voice_is_used_as_soon_as_it_is_saved() {
 
     for text in [COMMAND, "Nice shot! Metal, clip that", "oh my god, metal, clip that"] {
         for speed in [-1, 0, 2] {
-            feed(&say(0, speed, text).unwrap(), |s| voice.hear(s, 2));
-            assert_eq!(count(&heard), 1, "{text} at speed {speed}");
+            feed(&voice, &say(0, speed, text).unwrap());
+            assert_eq!(count(&heard, 1), 1, "{text} at speed {speed}");
         }
     }
     let close = ["better get that", "bro clip that", "a metal clip", "the metal door", "let me get that"];
     for texts in [&ORDINARY[..], &close] {
         for text in texts {
-            feed(&say(0, 1, text).unwrap(), |s| voice.hear(s, 2));
+            feed(&voice, &say(0, 1, text).unwrap());
         }
-        assert_eq!(count(&heard), 0, "one of {texts:?}");
+        assert_eq!(count(&heard, 0), 0, "one of {texts:?}");
     }
 
     std::fs::remove_file(&path).unwrap();
