@@ -201,71 +201,107 @@ impl Webcam {
 }
 
 /// The webcam at the size it's drawn.
-struct Scaled {
+pub(crate) struct Scaled {
     taken: Instant,
-    place: (u32, u32, u32, u32),
+    /// Left, top, width and height.
+    pub(crate) place: (u32, u32, u32, u32),
     /// One pixel larger than `place` on every side.
     bgra: Vec<u8>,
 }
 
-/// A video source with the webcam drawn onto it.
-pub struct WithWebcam<B> {
-    inner: B,
-    webcam: Arc<Webcam>,
-    scaled: Option<Scaled>,
-    covered: Option<Patch>,
+impl Scaled {
+    /// The pixels from the first one that's drawn, and the bytes from one row to the next.
+    pub(crate) fn pixels(&self) -> (&[u8], usize) {
+        let pitch = (self.place.2 as usize + 2) * 4;
+        (&self.bgra[pitch + 4..], pitch)
+    }
 }
 
-impl<B: CaptureBackend> WithWebcam<B> {
-    pub fn new(inner: B, webcam: Arc<Webcam>) -> Self {
+/// One capture's use of the webcam. The camera is open while there's any.
+pub(crate) struct Overlay {
+    webcam: Arc<Webcam>,
+    scaled: Option<Scaled>,
+    pub(crate) in_screenshots: bool,
+}
+
+impl Overlay {
+    pub(crate) fn new(webcam: Arc<Webcam>) -> Self {
         let mut st = webcam.state.lock().unwrap();
         st.sessions += 1;
         webcam.start_if_wanted(&mut st);
         drop(st);
-        Self { inner, webcam, scaled: None, covered: None }
+        Self { webcam, scaled: None, in_screenshots: false }
     }
 
-    fn draw(&mut self, frame: &mut [u8]) {
-        self.covered = None;
-        let (newest, spot, in_screenshots) = {
+    /// What to draw onto a frame of this size now, if anything.
+    pub(crate) fn next(&mut self, frame: (u32, u32)) -> Option<&Scaled> {
+        let (newest, spot) = {
             let st = self.webcam.state.lock().unwrap();
-            (st.newest.clone(), st.spot, st.in_screenshots)
+            self.in_screenshots = st.in_screenshots;
+            (st.newest.clone(), st.spot)
         };
         let Some((picture, taken)) = newest.filter(|(_, taken)| taken.elapsed() < TOO_OLD) else {
             self.scaled = None;
-            return;
+            return None;
         };
-        let frame_width = self.inner.width();
         let cam = (picture.width, picture.height);
-        let place = spot.place((frame_width, self.inner.height()), cam);
-        let (left, top, width, height) = place;
+        let place = spot.place(frame, cam);
         // `fit_bgra` can leave a black line at an edge when the shape doesn't divide evenly, so
         // the outermost pixels are cut off.
-        let scaled_width = width as usize + 2;
         let scaled = match self.scaled.take() {
             Some(s) if s.taken == taken && s.place == place => s,
             old => {
                 let mut bgra = old.map_or_else(Vec::new, |s| s.bgra);
-                let size = (scaled_width, height as usize + 2);
+                let size = (place.2 as usize + 2, place.3 as usize + 2);
                 bgra.resize(size.0 * size.1 * 4, 0);
                 let cam = (cam.0 as usize, cam.1 as usize);
                 fit_bgra(&picture.bgra, cam.0 * 4, cam, &mut bgra, size);
                 Scaled { taken, place, bgra }
             }
         };
+        Some(self.scaled.insert(scaled))
+    }
+}
 
+impl Drop for Overlay {
+    fn drop(&mut self) {
+        // The camera's thread notices by itself, with its next picture.
+        let mut st = self.webcam.state.lock().unwrap();
+        st.sessions -= 1;
+        st.idle_since = Some(Instant::now());
+    }
+}
+
+/// A video source with the webcam drawn onto it.
+pub struct WithWebcam<B> {
+    inner: B,
+    overlay: Overlay,
+    covered: Option<Patch>,
+}
+
+impl<B: CaptureBackend> WithWebcam<B> {
+    pub fn new(inner: B, webcam: Arc<Webcam>) -> Self {
+        Self { inner, overlay: Overlay::new(webcam), covered: None }
+    }
+
+    fn draw(&mut self, frame: &mut [u8]) {
+        self.covered = None;
+        let frame_width = self.inner.width();
+        let Some(scaled) = self.overlay.next((frame_width, self.inner.height())) else {
+            return;
+        };
+        let (left, top, width, height) = scaled.place;
+        let (pixels, pitch) = scaled.pixels();
         let row = width as usize * 4;
-        let mut covered = Vec::with_capacity(if in_screenshots { 0 } else { row * height as usize });
+        let mut covered = Vec::with_capacity(row * height as usize);
         for y in 0..height as usize {
             let at = ((top as usize + y) * frame_width as usize + left as usize) * 4;
             let under = &mut frame[at..][..row];
-            if !in_screenshots {
-                covered.extend_from_slice(under);
-            }
-            under.copy_from_slice(&scaled.bgra[((y + 1) * scaled_width + 1) * 4..][..row]);
+            covered.extend_from_slice(under);
+            under.copy_from_slice(&pixels[y * pitch..][..row]);
         }
-        self.scaled = Some(scaled);
-        self.covered = (!in_screenshots).then_some(Patch { left, top, width, bgra: covered });
+        let hide = !self.overlay.in_screenshots;
+        self.covered = hide.then_some(Patch { left, top, width, bgra: covered });
     }
 }
 
@@ -292,14 +328,5 @@ impl<B: CaptureBackend> CaptureBackend for WithWebcam<B> {
 
     fn take_covered(&mut self) -> Option<Patch> {
         self.covered.take()
-    }
-}
-
-impl<B> Drop for WithWebcam<B> {
-    fn drop(&mut self) {
-        // The camera's thread notices by itself, with its next picture.
-        let mut st = self.webcam.state.lock().unwrap();
-        st.sessions -= 1;
-        st.idle_since = Some(Instant::now());
     }
 }

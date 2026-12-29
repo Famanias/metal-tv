@@ -73,6 +73,7 @@ fn pipeline_args_include_low_latency_pipe_flags() {
         video_bitrate_kbps: 14_000,
         resolution: ResolutionPreset::P1080,
         encoder: EncoderKind::CpuX264,
+        encoded: false,
         video_pipe: r"\\.\pipe\v".into(),
         audio: vec![
             (TrackKind::Game, r"\\.\pipe\g".into()),
