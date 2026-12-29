@@ -537,6 +537,8 @@ fn recognize(
                     tracing::debug!("Voice command interference code {}", event.lParam.0);
                 }
                 id if id == SPEI_FALSE_RECOGNITION.0 => {
+                    // It carries a result too, which has to be let go of.
+                    drop((event.lParam.0 != 0).then(|| ISpRecoResult::from_raw(event.lParam.0 as *mut _)));
                     tracing::debug!("Voice command false recognition");
                 }
                 id if id == SPEI_RECOGNITION.0 => {

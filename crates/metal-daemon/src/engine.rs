@@ -33,6 +33,7 @@ use metal_ffmpeg::discovery::FfmpegPaths;
 use metal_ffmpeg::job_object::{JobObject, CREATE_NO_WINDOW};
 use metal_ffmpeg::probe::probe_media;
 use metal_ffmpeg::thumbnail::generate_thumbnail;
+use std::collections::VecDeque;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -123,6 +124,10 @@ pub struct Engine {
     recording: Option<Recording>,
     retry_at: Option<Instant>,
     saving: bool,
+    /// The recorder is closing, so nothing new is started.
+    closing: bool,
+    /// Names given out lately. A clip that's being saved has no file by its name yet.
+    given: VecDeque<PathBuf>,
     /// Root process of the voice app, 0 while none is running. Open audio streams follow it.
     voice_pid: Arc<AtomicU32>,
     /// Current foreground window if it is running elevated as Administrator.
@@ -388,6 +393,8 @@ impl Engine {
             recording: None,
             retry_at: None,
             saving: false,
+            closing: false,
+            given: VecDeque::new(),
             voice_pid: Arc::default(),
             foreground_elevated: None,
             last_elevated_game: None,
@@ -494,10 +501,26 @@ impl Engine {
             .unwrap_or_else(|| "Desktop".to_string())
     }
 
-    fn clip_path(&self, game: &str) -> PathBuf {
+    fn clip_path(&mut self, game: &str) -> PathBuf {
         let dir = self.config.clips_dir.join(sanitize_filename_segment(game));
+        self.new_path(&dir, game, "mp4")
+    }
+
+    /// A name for a file made now, that nothing else made in the same second has or will get.
+    fn new_path(&mut self, dir: &Path, game: &str, ending: &str) -> PathBuf {
         let name = build_clip_filename(game, chrono::Local::now());
-        resolve_unique_path(&dir, name.trim_end_matches(".mp4"), "mp4")
+        let stem = name.trim_end_matches(".mp4");
+        let mut path = resolve_unique_path(dir, stem, ending);
+        let mut n = 2;
+        while self.given.contains(&path) {
+            path = resolve_unique_path(dir, &format!("{stem} ({n})"), ending);
+            n += 1;
+        }
+        self.given.push_back(path.clone());
+        if self.given.len() > 32 {
+            self.given.pop_front();
+        }
+        path
     }
 
     fn why_no_replay(&self) -> String {
@@ -509,18 +532,17 @@ impl Engine {
     }
 
     /// Takes the newest picture from whatever is already being captured.
-    pub fn take_screenshot(&self) -> Result<Screenshot, String> {
+    pub fn take_screenshot(&mut self) -> Result<Screenshot, String> {
         let (session, game) = match (&self.replay, &self.recording) {
             (Some(replay), _) => (&replay.capture.session, self.game_for(&replay.source)),
             (None, Some(rec)) => (&rec.capture.session, rec.game.clone()),
             (None, None) => return Err(self.why_no_replay()),
         };
         let frame = session.latest_frame().ok_or("Capture is still starting")?;
-        let name = build_clip_filename(&game, chrono::Local::now());
         let dir = self.config.clips_dir.join(SCREENSHOTS_DIR);
         Ok(Screenshot {
             frame,
-            dest: resolve_unique_path(&dir, name.trim_end_matches(".mp4"), "png"),
+            dest: self.new_path(&dir, &game, "png"),
             game,
             config: self.config.clone(),
         })
@@ -557,6 +579,7 @@ impl Engine {
     }
 
     pub fn begin_save(&mut self, game_override: Option<String>) -> Result<SaveJob, String> {
+        self.check_open()?;
         let Some(replay) = &self.replay else {
             return Err(self.why_no_replay());
         };
@@ -710,7 +733,7 @@ impl Engine {
     }
 
     pub fn start_replay(&mut self) {
-        if self.replay.is_some() {
+        if self.replay.is_some() || self.closing {
             return;
         }
         let auto_off = self.config.capture_source == CaptureSource::Auto
@@ -867,6 +890,18 @@ impl Engine {
         self.status.clone()
     }
 
+    fn check_open(&self) -> Result<(), String> {
+        if self.closing { Err("Metal TV is closing".into()) } else { Ok(()) }
+    }
+
+    /// Stops capturing for good. Returns the recording that still has to be saved: that can take
+    /// a while, and nothing may start again meanwhile.
+    pub fn shut_down(&mut self) -> Option<SaveJob> {
+        self.closing = true;
+        self.stop_replay();
+        self.end_recording()
+    }
+
     pub fn stop_replay(&mut self) {
         if let Some(replay) = self.replay.take() {
             replay.stop();
@@ -901,6 +936,7 @@ impl Engine {
     }
 
     pub fn start_recording(&mut self, game_override: Option<String>) -> Result<IpcResponse, String> {
+        self.check_open()?;
         if self.recording.is_some() {
             return Err("Already recording".into());
         }
@@ -997,11 +1033,12 @@ pub fn recover_recordings(found: Vec<PathBuf>, clips_dir: &Path, ffmpeg: &Ffmpeg
         let stem = raw.file_stem().and_then(|s| s.to_str()).unwrap_or("Recording");
         let dir = raw.parent().unwrap_or(clips_dir);
         let dest = resolve_unique_path(dir, stem, "mp4");
+        // When it was cut off. The finished file is only as old as this recovery.
+        let modified = std::fs::metadata(&raw).and_then(|m| m.modified());
         if let Err(e) = finalize_recording(&ffmpeg.ffmpeg, &raw, &dest) {
             tracing::warn!("Couldn't recover {}: {e}", raw.display());
             continue;
         }
-        let modified = std::fs::metadata(&dest).and_then(|m| m.modified());
         let mut clip = ClipMetadata {
             id: uuid::Uuid::new_v4().to_string(),
             title: stem.to_string(),

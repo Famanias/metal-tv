@@ -135,16 +135,20 @@ impl FragmentRingBuffer {
             std::fs::create_dir_all(parent)?;
         }
         let tmp = dest.with_extension("mp4.tmp");
-        let mut file = std::fs::File::create(&tmp)?;
-        file.write_all(init)?;
-        let mut written = init.len() as u64;
-        for (_, frag, _) in &self.fragments {
-            file.write_all(frag)?;
-            written += frag.len() as u64;
-        }
-        file.flush()?;
-        drop(file);
-        std::fs::rename(&tmp, dest)?;
-        Ok(written)
+        let write = || -> Result<u64, RingError> {
+            let mut file = std::fs::File::create(&tmp)?;
+            file.write_all(init)?;
+            let mut written = init.len() as u64;
+            for (_, frag, _) in &self.fragments {
+                file.write_all(frag)?;
+                written += frag.len() as u64;
+            }
+            file.flush()?;
+            drop(file);
+            std::fs::rename(&tmp, dest)?;
+            Ok(written)
+        };
+        // Half a clip is no use, and the usual reason is a full disk.
+        write().inspect_err(|_| drop(std::fs::remove_file(&tmp)))
     }
 }
