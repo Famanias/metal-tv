@@ -239,6 +239,8 @@ Set the capture target to **Auto-Detect Active Game Window** first (see B1).
 - [ ] **C8. Frame rate**
   1. Note the game's frame rate at the same spot three times: with Metal TV closed, with it open, and with **Show Status While Playing** on.
   - **Expect:** hardly any difference. Write down the three numbers.
+  2. To compare with Medal, follow [medal-benchmark.md](medal-benchmark.md). It also measures 1% lows, CPU, GPU, memory, saving time and clip quality.
+  - **Expect:** a filled-in results page. That test needs an evening, so do it before a big release, not every time.
 
 - [ ] **C9. Webcam in a clip and a recording**
   1. Go to Settings > **Capture** and find **WEBCAM**. Turn on **Record Webcam**, pick your **Camera**, drag the box to the top left, and click **Save Settings**.

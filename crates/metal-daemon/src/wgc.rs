@@ -15,22 +15,22 @@ use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL_11_0};
 use windows::Win32::Graphics::Direct3D11::{
     D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D, D3D11_CPU_ACCESS_READ,
-    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_READ,
+    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_READ,
     D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
 use windows::Win32::Graphics::Dxgi::IDXGIDevice;
 use windows::Win32::Graphics::Gdi::{
-    BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetDIBits,
+    BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetDIBits, GetMonitorInfoW,
     MonitorFromPoint, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
-    DIB_RGB_COLORS, HMONITOR, MONITOR_DEFAULTTOPRIMARY, SRCCOPY,
+    DIB_RGB_COLORS, HMONITOR, MONITORINFO, MONITOR_DEFAULTTOPRIMARY, SRCCOPY,
 };
 use windows::Win32::System::WinRT::Direct3D11::{
     CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess,
 };
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetSystemMetrics, IsIconic, IsWindow, SM_CXSCREEN, SM_CYSCREEN,
+    GetSystemMetrics, IsIconic, IsWindow, MONITORINFOF_PRIMARY, SM_CXSCREEN, SM_CYSCREEN,
 };
 
 /// Longest gap (system sleep, debugger) that's filled with repeats rather than skipped.
@@ -43,17 +43,207 @@ pub enum CaptureTarget {
     Window(isize),
 }
 
-struct WgcPipeline {
+fn monitor_info(raw: isize) -> Option<MONITORINFO> {
+    let mut info = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    let monitor = HMONITOR(raw as *mut std::ffi::c_void);
+    unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool().then_some(info)
+}
+
+impl CaptureTarget {
+    /// `None` once the window is closed or the display is gone.
+    pub(crate) fn is_minimized(self) -> Option<bool> {
+        match self {
+            Self::PrimaryDisplay => Some(false),
+            Self::Display(raw) => monitor_info(raw).map(|_| false),
+            Self::Window(raw) => {
+                let hwnd = HWND(raw as *mut std::ffi::c_void);
+                unsafe { IsWindow(hwnd).as_bool().then(|| IsIconic(hwnd).as_bool()) }
+            }
+        }
+    }
+
+    fn is_primary_display(self) -> bool {
+        match self {
+            Self::PrimaryDisplay => true,
+            Self::Display(raw) => {
+                monitor_info(raw).is_some_and(|info| info.dwFlags & MONITORINFOF_PRIMARY != 0)
+            }
+            Self::Window(_) => false,
+        }
+    }
+}
+
+/// Keeps to a fixed timetable. Sleeping "one interval from now" each time would run slow, because
+/// every sleep overshoots a little.
+pub(crate) struct Pace {
+    interval: Duration,
+    next_due: Option<Instant>,
+}
+
+impl Pace {
+    pub(crate) fn new(fps: u32) -> Self {
+        Self { interval: Duration::from_secs_f64(1.0 / f64::from(fps)), next_due: None }
+    }
+
+    /// Waits for the next frame's moment. Returns whether it's over already, by a frame or more.
+    pub(crate) fn wait(&mut self) -> bool {
+        let now = Instant::now();
+        let mut due = *self.next_due.get_or_insert(now);
+        let mut late = false;
+        if due > now {
+            std::thread::sleep(due - now);
+        } else if now - due > MAX_CATCH_UP {
+            due = now;
+        } else {
+            late = now - due >= self.interval;
+        }
+        self.next_due = Some(due + self.interval);
+        late
+    }
+}
+
+pub(crate) struct WgcPipeline {
     // Dropped in declaration order: close and release the capture session, frame pool,
     // capture item, and staging texture before the D3D11 device they depend on.
     session: GraphicsCaptureSession,
     frame_pool: Direct3D11CaptureFramePool,
-    item: GraphicsCaptureItem,
+    pub(crate) item: GraphicsCaptureItem,
     pool_size: SizeInt32,
+    buffers: i32,
     staging: Option<(u32, u32, ID3D11Texture2D)>,
     d3d_device: IDirect3DDevice,
-    context: ID3D11DeviceContext,
-    device: ID3D11Device,
+    pub(crate) context: ID3D11DeviceContext,
+    pub(crate) device: ID3D11Device,
+}
+
+impl WgcPipeline {
+    /// With `on_card`, frames are encoded where they are: the device can do video, and there's one
+    /// buffer more, because the newest frame is held on to.
+    pub(crate) fn open(target: CaptureTarget, on_card: bool) -> windows::core::Result<Self> {
+        let mut flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
+        if on_card {
+            flags |= D3D11_CREATE_DEVICE_VIDEO_SUPPORT;
+        }
+        let buffers = if on_card { 3 } else { 2 };
+        let mut device: Option<ID3D11Device> = None;
+        let mut context: Option<ID3D11DeviceContext> = None;
+        let feature_levels = [D3D_FEATURE_LEVEL_11_0];
+
+        unsafe {
+            D3D11CreateDevice(
+                None,
+                D3D_DRIVER_TYPE_HARDWARE,
+                None,
+                flags,
+                Some(&feature_levels),
+                D3D11_SDK_VERSION,
+                Some(&mut device),
+                None,
+                Some(&mut context),
+            )?;
+        }
+
+        let device = device.ok_or_else(windows::core::Error::from_win32)?;
+        let context = context.ok_or_else(windows::core::Error::from_win32)?;
+        let dxgi_device: IDXGIDevice = device.cast()?;
+        let inspectable = unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dxgi_device)? };
+        let d3d_device: IDirect3DDevice = inspectable.cast()?;
+
+        let interop = windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
+        let item: GraphicsCaptureItem = match target {
+            CaptureTarget::Window(raw_hwnd) => {
+                let hwnd = HWND(raw_hwnd as *mut std::ffi::c_void);
+                if unsafe { IsIconic(hwnd).as_bool() } {
+                    return Err(windows::core::Error::from_win32());
+                }
+                unsafe { interop.CreateForWindow(hwnd)? }
+            }
+            CaptureTarget::Display(raw_hmon) => {
+                let hmon = HMONITOR(raw_hmon as *mut std::ffi::c_void);
+                unsafe { interop.CreateForMonitor(hmon)? }
+            }
+            CaptureTarget::PrimaryDisplay => {
+                let hmon = unsafe { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) };
+                unsafe { interop.CreateForMonitor(hmon)? }
+            }
+        };
+
+        let size = item.Size()?;
+        let frame_pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
+            &d3d_device,
+            DirectXPixelFormat::B8G8R8A8UIntNormalized,
+            buffers,
+            size,
+        )?;
+        let session = match frame_pool.CreateCaptureSession(&item) {
+            Ok(s) => s,
+            Err(e) => {
+                let _ = frame_pool.Close();
+                return Err(e);
+            }
+        };
+        let pipeline = WgcPipeline {
+            session,
+            frame_pool,
+            item,
+            pool_size: size,
+            buffers,
+            staging: None,
+            d3d_device,
+            context,
+            device,
+        };
+        // Best-effort borderless capture on Windows 11+
+        let _ = pipeline.session.SetIsBorderRequired(false);
+        pipeline.session.StartCapture()?;
+
+        Ok(pipeline)
+    }
+
+    /// The graphics driver restarted or the card is gone. No frame will come anymore.
+    pub(crate) fn is_lost(&self) -> bool {
+        unsafe { self.device.GetDeviceRemovedReason() }.is_err()
+    }
+
+    /// The newest frame since the last call, if there's one at the size the source has now.
+    pub(crate) fn newest_frame(
+        &mut self,
+        source_size: &SourceSize,
+    ) -> windows::core::Result<Option<Direct3D11CaptureFrame>> {
+        let mut newest: Option<Direct3D11CaptureFrame> = None;
+        while let Ok(frame) = self.frame_pool.TryGetNextFrame() {
+            if let Some(old) = newest.replace(frame) {
+                let _ = old.Close();
+            }
+        }
+        let Some(frame) = newest else {
+            return Ok(None);
+        };
+
+        let content = frame.ContentSize()?;
+        if content != self.pool_size {
+            // This frame is cropped or padded to the old size. Keep the last good picture and
+            // take the next one at the new size.
+            let _ = frame.Close();
+            drop(frame);
+            if content.Width > 0 && content.Height > 0 {
+                self.frame_pool.Recreate(
+                    &self.d3d_device,
+                    DirectXPixelFormat::B8G8R8A8UIntNormalized,
+                    self.buffers,
+                    content,
+                )?;
+                self.pool_size = content;
+                let (ew, eh) = even_dims(content.Width, content.Height);
+                source_size.set(ew, eh);
+            }
+            return Ok(None);
+        }
+        Ok(Some(frame))
+    }
 }
 
 impl Drop for WgcPipeline {
@@ -85,6 +275,36 @@ pub fn even_dims(width: i32, height: i32) -> (u32, u32) {
         (width.max(64) as u32) & !1,
         (height.max(64) as u32) & !1,
     )
+}
+
+pub(crate) fn frame_texture(
+    frame: &Direct3D11CaptureFrame,
+) -> windows::core::Result<ID3D11Texture2D> {
+    let access: IDirect3DDxgiInterfaceAccess = frame.Surface()?.cast()?;
+    unsafe { access.GetInterface() }
+}
+
+/// A BGRA texture that the processor can read.
+pub(crate) fn staging_texture(
+    device: &ID3D11Device,
+    width: u32,
+    height: u32,
+) -> windows::core::Result<ID3D11Texture2D> {
+    let desc = D3D11_TEXTURE2D_DESC {
+        Width: width,
+        Height: height,
+        MipLevels: 1,
+        ArraySize: 1,
+        Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        Usage: D3D11_USAGE_STAGING,
+        BindFlags: 0,
+        CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+        MiscFlags: 0,
+    };
+    let mut texture = None;
+    unsafe { device.CreateTexture2D(&desc, None, Some(&mut texture))? };
+    texture.ok_or_else(windows::core::Error::empty)
 }
 
 /// Copies a BGRA image into a `dw`×`dh` buffer. Same size (give or take the odd pixel dropped for
@@ -140,15 +360,14 @@ pub fn fit_bgra(
 /// Windows Graphics Capture (WGC) of one window or display, at a constant frame rate.
 ///
 /// The output size is fixed when capture starts; if the source is resized, its picture is scaled
-/// to fit. Displays fall back to GDI `BitBlt` when WGC is unavailable. Windows never do: GDI copies
-/// the screen, which would record whatever else is on it.
+/// to fit. The primary display falls back to GDI `BitBlt` when WGC is unavailable. Nothing else does:
+/// GDI copies that display, which would record whatever is on it.
 pub struct WgcCapture {
     target: CaptureTarget,
     width: u32,
     height: u32,
     fps: u32,
-    frame_interval: Duration,
-    next_due: Option<Instant>,
+    pace: Pace,
     /// Latest picture; black until the first one arrives.
     current: Vec<u8>,
     source_size: SourceSize,
@@ -170,12 +389,12 @@ impl WgcCapture {
     pub fn for_target(target: CaptureTarget, fps: u32) -> windows::core::Result<Self> {
         ensure_mta();
         let fps = fps.clamp(15, 120);
-        let wgc = match Self::try_init_wgc(target) {
+        let wgc = match WgcPipeline::open(target, false) {
             Ok(p) => {
                 tracing::info!("WGC capture initialized for {target:?}");
                 Some(p)
             }
-            Err(e) if matches!(target, CaptureTarget::Window(_)) => {
+            Err(e) if !target.is_primary_display() => {
                 tracing::warn!("WGC init failed for {target:?}: {e}");
                 return Err(e);
             }
@@ -196,8 +415,7 @@ impl WgcCapture {
             width,
             height,
             fps,
-            frame_interval: Duration::from_secs_f64(1.0 / f64::from(fps)),
-            next_due: None,
+            pace: Pace::new(fps),
             current: vec![0u8; (width * height * 4) as usize],
             source_size,
             wgc,
@@ -219,142 +437,23 @@ impl WgcCapture {
         (w & !1, h & !1)
     }
 
-    fn try_init_wgc(target: CaptureTarget) -> windows::core::Result<WgcPipeline> {
-        let mut device: Option<ID3D11Device> = None;
-        let mut context: Option<ID3D11DeviceContext> = None;
-        let feature_levels = [D3D_FEATURE_LEVEL_11_0];
-
-        unsafe {
-            D3D11CreateDevice(
-                None,
-                D3D_DRIVER_TYPE_HARDWARE,
-                None,
-                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-                Some(&feature_levels),
-                D3D11_SDK_VERSION,
-                Some(&mut device),
-                None,
-                Some(&mut context),
-            )?;
-        }
-
-        let device = device.ok_or_else(windows::core::Error::from_win32)?;
-        let context = context.ok_or_else(windows::core::Error::from_win32)?;
-        let dxgi_device: IDXGIDevice = device.cast()?;
-        let inspectable = unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dxgi_device)? };
-        let d3d_device: IDirect3DDevice = inspectable.cast()?;
-
-        let interop = windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
-        let item: GraphicsCaptureItem = match target {
-            CaptureTarget::Window(raw_hwnd) => {
-                let hwnd = HWND(raw_hwnd as *mut std::ffi::c_void);
-                if unsafe { IsIconic(hwnd).as_bool() } {
-                    return Err(windows::core::Error::from_win32());
-                }
-                unsafe { interop.CreateForWindow(hwnd)? }
-            }
-            CaptureTarget::Display(raw_hmon) => {
-                let hmon = HMONITOR(raw_hmon as *mut std::ffi::c_void);
-                unsafe { interop.CreateForMonitor(hmon)? }
-            }
-            CaptureTarget::PrimaryDisplay => {
-                let hmon = unsafe { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) };
-                unsafe { interop.CreateForMonitor(hmon)? }
-            }
-        };
-
-        let size = item.Size()?;
-        let frame_pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
-            &d3d_device,
-            DirectXPixelFormat::B8G8R8A8UIntNormalized,
-            2,
-            size,
-        )?;
-        let session = match frame_pool.CreateCaptureSession(&item) {
-            Ok(s) => s,
-            Err(e) => {
-                let _ = frame_pool.Close();
-                return Err(e);
-            }
-        };
-        let pipeline = WgcPipeline {
-            session,
-            frame_pool,
-            item,
-            pool_size: size,
-            staging: None,
-            d3d_device,
-            context,
-            device,
-        };
-        // Best-effort borderless capture on Windows 11+
-        let _ = pipeline.session.SetIsBorderRequired(false);
-        pipeline.session.StartCapture()?;
-
-        Ok(pipeline)
-    }
-
     /// Updates `current` if the compositor has produced a new picture.
     fn poll_wgc(&mut self) -> windows::core::Result<()> {
         let Some(wgc) = self.wgc.as_mut() else {
             return Ok(());
         };
-        let mut newest: Option<Direct3D11CaptureFrame> = None;
-        while let Ok(frame) = wgc.frame_pool.TryGetNextFrame() {
-            if let Some(old) = newest.replace(frame) {
-                let _ = old.Close();
-            }
-        }
-        let Some(frame) = newest else {
+        let Some(frame) = wgc.newest_frame(&self.source_size)? else {
             return Ok(());
         };
 
-        let content = frame.ContentSize()?;
-        if content != wgc.pool_size {
-            // This frame is cropped or padded to the old size. Keep the last good picture and
-            // take the next one at the new size.
-            let _ = frame.Close();
-            drop(frame);
-            if content.Width > 0 && content.Height > 0 {
-                wgc.frame_pool.Recreate(
-                    &wgc.d3d_device,
-                    DirectXPixelFormat::B8G8R8A8UIntNormalized,
-                    2,
-                    content,
-                )?;
-                wgc.pool_size = content;
-                let (ew, eh) = even_dims(content.Width, content.Height);
-                self.source_size.set(ew, eh);
-            }
-            return Ok(());
-        }
-
         let copy = (|| -> windows::core::Result<()> {
-            let access: IDirect3DDxgiInterfaceAccess = frame.Surface()?.cast()?;
-            let texture: ID3D11Texture2D = unsafe { access.GetInterface()? };
+            let texture = frame_texture(&frame)?;
             let mut desc = D3D11_TEXTURE2D_DESC::default();
             unsafe { texture.GetDesc(&mut desc) };
             let (sw, sh) = (desc.Width, desc.Height);
 
             if !matches!(&wgc.staging, Some((w, h, _)) if *w == sw && *h == sh) {
-                let desc = D3D11_TEXTURE2D_DESC {
-                    Width: sw,
-                    Height: sh,
-                    MipLevels: 1,
-                    ArraySize: 1,
-                    Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                    SampleDesc: DXGI_SAMPLE_DESC {
-                        Count: 1,
-                        Quality: 0,
-                    },
-                    Usage: D3D11_USAGE_STAGING,
-                    BindFlags: 0,
-                    CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
-                    MiscFlags: 0,
-                };
-                let mut tex: Option<ID3D11Texture2D> = None;
-                unsafe { wgc.device.CreateTexture2D(&desc, None, Some(&mut tex))? };
-                wgc.staging = tex.map(|t| (sw, sh, t));
+                wgc.staging = Some((sw, sh, staging_texture(&wgc.device, sw, sh)?));
             }
             let Some((_, _, staging)) = &wgc.staging else {
                 return Ok(());
@@ -454,28 +553,16 @@ impl CaptureBackend for WgcCapture {
     }
 
     fn next_bgra_frame(&mut self, out: &mut Vec<u8>) -> bool {
-        // Keep to a fixed timetable. Sleeping "one interval from now" each time would run slow,
-        // because every sleep overshoots a little.
-        let now = Instant::now();
-        let mut due = *self.next_due.get_or_insert(now);
-        if due > now {
-            std::thread::sleep(due - now);
-        } else if now - due > MAX_CATCH_UP {
-            due = now;
-        }
-        self.next_due = Some(due + self.frame_interval);
-
-        let mut minimized = false;
-        if let CaptureTarget::Window(raw) = self.target {
-            let hwnd = HWND(raw as *mut std::ffi::c_void);
-            if !unsafe { IsWindow(hwnd).as_bool() } {
-                return false;
-            }
-            minimized = unsafe { IsIconic(hwnd).as_bool() };
-        }
+        self.pace.wait();
+        let Some(minimized) = self.target.is_minimized() else {
+            return false;
+        };
         if minimized {
             // Hold the last picture; a minimized window has nothing real to show.
-        } else if self.wgc.is_some() {
+        } else if let Some(wgc) = &self.wgc {
+            if wgc.is_lost() {
+                return false;
+            }
             if let Err(e) = self.poll_wgc() {
                 tracing::debug!("WGC frame skipped: {e}");
             }

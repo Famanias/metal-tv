@@ -9,11 +9,12 @@ use metal_ffmpeg::discovery::FfmpegPaths;
 use metal_ffmpeg::fmp4::{fragment_start, video_frame_count, Fmp4Event, Fmp4Parser};
 use metal_ffmpeg::job_object::JobObject;
 use metal_ffmpeg::pipeline::{build_capture_args, CapturePipelineConfig};
+use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{sync_channel, SyncSender};
+use std::sync::mpsc::{channel, sync_channel, Receiver, Sender, SyncSender};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -253,6 +254,40 @@ impl Outputs {
 
 /// The newest frame, together with what the webcam covers in it.
 type Latest = Arc<Mutex<Option<(Arc<Vec<u8>>, Option<Arc<Patch>>)>>>;
+type VideoQueue = Arc<DropOldestQueue<(u64, Arc<Vec<u8>>)>>;
+
+/// How far FFmpeg can fall behind with packing finished video before it's given up. It can't be
+/// thinned out like pictures: each frame needs the ones before it.
+const ENCODED_QUEUE_SECS: usize = 10;
+const SCREENSHOT_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// A video source that hands out finished H.264, whose frames stay where they are.
+pub trait EncodedVideo: Send {
+    /// Size of the source, and of a screenshot.
+    fn size(&self) -> (u32, u32);
+    fn fps(&self) -> u32;
+    /// Waits for the next frame's moment and encodes it. Returns whether that moment was missed, or
+    /// `None` once the source is gone.
+    fn next_frame(&mut self) -> Result<Option<bool>, String>;
+    /// The next finished frame, in the order they were encoded.
+    fn take_encoded(&mut self) -> Option<Vec<u8>>;
+    /// Finishes the frames that are still being encoded.
+    fn finish(&mut self);
+    /// The newest picture as BGRA, as a screenshot shows it.
+    fn screenshot(&mut self) -> Option<Vec<u8>>;
+}
+
+enum Video {
+    Pictures(Box<dyn CaptureBackend>),
+    Encoded(Box<dyn EncodedVideo>),
+}
+
+/// Where screenshots come from.
+enum Pictures {
+    Latest(Latest),
+    /// Asks the capture's thread for one.
+    OnRequest(Sender<SyncSender<Option<Vec<u8>>>>),
+}
 
 pub struct CaptureSession {
     stop: Arc<AtomicBool>,
@@ -264,7 +299,7 @@ pub struct CaptureSession {
     last_log: Arc<Mutex<String>>,
     epoch: Arc<OnceLock<Instant>>,
     size: (u32, u32),
-    latest: Latest,
+    pictures: Pictures,
     _job: JobObject,
     child: Mutex<Option<Child>>,
     handles: Vec<JoinHandle<()>>,
@@ -301,16 +336,147 @@ impl FramePool {
     }
 }
 
+/// What the thread that captures video shares with the rest of its session.
+struct Running {
+    stop: Arc<AtomicBool>,
+    ended: Arc<AtomicBool>,
+    epoch: Arc<OnceLock<Instant>>,
+    queue: VideoQueue,
+}
+
+impl Running {
+    fn stopped(&self) -> bool {
+        self.stop.load(Ordering::Relaxed)
+    }
+
+    /// Waits until FFmpeg reads video.
+    fn wait_for_start(&self) {
+        while self.epoch.get().is_none() && !self.stopped() {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    fn capture(self, mut video: Box<dyn CaptureBackend>, latest: &Latest) {
+        self.wait_for_start();
+        // FFmpeg times video by counting frames, so a dropped frame must be made up for
+        // with a repeat or the picture runs ahead of the sound.
+        let mut owed = 0u32;
+        let mut number = 0u64;
+        let bytes = video.width() as usize * video.height() as usize * 4;
+        let mut pool = FramePool::default();
+        while !self.stopped() {
+            // Windows can be out of memory for a moment. The next frames make up for the wait.
+            let Some(mut frame) = pool.take(bytes) else {
+                std::thread::sleep(Duration::from_millis(5));
+                continue;
+            };
+            if !video.next_bgra_frame(&mut frame) {
+                self.ended.store(true, Ordering::SeqCst);
+                break;
+            }
+            let frame = pool.keep(frame);
+            let covered = video.take_covered().map(Arc::new);
+            *latest.lock().unwrap() = Some((Arc::clone(&frame), covered));
+            if self.queue.push((number, Arc::clone(&frame))) {
+                owed += 1;
+            } else if owed > 0 && self.queue.try_push((number, frame)) {
+                owed -= 1;
+            }
+            number += 1;
+        }
+        self.queue.close();
+    }
+
+    fn capture_encoded(
+        self,
+        mut video: Box<dyn EncodedVideo>,
+        asked: &Receiver<SyncSender<Option<Vec<u8>>>>,
+        log: &Mutex<String>,
+    ) {
+        self.wait_for_start();
+        // A late frame shows the picture of its own time instead of the one it stands for, so it
+        // counts as a repeat, and the one it stands for as dropped.
+        let (mut moment, mut on_time) = (0u64, 0u64);
+        // Numbers of the frames in the encoder.
+        let mut numbers = VecDeque::new();
+        let send = |video: &mut dyn EncodedVideo, numbers: &mut VecDeque<u64>| {
+            while let Some(frame) = video.take_encoded() {
+                let number = numbers.pop_front().unwrap_or(0);
+                if self.queue.push((number, Arc::new(frame))) {
+                    return Err("FFmpeg is too slow to pack the video".to_string());
+                }
+            }
+            Ok(())
+        };
+        while !self.stopped() {
+            for reply in asked.try_iter() {
+                let _ = reply.try_send(video.screenshot());
+            }
+            let done = match video.next_frame() {
+                Ok(Some(late)) => {
+                    if !late {
+                        on_time = moment;
+                    }
+                    moment += 1;
+                    numbers.push_back(on_time);
+                    send(&mut *video, &mut numbers).map(|()| false)
+                }
+                Ok(None) => Ok(true),
+                Err(e) => Err(e),
+            };
+            match done {
+                Ok(false) => continue,
+                Ok(true) => {}
+                Err(e) => {
+                    tracing::error!("{e}");
+                    *log.lock().unwrap() = e;
+                }
+            }
+            self.ended.store(true, Ordering::SeqCst);
+            break;
+        }
+        video.finish();
+        let _ = send(&mut *video, &mut numbers);
+        self.queue.close();
+    }
+}
+
 impl CaptureSession {
     /// Starts capturing. What's captured goes nowhere until `start_replay` or `record_to`.
     pub fn start(
         paths: &FfmpegPaths,
-        mut video: Box<dyn CaptureBackend>,
+        video: Box<dyn CaptureBackend>,
         audio: Vec<(TrackKind, Box<dyn AudioBackend>)>,
         encoder: EncoderKind,
         resolution: ResolutionPreset,
         video_bitrate_kbps: u32,
     ) -> Result<Self, RecorderError> {
+        Self::launch(paths, Video::Pictures(video), audio, encoder, resolution, video_bitrate_kbps)
+    }
+
+    /// Like `start`, for video that's encoded already.
+    pub fn start_encoded(
+        paths: &FfmpegPaths,
+        video: Box<dyn EncodedVideo>,
+        audio: Vec<(TrackKind, Box<dyn AudioBackend>)>,
+    ) -> Result<Self, RecorderError> {
+        // FFmpeg isn't told the last three.
+        let (encoder, resolution) = (EncoderKind::Nvenc, ResolutionPreset::Native);
+        Self::launch(paths, Video::Encoded(video), audio, encoder, resolution, 0)
+    }
+
+    fn launch(
+        paths: &FfmpegPaths,
+        video: Video,
+        audio: Vec<(TrackKind, Box<dyn AudioBackend>)>,
+        encoder: EncoderKind,
+        resolution: ResolutionPreset,
+        video_bitrate_kbps: u32,
+    ) -> Result<Self, RecorderError> {
+        let (size, fps) = match &video {
+            Video::Pictures(v) => ((v.width(), v.height()), v.fps()),
+            Video::Encoded(v) => (v.size(), v.fps()),
+        };
         let uid = uuid::Uuid::new_v4().simple();
         let v_pipe_name = format!(r"\\.\pipe\metal-tv-v-{uid}");
         let audio_names: Vec<String> = (0..audio.len())
@@ -327,12 +493,13 @@ impl CaptureSession {
         pipe_names.push(v_pipe_name.clone());
 
         let pipe_cfg = CapturePipelineConfig {
-            width: video.width(),
-            height: video.height(),
-            fps: video.fps(),
+            width: size.0,
+            height: size.1,
+            fps,
             video_bitrate_kbps,
             resolution,
             encoder,
+            encoded: matches!(video, Video::Encoded(_)),
             video_pipe: v_pipe_name,
             sample_rate: audio.first().map_or(48_000, |(_, a)| a.sample_rate()),
             audio: audio.iter().map(|(k, _)| *k).zip(audio_names).collect(),
@@ -356,8 +523,6 @@ impl CaptureSession {
         let last_log = Arc::new(Mutex::new(String::new()));
         // Time zero for every track: the moment FFmpeg starts reading video.
         let epoch: Arc<OnceLock<Instant>> = Arc::new(OnceLock::new());
-        let size = (pipe_cfg.width, pipe_cfg.height);
-        let latest = Latest::default();
         let tally = Arc::<Mutex<FrameTally>>::default();
         let mut handles = Vec::new();
 
@@ -375,46 +540,32 @@ impl CaptureSession {
             }));
         }
 
-        // Video capture -> drop-oldest queue (cap 4) -> video pipe thread
+        // Video capture -> queue -> video pipe thread
         // Frames are numbered, so that thread can tell which were dropped or repeated.
-        let v_queue: Arc<DropOldestQueue<(u64, Arc<Vec<u8>>)>> = DropOldestQueue::new(4);
-        let stop_vcap = Arc::clone(&stop);
-        let ended_vcap = Arc::clone(&ended);
-        let epoch_vcap = Arc::clone(&epoch);
-        let vq_prod = Arc::clone(&v_queue);
-        let latest_vcap = Arc::clone(&latest);
-        handles.push(std::thread::spawn(move || {
-            while epoch_vcap.get().is_none() && !stop_vcap.load(Ordering::Relaxed) {
-                std::thread::sleep(Duration::from_millis(2));
+        let v_queue: VideoQueue = DropOldestQueue::new(match video {
+            Video::Pictures(_) => 4,
+            Video::Encoded(_) => ENCODED_QUEUE_SECS * fps as usize,
+        });
+        let running = Running {
+            stop: Arc::clone(&stop),
+            ended: Arc::clone(&ended),
+            epoch: Arc::clone(&epoch),
+            queue: Arc::clone(&v_queue),
+        };
+        let pictures = match video {
+            Video::Pictures(video) => {
+                let latest = Latest::default();
+                let newest = Arc::clone(&latest);
+                handles.push(std::thread::spawn(move || running.capture(video, &newest)));
+                Pictures::Latest(latest)
             }
-            // FFmpeg times video by counting frames, so a dropped frame must be made up for
-            // with a repeat or the picture runs ahead of the sound.
-            let mut owed = 0u32;
-            let mut number = 0u64;
-            let bytes = video.width() as usize * video.height() as usize * 4;
-            let mut pool = FramePool::default();
-            while !stop_vcap.load(Ordering::Relaxed) {
-                // Windows can be out of memory for a moment. The next frames make up for the wait.
-                let Some(mut frame) = pool.take(bytes) else {
-                    std::thread::sleep(Duration::from_millis(5));
-                    continue;
-                };
-                if !video.next_bgra_frame(&mut frame) {
-                    ended_vcap.store(true, Ordering::SeqCst);
-                    break;
-                }
-                let frame = pool.keep(frame);
-                let covered = video.take_covered().map(Arc::new);
-                *latest_vcap.lock().unwrap() = Some((Arc::clone(&frame), covered));
-                if vq_prod.push((number, Arc::clone(&frame))) {
-                    owed += 1;
-                } else if owed > 0 && vq_prod.try_push((number, frame)) {
-                    owed -= 1;
-                }
-                number += 1;
+            Video::Encoded(video) => {
+                let (ask, asked) = channel();
+                let log = Arc::clone(&last_log);
+                handles.push(std::thread::spawn(move || running.capture_encoded(video, &asked, &log)));
+                Pictures::OnRequest(ask)
             }
-            vq_prod.close();
-        }));
+        };
 
         let stop_vpipe = Arc::clone(&stop);
         let epoch_vpipe = Arc::clone(&epoch);
@@ -478,7 +629,7 @@ impl CaptureSession {
             last_log,
             epoch,
             size,
-            latest,
+            pictures,
             _job: job,
             child: Mutex::new(Some(child)),
             handles,
@@ -543,8 +694,17 @@ impl CaptureSession {
 
     /// The newest captured picture, as a screenshot shows it.
     pub fn latest_frame(&self) -> Option<Frame> {
-        let (mut bgra, covered) = self.latest.lock().unwrap().clone()?;
         let (width, height) = self.size;
+        let latest = match &self.pictures {
+            Pictures::Latest(latest) => latest,
+            Pictures::OnRequest(ask) => {
+                let (tx, rx) = sync_channel(1);
+                ask.send(tx).ok()?;
+                let bgra = Arc::new(rx.recv_timeout(SCREENSHOT_TIMEOUT).ok()??);
+                return Some(Frame { width, height, bgra });
+            }
+        };
+        let (mut bgra, covered) = latest.lock().unwrap().clone()?;
         if let Some(covered) = covered {
             let picture = Arc::make_mut(&mut bgra);
             covered.restore(picture, width);
