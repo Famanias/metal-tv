@@ -59,24 +59,24 @@ MOMENTS = {
     "saved": [("E5", 0, .07, .8), ("B5", .085, .13, 1)],
     "screenshot": "shutter",
     "started": [("A4", 0, .05, .8), ("A4", .09, .05, .8), ("E5", .18, .12, 1)],
-    "bookmark": [("B5", 0, .06, 1)],
-    "webcam-on": [("E5", 0, .04, .9), ("A5", .07, .07, 1)],
-    "webcam-off": [("A5", 0, .04, .9), ("E5", .07, .07, 1)],
+    "bookmark": [("G6", 0, .06, 1)],
+    "webcam-on": [("C5", 0, .04, .9), ("C6", .16, .07, 1)],
+    "webcam-off": [("C6", 0, .04, .9), ("C5", .16, .07, 1)],
     "finished": [("A4", 0, .07, .8), ("Cs5", .08, .07, .85), ("E5", .16, .08, .9), ("A5", .24, .16, 1)],
-    "copied": [("A5", 0, .025, .8), ("A5", .055, .035, 1)],
+    "copied": [("D6", 0, .025, .8), ("D6", .055, .035, 1)],
     "deleted": [("B4", 0, .05, .9), ("E4", .075, .09, 1)],
     "failed": [("Ds4", 0, .09, 1), ("Ds4", .15, .09, .9), ("A3", .30, .13, 1)],
-    "stopped": [("E5", 0, .05, .9), ("A4", .09, .12, 1)],
+    "stopped": [("E5", 0, .06, 1), ("A4", .09, .05, .9), ("A4", .18, .10, .9)],
     # Goes round twice, like a GIF does.
     "gif": [("Cs5", 0, .03, 1), ("Fs5", .08, .03, .8), ("Cs5", .19, .03, 1), ("Fs5", .27, .076, .8)],
     "game-found": [("D4", 0, .10, .9), ("A4", .10, .10, .9), ("D5", .20, .19, 1)],
-    "voice-heard": [("Cs6", 0, .025, .9), ("Cs6", .08, .05, 1)],
-    "uploaded": [("E5", 0, .05, .8), ("A5", .055, .05, .85), ("Cs6", .11, .05, .9), ("E6", .165, .15, 1)],
-    "imported": [("A5", 0, .05, .9), ("E5", .07, .05, .9), ("A5", .14, .11, 1)],
-    "put-back": [("E4", 0, .05, .9), ("B4", .075, .09, 1)],
-    "favorite": [("B5", 0, .035, .8), ("E6", .05, .09, 1)],
-    "settings": [("A4", 0, .08, .9), ("E5", 0, .08, 1)],
-    "hidden": [("E5", 0, .04, 1), ("Cs5", .06, .04, .9), ("A4", .12, .08, .8)],
+    "voice-heard": [("Ds5", 0, .03, .9), ("Gs5", .06, .03, 1), ("Ds5", .12, .05, .9)],
+    "uploaded": [("E5", 0, .03, .7), ("G5", .035, .03, .75), ("B5", .07, .03, .8), ("E6", .20, .04, .9), ("E6", .28, .10, 1)],
+    "imported": [("G6", 0, .04, .8), ("D6", .07, .04, .85), ("B5", .14, .04, .9), ("G5", .21, .12, 1)],
+    "put-back": [("Fs4", 0, .04, .8), ("B3", .075, .04, .9), ("Fs4", .15, .09, 1)],
+    "favorite": [("A5", 0, .09, .8), ("Cs6", .03, .09, .8), ("E6", .06, .09, 1)],
+    "settings": [("As4", 0, .08, .9), ("F5", 0, .08, 1)],
+    "hidden": [("D5", 0, .04, 1), ("D5", .11, .04, .5), ("D5", .22, .04, .25)],
 }
 LEVEL = {"saved": 1, "screenshot": .9, "started": .95, "bookmark": .8, "webcam-on": .75, "webcam-off": .75,
          "finished": 1, "copied": .65, "deleted": .75, "failed": 1,
@@ -91,6 +91,22 @@ def loudness(x):
     y = np.fft.irfft(np.fft.rfft(x) * a, len(x))
     w = int(SR * .05)
     return np.sqrt(np.convolve(y**2, np.ones(w) / w, "same").max())
+
+
+def picture(x):
+    """How loud each semitone is, every 20 ms for a second."""
+    x = np.pad(x, (0, SR + 4096 - len(x)))
+    window = np.hanning(4096)
+    spectrum = np.abs([np.fft.rfft(x[i:i + 4096] * window) for i in range(0, SR, 960)])
+    f = np.fft.rfftfreq(4096, 1 / SR)
+    edges = np.geomspace(150, 8000, 70)
+    p = np.sqrt([spectrum[:, (f >= a) & (f < b)].sum(1) for a, b in zip(edges, edges[1:])])
+    return p / np.sqrt((p ** 2).sum())
+
+
+def alike(a, b):
+    """From 0 to 1. Two that were heard as the same sound had 0.78."""
+    return max((a * np.roll(b, shift, 1)).sum() for shift in range(-6, 7))
 
 
 def make(style, voice, name, notes):
@@ -112,8 +128,12 @@ def make(style, voice, name, notes):
         w.setnchannels(1); w.setsampwidth(2); w.setframerate(SR)
         w.writeframes((x * 32767).astype("<i2").tobytes())
     print(f"{style:7}{name:12}{len(x)/SR:5.2f}s peak {np.abs(x).max():.2f} loud {loudness(x):.3f}")
+    for other, p in pictures.setdefault(style, {}).items():
+        assert alike(p, picture(x)) < .7, f"{style}: {name} sounds too much like {other}"
+    pictures[style][name] = picture(x)
 
 
+pictures = {}
 OUT.mkdir(parents=True, exist_ok=True)
 for style, voice in [("metal", metal), ("soft", soft), ("arcade", arcade)]:
     # The first ten came first, and noise that's drawn in another order would change them.
