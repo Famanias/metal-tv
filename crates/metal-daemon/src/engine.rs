@@ -1,5 +1,6 @@
 use crate::camera::open_camera;
 use crate::events;
+use crate::gpu_video::GpuCapture;
 use crate::mic::{GatedMic, MicControl};
 use crate::recorder::{
     finalize_recording, recording_work_path, CaptureSession, RecordingFile, ReplayHandle,
@@ -958,9 +959,6 @@ fn open_real_session(
     replaying: &Arc<AtomicBool>,
 ) -> Result<(CaptureSession, SourceSize), String> {
     let paths = engine.ffmpeg.as_ref().ok_or("ffmpeg.exe not found")?;
-    let video = WgcCapture::for_target(source.target, engine.config.fps)
-        .map_err(|e| format!("Couldn't capture {}: {}", source.label, e.message()))?;
-    let size = video.source_size();
     let audio = engine
         .audio_sources(source.target)
         .into_iter()
@@ -979,6 +977,26 @@ fn open_real_session(
             (kind, capture)
         })
         .collect();
+    let (config, webcam) = (&engine.config, Arc::clone(&engine.webcam));
+    match GpuCapture::open(
+        source.target,
+        config.fps,
+        engine.status.encoder,
+        config.resolution,
+        config.video_bitrate_kbps,
+        webcam,
+    ) {
+        Ok(video) => {
+            tracing::info!("Frames stay on the graphics card");
+            let size = video.source_size();
+            let session = CaptureSession::start_encoded(paths, Box::new(video), audio);
+            return Ok((session.map_err(|e| e.to_string())?, size));
+        }
+        Err(why) => tracing::info!("Frames go through normal memory: {why}"),
+    }
+    let video = WgcCapture::for_target(source.target, config.fps)
+        .map_err(|e| format!("Couldn't capture {}: {}", source.label, e.message()))?;
+    let size = video.source_size();
     let session = CaptureSession::start(
         paths,
         Box::new(WithWebcam::new(video, Arc::clone(&engine.webcam))),

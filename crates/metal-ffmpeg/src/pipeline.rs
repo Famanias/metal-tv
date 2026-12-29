@@ -8,6 +8,8 @@ pub struct CapturePipelineConfig {
     pub video_bitrate_kbps: u32,
     pub resolution: ResolutionPreset,
     pub encoder: EncoderKind,
+    /// The video pipe carries finished H.264 instead of pictures. FFmpeg only packs it.
+    pub encoded: bool,
     pub video_pipe: String,
     /// One stereo `f32le` pipe per track, in file order.
     pub audio: Vec<(TrackKind, String)>,
@@ -26,7 +28,7 @@ pub fn build_capture_args(cfg: &CapturePipelineConfig) -> Vec<String> {
         "-y".into(),
     ];
 
-    // Input 0: raw BGRA video pipe
+    // Input 0: video pipe
     args.extend([
         "-probesize".into(),
         "32".into(),
@@ -34,17 +36,17 @@ pub fn build_capture_args(cfg: &CapturePipelineConfig) -> Vec<String> {
         "0".into(),
         "-thread_queue_size".into(),
         "64".into(),
-        "-f".into(),
-        "rawvideo".into(),
-        "-pix_fmt".into(),
-        "bgra".into(),
-        "-s".into(),
-        format!("{}x{}", cfg.width, cfg.height),
-        "-r".into(),
-        cfg.fps.to_string(),
-        "-i".into(),
-        cfg.video_pipe.clone(),
     ]);
+    if cfg.encoded {
+        // Plain H.264 has no times, so they're counted from the frames. That has to happen here:
+        // without times, FFmpeg holds back the sound, and with it every fragment, until the end.
+        args.extend(["-bsf:v".into(), format!("setts=ts=N/{}/TB", cfg.fps)]);
+        args.extend(["-f".into(), "h264".into(), "-framerate".into()]);
+    } else {
+        args.extend(["-f".into(), "rawvideo".into(), "-pix_fmt".into(), "bgra".into()]);
+        args.extend(["-s".into(), format!("{}x{}", cfg.width, cfg.height), "-r".into()]);
+    }
+    args.extend([cfg.fps.to_string(), "-i".into(), cfg.video_pipe.clone()]);
 
     // Then one f32le stereo pipe per audio track
     for (_, pipe) in &cfg.audio {
@@ -91,11 +93,36 @@ pub fn build_capture_args(cfg: &CapturePipelineConfig) -> Vec<String> {
         ]);
     }
 
+    if cfg.encoded {
+        // The colours are noted because players guess otherwise, not all of them right.
+        args.extend(["-c:v".into(), "copy".into(), "-bsf:v".into()]);
+        args.push(
+            "h264_metadata=colour_primaries=1:transfer_characteristics=1:\
+             matrix_coefficients=1:video_full_range_flag=0"
+                .into(),
+        );
+    } else {
+        encode_args(cfg, &mut args);
+    }
+
+    // Audio encoding (AAC 192k per track)
+    args.extend(["-c:a".into(), "aac".into(), "-b:a".into(), "192k".into()]);
+
+    args.extend([
+        "-f".into(),
+        "mp4".into(),
+        "-movflags".into(),
+        "frag_keyframe+empty_moov+default_base_moof".into(),
+        "pipe:1".into(),
+    ]);
+
+    args
+}
+
+fn encode_args(cfg: &CapturePipelineConfig, args: &mut Vec<String>) {
     // Optional scaling filter
-    if let Some(target_h) = cfg.resolution.target_height() {
-        if target_h < cfg.height {
-            args.extend(["-vf".into(), format!("scale=-2:{target_h}")]);
-        }
+    if let Some(target_h) = cfg.resolution.target_height().filter(|h| *h < cfg.height) {
+        args.extend(["-vf".into(), format!("scale=-2:{target_h}")]);
     }
 
     // Each GOP becomes one fragment. One second keeps the newest, still-open fragment short, so a
@@ -136,17 +163,4 @@ pub fn build_capture_args(cfg: &CapturePipelineConfig) -> Vec<String> {
         }
         EncoderKind::MediaFoundation => {}
     }
-
-    // Audio encoding (AAC 192k per track)
-    args.extend(["-c:a".into(), "aac".into(), "-b:a".into(), "192k".into()]);
-
-    args.extend([
-        "-f".into(),
-        "mp4".into(),
-        "-movflags".into(),
-        "frag_keyframe+empty_moov+default_base_moof".into(),
-        "pipe:1".into(),
-    ]);
-
-    args
 }
