@@ -111,6 +111,27 @@ where
         return Ok(());
     };
 
+    let result = export_to_size(paths, job, req, &sources, duration, target_mb, &mut on_progress);
+    match result {
+        Ok(()) => {
+            on_progress(finished);
+        }
+        // A try that came out too large is still there.
+        Err(_) => drop(std::fs::remove_file(&req.output_path)),
+    }
+    result
+}
+
+/// Encodes until the file is small enough.
+fn export_to_size(
+    paths: &FfmpegPaths,
+    job: &JobObject,
+    req: &ExportRequest,
+    sources: &Sources,
+    duration: f64,
+    target_mb: f64,
+    on_progress: &mut impl FnMut(ExportProgress) -> bool,
+) -> Result<(), ExportError> {
     let limit = target_mb * 1024.0 * 1024.0;
     let mut aim = limit;
     // Encoders can overshoot. Measure, and go again with less if that happened.
@@ -122,16 +143,14 @@ where
             budget.video_kbps = budget.video_kbps * 9 / 10;
             budget.max_short = budget.max_short.min(720);
         }
-        let args = encode_args(req, &sources, &budget);
-        run_ffmpeg(paths, job, &args, &req.output_path, duration, &mut on_progress)?;
+        let args = encode_args(req, sources, &budget);
+        run_ffmpeg(paths, job, &args, &req.output_path, duration, on_progress)?;
         let size = std::fs::metadata(&req.output_path)?.len() as f64;
         if size <= limit {
-            on_progress(finished);
             return Ok(());
         }
         aim *= limit / size * 0.95;
     }
-    let _ = std::fs::remove_file(&req.output_path);
     Err(ExportError::TooLong(target_mb))
 }
 

@@ -330,3 +330,56 @@ fn the_preview_never_shows_a_picture_from_after_a_cut() {
         }
     }
 }
+
+#[test]
+fn an_export_that_came_out_too_large_is_not_left_behind_when_the_next_try_is_cancelled() {
+    let dir = tempdir().unwrap();
+    let paths = discover_ffmpeg().expect("ffmpeg.exe required");
+    let job = JobObject::new().unwrap();
+    let source = dir.path().join("noise.mp4");
+    // Noise, at a size where even the worst quality is over the limit.
+    let made = Command::new(&paths.ffmpeg)
+        .args(["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i"])
+        .args(["color=s=1280x720:r=60:d=4,noise=alls=100:allf=t", "-c:v", "libx264"])
+        .args(["-preset", "ultrafast", "-qp", "20"])
+        .arg(&source)
+        .status();
+    assert!(made.unwrap().success());
+    let out = dir.path().join("small.mp4");
+    let req = ExportRequest {
+        segments: vec![Segment::new(&source, 0.0, 4.0)],
+        output_path: out.clone(),
+        target: ExportTarget::CustomMb(1),
+        tracks: vec![],
+        frame: FrameShape::Original,
+        blur: vec![],
+        encoder: EncoderKind::CpuX264,
+    };
+    // Goes on until a finished try is there, and then cancels the next one.
+    let mut too_large = false;
+    let result = run_export(&paths, &job, &req, |_| {
+        too_large |= out.exists();
+        !too_large
+    });
+    assert!(too_large, "the first try fitted: {result:?}");
+    assert!(result.is_err());
+    assert!(!out.exists());
+}
+
+#[test]
+fn a_cover_picture_is_not_taken_for_the_video() {
+    let dir = tempdir().unwrap();
+    let paths = discover_ffmpeg().expect("ffmpeg.exe required");
+    let video = dir.path().join("covered.mp4");
+    let made = Command::new(&paths.ffmpeg)
+        .args(["-hide_banner", "-loglevel", "error"])
+        .args(["-f", "lavfi", "-i", "color=s=320x180:r=30:d=1"])
+        .args(["-f", "lavfi", "-i", "color=c=red:s=100x100:r=1:d=1"])
+        .args(["-map", "0", "-map", "1", "-c:v:0", "libx264", "-c:v:1", "mjpeg", "-frames:v:1", "1"])
+        .args(["-disposition:v:1", "attached_pic"])
+        .arg(&video)
+        .status();
+    assert!(made.unwrap().success());
+    let probe = probe_media(&paths, &video).unwrap();
+    assert_eq!((probe.width, probe.height, probe.fps), (320, 180, 30));
+}

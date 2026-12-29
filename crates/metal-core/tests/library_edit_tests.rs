@@ -253,3 +253,83 @@ fn storage_limit_skips_clips_that_still_have_to_upload() {
     assert_eq!(kept, CapOutcome::Deleted(1));
     assert!(old.exists() && !mid.exists() && new.exists());
 }
+
+#[test]
+fn a_damaged_sidecar_is_kept_and_its_export_stays_here() {
+    let dir = tempdir().unwrap();
+    let store = FsLibraryStore::new(dir.path().into());
+    let exports = dir.path().join(FsLibraryStore::EXPORTS_DIR);
+    std::fs::create_dir(&exports).unwrap();
+    let clip = add(dir.path(), "clip", 1, |_| {});
+    let export = add(&exports, "export", 1, |_| {});
+    assert_eq!(FsLibraryStore::private_since(&export), None);
+    for video in [&clip, &export] {
+        std::fs::write(FsLibraryStore::sidecar_path_for(video), "\0\0{\"tags\":[\"ace\"]").unwrap();
+    }
+    assert_eq!(FsLibraryStore::private_since(&export), Some(Private::Unreadable));
+    assert_eq!(FsLibraryStore::private_since(&clip), None, "only an export depends on other clips");
+
+    for video in [&clip, &export] {
+        store.update_clip(video, |c| c.favorite = true).unwrap();
+        let kept = FsLibraryStore::companion_path(video, ".meta.json.unreadable");
+        assert!(std::fs::read_to_string(kept).unwrap().contains("ace"));
+    }
+    assert!(store.list_clips().unwrap().iter().all(|c| c.favorite), "and it works again");
+    assert_eq!(FsLibraryStore::private_since(&export), Some(Private::Unreadable));
+}
+
+#[test]
+fn exports_and_thumbnails_follow_a_library_that_was_moved() {
+    let dir = tempdir().unwrap();
+    let (old, new) = (dir.path().join("Videos").join("Metal"), dir.path().join("Clips"));
+    let (game, exports) = (old.join("Game"), old.join(FsLibraryStore::EXPORTS_DIR));
+    std::fs::create_dir_all(&game).unwrap();
+    std::fs::create_dir_all(&exports).unwrap();
+    let clip = add(&game, "clip", 2, |c| c.thumbnail_path = Some(game.join("clip.mp4.thumb.jpg")));
+    std::fs::write(FsLibraryStore::thumbnail_path_for(&clip), "jpg").unwrap();
+    add(&exports, "export", 1, |c| {
+        c.made_from = vec![MadeFrom { video: clip.clone(), hidden: vec![], heard: vec![] }];
+    });
+    std::fs::rename(&old, &new).unwrap();
+
+    let (clip, export) = (new.join("Game").join("clip.mp4"), new.join("exports").join("export.mp4"));
+    let store = FsLibraryStore::new(new.clone());
+    let listed = store.list_clips().unwrap();
+    let thumb = listed.iter().find(|c| c.id == "clip").unwrap().thumbnail_path.clone();
+    assert_eq!(thumb, Some(FsLibraryStore::thumbnail_path_for(&clip)));
+    assert_eq!(FsLibraryStore::private_since(&export), None);
+
+    let hidden = BlurBox { x: 0.1, y: 0.1, w: 0.2, h: 0.2, style: BlurStyle::Solid };
+    EditList { blur: vec![hidden], ..EditList::default() }.save(&clip).unwrap();
+    assert_eq!(FsLibraryStore::private_since(&export), Some(Private::Hidden));
+    // Saving the export's details notes its new place, and mustn't lose the clip's.
+    store.update_clip(&export, |c| c.favorite = true).unwrap();
+    assert_eq!(FsLibraryStore::private_since(&export), Some(Private::Hidden));
+}
+
+#[test]
+fn one_folder_that_cant_be_read_doesnt_empty_the_library() {
+    let dir = tempdir().unwrap();
+    add(dir.path(), "clip", 1, |_| {});
+    let (locked, bin) = (dir.path().join("locked"), dir.path().join("$RECYCLE.BIN"));
+    for folder in [&locked, &bin] {
+        std::fs::create_dir(folder).unwrap();
+        add(folder, "deleted", 2, |_| {});
+    }
+    let access = |change: &[&str]| {
+        let done = std::process::Command::new("icacls").arg(&locked).args(change).output();
+        done.is_ok_and(|o| o.status.success())
+    };
+    let user = std::env::var("USERNAME").unwrap_or_default();
+    let denied = access(&["/deny", &format!("{user}:(RD)")]) && std::fs::read_dir(&locked).is_err();
+    let listed = FsLibraryStore::new(dir.path().into()).list_clips();
+    access(&["/remove:d", &user]);
+    if !denied {
+        println!("SKIPPED: this account's access to a folder can't be denied");
+        std::fs::remove_dir_all(&locked).unwrap();
+        assert_eq!(FsLibraryStore::new(dir.path().into()).list_clips().unwrap().len(), 1);
+        return;
+    }
+    let ids: Vec<_> = listed.unwrap().into_iter().map(|c| c.id).collect();
+    assert_eq!(ids, ["clip"]);
+}

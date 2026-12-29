@@ -3,7 +3,7 @@
 
 use crate::models::{TrackKind, MIN_GAIN};
 use serde::{Deserialize, Serialize};
-use std::io::{Error, ErrorKind};
+use std::io::{Error, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
 /// A stretch of one video, in seconds from its start.
@@ -258,7 +258,16 @@ pub fn save_blur_presets(path: &Path, presets: &[BlurPreset]) -> std::io::Result
 
 fn write_json(path: &Path, value: &impl Serialize) -> std::io::Result<()> {
     let json = serde_json::to_string_pretty(value).map_err(Error::other)?;
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, json)?;
+    write_whole(path, &json)
+}
+
+/// Replaces a file so that a power cut leaves either the old one or the new one.
+pub(crate) fn write_whole(path: &Path, text: &str) -> std::io::Result<()> {
+    let ending = path.extension().unwrap_or_default().to_string_lossy();
+    let tmp = path.with_extension(format!("{ending}.tmp"));
+    let mut file = std::fs::File::create(&tmp)?;
+    file.write_all(text.as_bytes())?;
+    file.sync_all()?;
+    drop(file);
     std::fs::rename(&tmp, path)
 }
