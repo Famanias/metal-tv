@@ -208,8 +208,12 @@ pub const SEARCH_FIELD: &str = "library_search";
 
 /// The search field in the title bar.
 pub fn search_box(ui: &mut Ui, query: &mut String, width: f32) -> egui::Response {
+    search_field(ui, SEARCH_FIELD, "Search clips, tags or notes", query, width)
+}
+
+pub fn search_field(ui: &mut Ui, id: &str, hint: &str, query: &mut String, width: f32) -> egui::Response {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, CONTROL_H), Sense::hover());
-    let id = egui::Id::new(SEARCH_FIELD);
+    let id = egui::Id::new(id);
     let focused = ui.memory(|m| m.has_focus(id));
     ui.painter().rect_filled(rect, 4.0, BG_CONTROL);
     if focused {
@@ -232,7 +236,7 @@ pub fn search_box(ui: &mut Ui, query: &mut String, width: f32) -> egui::Response
             .frame(false)
             .margin(Margin::ZERO)
             .vertical_align(egui::Align::Center)
-            .hint_text(RichText::new("Search clips, tags or notes").color(TEXT_MUTED)),
+            .hint_text(RichText::new(hint).color(TEXT_MUTED)),
     );
     if !query.is_empty() {
         let r = Rect::from_center_size(rect.right_center() - vec2(16.0, 0.0), vec2(20.0, 20.0));

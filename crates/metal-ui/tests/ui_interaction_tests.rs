@@ -198,8 +198,8 @@ fn titlebar_click_with_drag_jitter_and_library_footer_and_settings_rail_work() {
         "2px jitter on Settings gear must still click Settings"
     );
 
-    // 3. Click left-rail "Sound" tab in Settings (~x=90, y=173)
-    click_at(&ctx, &mut app, Pos2::new(90.0, 173.0));
+    // 3. Click left-rail "Sound" tab in Settings (~x=90, y=248)
+    click_at(&ctx, &mut app, Pos2::new(90.0, 248.0));
     assert_eq!(
         app.settings_ui.active_section,
         SettingsSection::AudioTracks
@@ -229,13 +229,13 @@ fn settings_left_rail_tabs_switch_sections_and_browse_triggers_picker_hook() {
     assert_eq!(app.settings_ui.active_section, SettingsSection::CaptureVideo);
 
     // Click Sound
-    click_at(&ctx, &mut app, Pos2::new(90.0, 173.0));
+    click_at(&ctx, &mut app, Pos2::new(90.0, 248.0));
     assert_eq!(app.settings_ui.active_section, SettingsSection::AudioTracks);
 
     // Click Hotkeys, then Storage, each one row further down
-    click_at(&ctx, &mut app, Pos2::new(90.0, 248.0));
-    assert_eq!(app.settings_ui.active_section, SettingsSection::Hotkeys);
     click_at(&ctx, &mut app, Pos2::new(90.0, 323.0));
+    assert_eq!(app.settings_ui.active_section, SettingsSection::Hotkeys);
+    click_at(&ctx, &mut app, Pos2::new(90.0, 398.0));
     assert_eq!(app.settings_ui.active_section, SettingsSection::Storage);
 
     // Click Browse, at the right end of the Save Folder row
@@ -1294,6 +1294,7 @@ fn all_views_render_cleanly_at_min_size_and_ultrawide() {
         app.route = ActiveRoute::Settings;
         for section in [
             SettingsSection::CaptureVideo,
+            SettingsSection::AutoClips,
             SettingsSection::AudioTracks,
             SettingsSection::Hotkeys,
             SettingsSection::Storage,
@@ -1337,6 +1338,7 @@ fn every_screen_settles_after_its_first_frames() {
         app.route = ActiveRoute::Settings;
         for section in [
             SettingsSection::CaptureVideo,
+            SettingsSection::AutoClips,
             SettingsSection::AudioTracks,
             SettingsSection::Hotkeys,
             SettingsSection::Storage,

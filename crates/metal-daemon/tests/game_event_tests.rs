@@ -1,7 +1,7 @@
 //! Plays the part of a game that reports kills.
 
 use metal_cloud::http::{ask_local_game, Url};
-use metal_core::highlights::{state_config_paths, Moment};
+use metal_core::highlights::{state_config_paths, Game, Moment};
 use metal_daemon::game_events::{install_configs, remove_configs, serve};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -55,19 +55,24 @@ fn the_games_file_is_kept_while_it_is_right_and_removed_when_turned_off() {
     std::fs::create_dir_all(common.join("Counter-Strike Global Offensive/game/csgo/cfg")).unwrap();
     std::fs::create_dir_all(common.join("dota 2 beta/game/dota/cfg")).unwrap();
     let libraries = [dir.path().to_path_buf(), dir.path().join("missing")];
-    let files = state_config_paths(dir.path());
+    let files = state_config_paths(dir.path(), &Game::POSTING);
     assert_eq!(files.len(), 2);
 
-    let token = install_configs(&libraries, 1000).unwrap();
+    let token = install_configs(&libraries, &Game::POSTING, 1000).unwrap();
     let texts = || files.iter().map(|f| std::fs::read_to_string(f).unwrap()).collect::<Vec<_>>();
     assert!(texts().iter().all(|t| t.contains(&token) && t.starts_with('"')), "and no byte order mark");
-    assert_eq!(install_configs(&libraries, 1000).unwrap(), token, "a running game knows this one");
-    install_configs(&libraries, 2000).unwrap();
+    assert_eq!(install_configs(&libraries, &Game::POSTING, 1000).unwrap(), token, "a running game knows this one");
+    install_configs(&libraries, &Game::POSTING, 2000).unwrap();
     assert!(texts().iter().all(|t| t.contains(&token) && t.contains(":2000/")));
 
-    remove_configs(&libraries);
+    // Only one of the games is turned off.
+    remove_configs(&libraries, &[Game::Dota2]);
+    assert_eq!(files.iter().map(|f| f.exists()).collect::<Vec<_>>(), [true, false]);
+    install_configs(&libraries, &[Game::Cs2], 2000).unwrap();
+    assert!(!files[1].exists());
+    remove_configs(&libraries, &Game::POSTING);
     assert!(files.iter().all(|f| !f.exists()));
-    remove_configs(&libraries);
+    remove_configs(&libraries, &Game::POSTING);
 }
 
 #[test]

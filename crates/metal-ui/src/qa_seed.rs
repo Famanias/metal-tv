@@ -144,6 +144,18 @@ pub fn show_qa_drive(app: &mut MetalApp, state: &str, ctx: &egui::Context) {
     }
 }
 
+/// Automatic clips turned on while Valorant is open.
+pub fn show_qa_auto_clips(app: &mut MetalApp) {
+    app.config.auto_clip.enabled = true;
+    app.ipc = BackgroundDaemonClient::pretending(CaptureStatus {
+        state: CaptureState::Buffering,
+        active_source_label: Some("Auto • VALORANT".into()),
+        clip_hotkey_ok: true,
+        record_hotkey_ok: true,
+        ..Default::default()
+    });
+}
+
 /// Shows the webcam in use, with cameras that don't exist. Opens none.
 pub fn show_qa_webcam(app: &mut MetalApp) {
     app.settings_ui.targets.webcams = ["Example HD Webcam", "Example Virtual Camera"]

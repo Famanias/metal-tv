@@ -4,7 +4,7 @@ use metal_core::brand::{APP_NAME, ICON_PNG};
 use metal_ui::app::{ActiveRoute, MetalApp};
 use metal_ui::ipc_client::start_recorder;
 use metal_ui::jobs::Then;
-use metal_ui::qa_seed::{seed_qa_clips, show_qa_drive, show_qa_webcam};
+use metal_ui::qa_seed::{seed_qa_clips, show_qa_drive, show_qa_auto_clips, show_qa_webcam};
 use metal_ui::startup::{
     is_already_open, keep_running_while_hidden, show_open_copy, start_hidden, WindowMemory,
     MIN_SIZE, TRAY_FLAG, USUAL_SIZE, WAIT_PID_FLAG,
@@ -153,9 +153,10 @@ fn main() -> eframe::Result<()> {
                         }
                     }
                     "settings" | "settings-audio" | "settings-hotkeys" | "settings-storage"
-                    | "settings-share" | "settings-webcam" => {
+                    | "settings-share" | "settings-webcam" | "settings-auto-clips" => {
                         app.route = ActiveRoute::Settings;
                         app.settings_ui.active_section = match screen {
+                            "settings-auto-clips" => SettingsSection::AutoClips,
                             "settings-audio" => SettingsSection::AudioTracks,
                             "settings-hotkeys" => SettingsSection::Hotkeys,
                             "settings-storage" => SettingsSection::Storage,
@@ -164,6 +165,9 @@ fn main() -> eframe::Result<()> {
                         };
                         if screen == "settings-webcam" {
                             show_qa_webcam(&mut app);
+                        }
+                        if screen == "settings-auto-clips" {
+                            show_qa_auto_clips(&mut app);
                         }
                     }
                     // Two queued exports of the first clip. Seeded clips aren't real videos, so

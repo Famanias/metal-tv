@@ -11,6 +11,13 @@ fn kill(count: u32) -> GameEvent {
     GameEvent { game: Game::Cs2, moment: Moment::Kill(count) }
 }
 
+/// Settings that save these multi-kills in Counter-Strike 2.
+fn saving(kills: &[u32]) -> AutoClipConfig {
+    let mut config = AutoClipConfig::default();
+    config.games.cs2.kills = kills.to_vec();
+    config
+}
+
 /// What a fight with kills at these seconds is saved as: (from, to, label) for each clip.
 fn clips(kills: &[(u64, u32)], config: &AutoClipConfig, replay: u32) -> Vec<(u64, u64, String)> {
     let start = Instant::now() + secs(1000);
@@ -33,7 +40,7 @@ fn a_fight_is_one_clip_named_after_its_biggest_multi_kill() {
     let config = AutoClipConfig::default();
     assert_eq!(clips(&[(100, 1), (104, 2), (110, 3)], &config, 60), [(90, 115, "Triple Kill".into())]);
     assert!(clips(&[(100, 1), (140, 1)], &config, 60).is_empty(), "single kills aren't saved");
-    let every = AutoClipConfig { min_kills: 1, ..config.clone() };
+    let every = saving(&[1, 2, 3, 4, 5]);
     assert_eq!(clips(&[(100, 1)], &every, 60), [(90, 105, "Kill".into())]);
     // The first two are long over when the third comes, so the clip doesn't show the wait.
     assert_eq!(
@@ -44,7 +51,7 @@ fn a_fight_is_one_clip_named_after_its_biggest_multi_kill() {
 
 #[test]
 fn a_clip_is_saved_before_the_replay_loses_its_start() {
-    let config = AutoClipConfig { min_kills: 1, before_secs: 30, after_secs: 20, ..Default::default() };
+    let config = AutoClipConfig { before_secs: 30, after_secs: 20, ..saving(&[1, 2, 3, 4, 5]) };
     // `clips` checks that each one still fits.
     assert_eq!(clips(&[(100, 1)], &config, 10).len(), 1);
     let long: Vec<(u64, u32)> = (0..10).map(|i| (100 + i * 10, i as u32 + 1)).collect();
@@ -53,12 +60,48 @@ fn a_clip_is_saved_before_the_replay_loses_its_start() {
 }
 
 #[test]
-fn steals_can_be_turned_off() {
-    let steal = GameEvent { game: Game::League, moment: Moment::Steal("Baron") };
-    for (steals, saved) in [(true, Some("Baron Steal".to_string())), (false, None)] {
-        let config = AutoClipConfig { steals, ..Default::default() };
+fn the_biggest_kill_of_a_fight_decides_whether_it_is_saved() {
+    let fight = |kills: u32| (0..kills).map(|i| (100 + u64::from(i) * 5, i + 1)).collect::<Vec<_>>();
+    let labels = |config: &AutoClipConfig, kills: &[(u64, u32)]| {
+        clips(kills, config, 60).into_iter().map(|c| c.2).collect::<Vec<_>>()
+    };
+    let config = saving(&[2, 5]);
+    assert_eq!(labels(&config, &fight(2)), ["Double Kill"]);
+    assert!(labels(&config, &fight(3)).is_empty() && labels(&config, &fight(4)).is_empty());
+    assert_eq!(clips(&fight(5), &config, 60), [(90, 125, "Ace".into())], "with all of its kills");
+    assert_eq!(labels(&config, &fight(6)), ["6 Kills"], "saved with the largest that can be picked");
+    assert!(labels(&saving(&[]), &fight(5)).is_empty());
+
+    // A double kill is over once the next count starts, whatever that one becomes.
+    let two_rounds = [(100, 1), (103, 2), (115, 1), (118, 2), (121, 3)];
+    assert_eq!(clips(&two_rounds, &config, 60), [(90, 108, "Double Kill".into())]);
+    // An ace that's still going on when the double kill before it is saved keeps its first kills.
+    let then_ace = [(100, 1), (103, 2), (110, 1), (120, 3), (130, 5)];
+    assert_eq!(clips(&then_ace, &config, 60), [(90, 108, "Double Kill".into()), (100, 135, "Ace".into())]);
+}
+
+#[test]
+fn each_game_has_its_own_choices() {
+    let mut config = AutoClipConfig { enabled: true, ..Default::default() };
+    assert!(config.saves(Game::Rivals, &Moment::Kill(12)) && !config.saves(Game::Rivals, &Moment::Kill(1)));
+    config.games.rivals.kills = vec![7];
+    assert!(config.saves(Game::Rivals, &Moment::Kill(7)) && !config.saves(Game::Rivals, &Moment::Kill(6)));
+    assert!(config.saves(Game::Valorant, &Moment::Kill(2)));
+    config.games.of_mut(Game::Valorant).on = false;
+    assert!(!config.saves(Game::Valorant, &Moment::Kill(2)) && !config.watches(Game::Valorant));
+    assert!(config.watches(Game::Cs2));
+    config.enabled = false;
+    assert!(!config.watches(Game::Cs2));
+}
+
+#[test]
+fn steals_are_picked_one_by_one() {
+    let steal = |what| GameEvent { game: Game::League, moment: Moment::Steal(what) };
+    let mut config = AutoClipConfig::default();
+    config.games.league.steals = vec![Steal::Baron];
+    for (what, saved) in [(Steal::Baron, Some("Baron Steal".to_string())), (Steal::Dragon, None)] {
         let mut highlighter = Highlighter::default();
-        highlighter.add(Instant::now(), &steal, &config);
+        highlighter.add(Instant::now(), &steal(what), &config);
         assert_eq!(highlighter.take(&config, 60).map(|c| c.label), saved);
     }
 }
@@ -137,7 +180,7 @@ fn league_reports_multi_kills_and_steals_of_the_player_once() {
         json!({"EventID": 6, "EventName": "BaronKill", "EventTime": 97.0, "KillerName": "Me", "Stolen": "True"}),
         json!({"EventID": 7, "EventName": "DragonKill", "EventTime": 98.0, "KillerName": "Me", "Stolen": "False"}),
     ]);
-    assert_eq!(read(&events), [Moment::Kill(1), Moment::Kill(2), Moment::Steal("Baron")]);
+    assert_eq!(read(&events), [Moment::Kill(1), Moment::Kill(2), Moment::Steal(Steal::Baron)]);
     assert_eq!(read(&events), []);
     // The multi-kill can arrive after its kill.
     events.push(json!({"EventID": 8, "EventName": "Multikill", "EventTime": 100.0, "KillerName": "Me", "KillStreak": 3}));
@@ -160,14 +203,36 @@ fn state_config_goes_into_installed_games_and_keeps_its_token() {
     assert_eq!(steam_libraries(vdf), [std::path::PathBuf::from(r"C:\Steam")]);
 
     let dir = tempfile::tempdir().unwrap();
-    assert!(state_config_paths(dir.path()).is_empty(), "no game is installed");
+    assert!(state_config_paths(dir.path(), &Game::POSTING).is_empty(), "no game is installed");
     let cfg = dir.path().join("steamapps/common/Counter-Strike Global Offensive/game/csgo/cfg");
     std::fs::create_dir_all(&cfg).unwrap();
-    assert_eq!(state_config_paths(dir.path()), [cfg.join("gamestate_integration_metaltv.cfg")]);
+    assert!(state_config_paths(dir.path(), &[Game::Dota2]).is_empty());
+    assert_eq!(state_config_paths(dir.path(), &Game::POSTING), [cfg.join("gamestate_integration_metaltv.cfg")]);
 }
 
 #[test]
 fn settings_from_before_automatic_clips_leave_them_off() {
     let config: AppConfig = toml::from_str("fps = 30").unwrap();
     assert!(!config.auto_clip.enabled);
+}
+
+#[test]
+fn the_smallest_multi_kill_chosen_in_0_4_7_becomes_the_choices_of_each_game() {
+    let old = "[auto_clip]\nenabled = true\nmin_kills = 3\nsteals = false\nbefore_secs = 20\nafter_secs = 6";
+    let config = toml::from_str::<AppConfig>(old).unwrap().auto_clip;
+    assert_eq!((config.enabled, config.before_secs, config.after_secs), (true, 20, 6));
+    assert_eq!(config.games.valorant.kills, [3, 4, 5]);
+    assert_eq!(config.games.rivals.kills, [3, 4, 5, 6, 7]);
+    assert!(config.games.league.steals.is_empty() && Game::ALL.iter().all(|g| config.watches(*g)));
+
+    let mut new = AppConfig { auto_clip: config, ..Default::default() };
+    new.auto_clip.games.dota2.on = false;
+    new.auto_clip.games.cs2.kills = vec![];
+    new.auto_clip.games.league.steals = vec![Steal::Herald];
+    let text = toml::to_string_pretty(&new).unwrap();
+    assert_eq!(toml::from_str::<AppConfig>(&text).unwrap().auto_clip, new.auto_clip);
+    // A game that came later has its own defaults.
+    let one = "[auto_clip.games.cs2]\non = false\nkills = []";
+    let games = toml::from_str::<AppConfig>(one).unwrap().auto_clip.games;
+    assert!(!games.cs2.on && games.rivals.kills == [2, 3, 4, 5, 6, 7]);
 }

@@ -2,6 +2,7 @@ use crate::albums::AlbumFolders;
 use crate::audio_player::TrackMixer;
 use crate::big_picture::BigPicture;
 use crate::drive::DriveLink;
+use crate::game_art::GameArt;
 use crate::hover::{play_clip, HoverPreview};
 use crate::ipc_client::{shut_down_recorder, start_recorder, BackgroundDaemonClient, DaemonIpcClient};
 use crate::jobs::{Desktop, ExportJob, JobQueue, JobState, Then};
@@ -151,6 +152,7 @@ pub struct MetalApp {
     pub library_version: u64,
     pub thumbs: HashMap<PathBuf, egui::TextureHandle>,
     big_picture: BigPicture,
+    game_art: GameArt,
     pub hover: HoverPreview,
     album_folders: AlbumFolders,
     /// The window is in the tray, so nothing is drawn that takes memory.
@@ -284,6 +286,7 @@ impl MetalApp {
             library_version: 0,
             thumbs: HashMap::new(),
             big_picture: BigPicture::default(),
+            game_art: GameArt::default(),
             hover: HoverPreview::default(),
             album_folders: AlbumFolders::default(),
             hidden: false,
@@ -1807,6 +1810,7 @@ impl MetalApp {
                         blocker,
                         &self.drive,
                         scene.as_ref(),
+                        &mut self.game_art,
                     ) {
                         SettingsAction::SaveAndSync if key_problem(&self.config).is_some() => {
                             self.settings_ui.feedback_message =

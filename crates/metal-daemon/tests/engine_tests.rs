@@ -853,6 +853,7 @@ fn a_multi_kill_is_saved_by_itself_while_the_clip_hotkey_still_works() {
 
 #[test]
 fn kills_are_looked_for_only_in_games_that_do_not_report_them() {
+    use metal_core::highlights::AutoClipConfig;
     use metal_core::sight::Sign;
     let dir = tempdir().unwrap();
     let (mut engine, world) = engine(dir.path(), ffmpeg(), |c| c.auto_clip.enabled = true);
@@ -870,7 +871,10 @@ fn kills_are_looked_for_only_in_games_that_do_not_report_them() {
     assert_eq!((glimpse.width, glimpse.screen_height), (area.width, 90));
     assert_eq!(glimpse.bgra.len(), area.width * area.height * 4);
 
-    engine.config.auto_clip.enabled = false;
+    engine.config.auto_clip.games.rivals.on = false;
+    engine.tick();
+    assert!(engine.sighting.lock().unwrap().is_none());
+    engine.config.auto_clip = AutoClipConfig { enabled: false, ..Default::default() };
     engine.tick();
     assert!(engine.sighting.lock().unwrap().is_none());
     engine.stop_replay();

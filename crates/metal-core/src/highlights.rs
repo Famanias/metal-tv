@@ -25,21 +25,127 @@ const VALORANT_ROUND: Duration = Duration::from_secs(35);
 const LEAST_BEFORE: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(from = "SavedAutoClip")]
 pub struct AutoClipConfig {
     /// Off until chosen: it adds a small file to the folders of Counter-Strike 2 and Dota 2.
     pub enabled: bool,
-    /// The smallest multi-kill that's saved. 1 is every kill.
-    pub min_kills: u32,
-    /// Dragons, Barons and Heralds taken from the other team.
-    pub steals: bool,
     pub before_secs: u32,
     pub after_secs: u32,
+    pub games: GameChoices,
 }
 
 impl Default for AutoClipConfig {
     fn default() -> Self {
-        Self { enabled: false, min_kills: 2, steals: true, before_secs: 10, after_secs: 5 }
+        SavedAutoClip::default().into()
+    }
+}
+
+impl AutoClipConfig {
+    /// Whether kills in `game` are looked for at all.
+    pub fn watches(&self, game: Game) -> bool {
+        self.enabled && self.games.of(game).on
+    }
+
+    /// Whether a fight whose biggest moment is this one becomes a clip.
+    pub fn saves(&self, game: Game, moment: &Moment) -> bool {
+        let picks = self.games.of(game);
+        picks.on
+            && match moment {
+                Moment::Kill(n) => picks.kills.contains(&(*n).clamp(1, game.most_kills())),
+                Moment::Steal(what) => picks.steals.contains(what),
+            }
+    }
+}
+
+/// What's in the settings file. Up to 0.4.7, one smallest multi-kill was chosen for all games.
+#[derive(Deserialize)]
+#[serde(default)]
+struct SavedAutoClip {
+    enabled: bool,
+    before_secs: u32,
+    after_secs: u32,
+    min_kills: u32,
+    steals: bool,
+    games: Option<GameChoices>,
+}
+
+impl Default for SavedAutoClip {
+    fn default() -> Self {
+        Self { enabled: false, before_secs: 10, after_secs: 5, min_kills: 2, steals: true, games: None }
+    }
+}
+
+impl From<SavedAutoClip> for AutoClipConfig {
+    fn from(saved: SavedAutoClip) -> Self {
+        let SavedAutoClip { enabled, before_secs, after_secs, min_kills, steals, games } = saved;
+        let games = games.unwrap_or_else(|| GameChoices::from_least(min_kills, steals));
+        Self { enabled, before_secs, after_secs, games }
+    }
+}
+
+/// Which moments of one game are saved.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GamePicks {
+    pub on: bool,
+    /// Sizes of multi-kills. The largest a game has a word for stands for larger ones too.
+    pub kills: Vec<u32>,
+    #[serde(default)]
+    pub steals: Vec<Steal>,
+}
+
+impl GamePicks {
+    fn from_least(game: Game, least: u32, steals: bool) -> Self {
+        let steals = if steals { game.steals().to_vec() } else { Vec::new() };
+        Self { on: true, kills: (least.max(1)..=game.most_kills()).collect(), steals }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GameChoices {
+    pub valorant: GamePicks,
+    pub cs2: GamePicks,
+    pub rivals: GamePicks,
+    pub league: GamePicks,
+    pub dota2: GamePicks,
+}
+
+impl Default for GameChoices {
+    fn default() -> Self {
+        Self::from_least(2, true)
+    }
+}
+
+impl GameChoices {
+    fn from_least(least: u32, steals: bool) -> Self {
+        let picks = |game| GamePicks::from_least(game, least, steals);
+        Self {
+            valorant: picks(Game::Valorant),
+            cs2: picks(Game::Cs2),
+            rivals: picks(Game::Rivals),
+            league: picks(Game::League),
+            dota2: picks(Game::Dota2),
+        }
+    }
+
+    pub fn of(&self, game: Game) -> &GamePicks {
+        match game {
+            Game::Valorant => &self.valorant,
+            Game::Cs2 => &self.cs2,
+            Game::Rivals => &self.rivals,
+            Game::League => &self.league,
+            Game::Dota2 => &self.dota2,
+        }
+    }
+
+    pub fn of_mut(&mut self, game: Game) -> &mut GamePicks {
+        match game {
+            Game::Valorant => &mut self.valorant,
+            Game::Cs2 => &mut self.cs2,
+            Game::Rivals => &mut self.rivals,
+            Game::League => &mut self.league,
+            Game::Dota2 => &mut self.dota2,
+        }
     }
 }
 
@@ -53,8 +159,33 @@ pub enum Game {
 }
 
 impl Game {
+    /// In the order they're listed in Settings.
+    pub const ALL: [Self; 5] = [Self::Valorant, Self::Cs2, Self::Rivals, Self::League, Self::Dota2];
+
+    /// Games that report their kills to an address on this PC, once a file in their folder says so.
+    pub const POSTING: [Self; 2] = [Self::Cs2, Self::Dota2];
     /// Games whose kills are seen in the picture.
     pub const SEEN: [Self; 2] = [Self::Valorant, Self::Rivals];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Cs2 => "Counter-Strike 2",
+            Self::Dota2 => "Dota 2",
+            Self::League => "League of Legends",
+            Self::Valorant => "Valorant",
+            Self::Rivals => "Marvel Rivals",
+        }
+    }
+
+    /// The largest multi-kill that has a word of its own.
+    pub fn most_kills(self) -> u32 {
+        if self == Self::Rivals { 7 } else { 5 }
+    }
+
+    /// What can be stolen from the other team, where the game says so.
+    pub fn steals(self) -> &'static [Steal] {
+        if self == Self::League { &[Steal::Dragon, Steal::Baron, Steal::Herald] } else { &[] }
+    }
 
     pub fn sign(self) -> Option<Sign> {
         match self {
@@ -92,11 +223,20 @@ impl Game {
     }
 }
 
+/// A monster taken from the other team.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Steal {
+    Dragon,
+    Baron,
+    Herald,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Moment {
     /// The player's kill, and which one of its multi-kill it was.
     Kill(u32),
-    Steal(&'static str),
+    Steal(Steal),
 }
 
 impl Moment {
@@ -131,7 +271,7 @@ impl Moment {
             (Self::Kill(5..), Game::Dota2) => "Rampage".into(),
             (Self::Kill(5..), Game::League) => "Pentakill".into(),
             (Self::Kill(n), Game::Cs2 | Game::Valorant) => format!("{n} Kills"),
-            (Self::Steal(what), _) => format!("{what} Steal"),
+            (Self::Steal(what), _) => format!("{what:?} Steal"),
         }
     }
 }
@@ -151,6 +291,7 @@ pub struct Highlight {
     pub label: String,
 }
 
+#[derive(Clone)]
 struct Pending {
     game: Game,
     first: Instant,
@@ -158,54 +299,73 @@ struct Pending {
     best: Moment,
 }
 
+impl Pending {
+    /// Both as one clip, named after the biggest moment. Of two that are as big, that's the later one.
+    fn with(self, other: Self) -> Self {
+        // A steal is rarer than any kill but the biggest ones, and is named first.
+        let rank = |p: &Self| match p.best {
+            Moment::Kill(n) => n,
+            Moment::Steal(_) => 4,
+        };
+        let (early, late) = if other.last < self.last { (other, self) } else { (self, other) };
+        let (first, last) = (early.first.min(late.first), late.last);
+        Self { first, last, ..if rank(&late) >= rank(&early) { late } else { early } }
+    }
+}
+
 /// Waits for a fight to end, so that a triple kill is one clip and not three.
 #[derive(Default)]
 pub struct Highlighter {
-    /// The kills of the current fight.
-    fight: Vec<Instant>,
+    /// The multi-kill that may still grow. Whether it's saved depends on how big it gets.
+    growing: Option<Pending>,
+    /// What's saved in any case, once the fight is over.
     pending: Option<Pending>,
 }
 
 impl Highlighter {
     pub fn add(&mut self, now: Instant, event: &GameEvent, config: &AutoClipConfig) {
-        let first = match event.moment {
+        let game = event.game;
+        let new = Pending { game, first: now, last: now, best: event.moment.clone() };
+        match event.moment {
             Moment::Kill(count) => {
-                let over = self.fight.last().is_some_and(|last| now - *last > event.game.same_fight());
-                if over || count <= 1 {
-                    self.fight.clear();
+                let grows = self.growing.as_ref().is_some_and(|g| {
+                    g.game == game
+                        && now - g.last <= game.same_fight()
+                        && matches!(g.best, Moment::Kill(before) if count > before)
+                });
+                if !grows {
+                    self.pending = self.clip(config);
+                    self.growing = None;
                 }
-                self.fight.push(now);
-                if count < config.min_kills.max(1) {
-                    return;
-                }
-                self.fight[0]
+                let first = self.growing.as_ref().map_or(now, |g| g.first);
+                self.growing = Some(Pending { first, ..new });
             }
-            Moment::Steal(_) if !config.steals => return,
-            Moment::Steal(_) => now,
-        };
-        match &mut self.pending {
-            Some(pending) => {
-                pending.first = pending.first.min(first);
-                pending.last = now;
-                // A steal is rarer than any kill but the biggest ones, and is named first.
-                let rank = |m: &Moment| match m {
-                    Moment::Kill(n) => *n,
-                    Moment::Steal(_) => 4,
-                };
-                if rank(&event.moment) >= rank(&pending.best) {
-                    pending.best = event.moment.clone();
-                }
+            Moment::Steal(_) if config.saves(game, &event.moment) => {
+                self.pending = Some(match self.pending.take() {
+                    Some(pending) => pending.with(new),
+                    None => new,
+                });
             }
-            None => {
-                let (game, best) = (event.game, event.moment.clone());
-                self.pending = Some(Pending { game, first, last: now, best });
-            }
+            Moment::Steal(_) => {}
+        }
+    }
+
+    /// The multi-kill that may still grow, if it's saved at the size it has now.
+    fn grown(&self, config: &AutoClipConfig) -> Option<&Pending> {
+        self.growing.as_ref().filter(|g| config.saves(g.game, &g.best))
+    }
+
+    /// What would be saved if the fight ended now.
+    fn clip(&self, config: &AutoClipConfig) -> Option<Pending> {
+        match (self.pending.clone(), self.grown(config).cloned()) {
+            (Some(pending), Some(grown)) => Some(pending.with(grown)),
+            (pending, grown) => pending.or(grown),
         }
     }
 
     /// The clip to save, once the fight is over or the replay is about to lose its beginning.
     pub fn due(&mut self, now: Instant, config: &AutoClipConfig, replay_secs: u32) -> Option<Highlight> {
-        let pending = self.pending.as_ref()?;
+        let pending = self.clip(config)?;
         let (_, after) = lengths(config, replay_secs);
         let room = Duration::from_secs(replay_secs.into()).saturating_sub(REPLAY_MARGIN);
         let calm = now - pending.last >= after.max(pending.game.same_fight());
@@ -220,8 +380,12 @@ impl Highlighter {
 
     /// The clip that's waiting, for when the replay ends now.
     pub fn take(&mut self, config: &AutoClipConfig, replay_secs: u32) -> Option<Highlight> {
-        let Pending { game, first, last, best } = self.pending.take()?;
-        self.fight.clear();
+        let Pending { game, first, last, best } = self.clip(config)?;
+        self.pending = None;
+        // One that isn't saved yet may still grow into one that is.
+        if self.grown(config).is_some() {
+            self.growing = None;
+        }
         let (before, after) = lengths(config, replay_secs);
         Some(Highlight {
             game,
@@ -395,9 +559,9 @@ impl LeagueReader {
                     "Multikill" if !mine.iter().any(|k| named(k, "ChampionKill") && same(k, e)) => {
                         Moment::Kill(streak(e))
                     }
-                    "DragonKill" if stolen() => Moment::Steal("Dragon"),
-                    "BaronKill" if stolen() => Moment::Steal("Baron"),
-                    "HeraldKill" if stolen() => Moment::Steal("Herald"),
+                    "DragonKill" if stolen() => Moment::Steal(Steal::Dragon),
+                    "BaronKill" if stolen() => Moment::Steal(Steal::Baron),
+                    "HeraldKill" if stolen() => Moment::Steal(Steal::Herald),
                     _ => return None,
                 })
             })
@@ -449,17 +613,17 @@ pub fn steam_libraries(vdf: &str) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Where `state_config` goes for each game installed in this Steam library.
-pub fn state_config_paths(library: &Path) -> Vec<PathBuf> {
+/// Where `state_config` goes for each of `games` that's installed in this Steam library.
+pub fn state_config_paths(library: &Path, games: &[Game]) -> Vec<PathBuf> {
     let common = library.join("steamapps").join("common");
     let name = "gamestate_integration_metaltv.cfg";
     let cs2 = common.join("Counter-Strike Global Offensive").join("game").join("csgo").join("cfg");
     let dota = common.join("dota 2 beta").join("game").join("dota").join("cfg");
     let mut found = Vec::new();
-    if cs2.is_dir() {
+    if games.contains(&Game::Cs2) && cs2.is_dir() {
         found.push(cs2.join(name));
     }
-    if dota.is_dir() {
+    if games.contains(&Game::Dota2) && dota.is_dir() {
         found.push(dota.join("gamestate_integration").join(name));
     }
     found

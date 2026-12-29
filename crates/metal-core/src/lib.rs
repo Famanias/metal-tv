@@ -14,6 +14,7 @@ pub mod sanitize;
 pub mod share;
 pub mod sight;
 pub mod sounds;
+pub mod steam;
 pub mod traits;
 pub mod webcam;
 pub mod voice_match;

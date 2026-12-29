@@ -22,6 +22,7 @@ fn use_every_screen(app: &mut MetalApp, ctx: &egui::Context) {
     app.route = ActiveRoute::Settings;
     for section in [
         SettingsSection::CaptureVideo,
+        SettingsSection::AutoClips,
         SettingsSection::AudioTracks,
         SettingsSection::Hotkeys,
         SettingsSection::Storage,

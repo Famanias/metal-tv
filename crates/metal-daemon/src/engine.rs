@@ -625,7 +625,7 @@ impl Engine {
     /// A game reported something the player did. It's marked in the next clip and the recording, and
     /// may become a clip of its own.
     pub fn game_event(&mut self, event: &GameEvent) {
-        if !self.config.auto_clip.enabled {
+        if !self.config.auto_clip.watches(event.game) {
             return;
         }
         // The replay may be showing something else, such as another window.
@@ -651,10 +651,11 @@ impl Engine {
     fn point_eyes(&self) {
         let replay = self.replay.as_ref().map(|r| (&r.capture, &r.source));
         let recording = self.recording.as_ref().map(|r| (&r.capture, &r.source));
-        let sighting = replay.or(recording).filter(|_| self.config.auto_clip.enabled).and_then(|(capture, source)| {
+        let sighting = replay.or(recording).and_then(|(capture, source)| {
             let shown = self.game_for(source);
             let game = Game::SEEN
                 .into_iter()
+                .filter(|g| self.config.auto_clip.watches(*g))
                 .find(|g| self.detector.lookup_exe(g.exe()) == Some(shown.as_str()))?;
             Some(Sighting { eyes: capture.session.eyes(), game })
         });
