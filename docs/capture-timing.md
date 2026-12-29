@@ -6,7 +6,15 @@
 
 ## What happens to a frame
 
-[spec.md](spec.md) (section 2.4) says frames are resized on the graphics card. The code doesn't do that. Every frame is copied to normal memory at the full size of the game, and FFmpeg shrinks it afterwards if the chosen resolution is lower.
+**With NVENC, on an NVIDIA card**, frames stay on the graphics card (`gpu_video.rs`). They're converted and resized there and encoded by the card, and only the finished video goes to FFmpeg. The log says "Frames stay on the graphics card".
+
+| Step in the log | What it is |
+|---|---|
+| `wait for encoder` | Wait until the encoder has room for a frame. No data is moved, so it shows 0 MB/s |
+| `convert and encode` | Hand the frame to the graphics card. The card does the work later, so this isn't how long it takes. Also 0 MB/s |
+| `pipe to FFmpeg` | Write the finished video to FFmpeg's pipe |
+
+**Otherwise**, the log says "Frames go through normal memory" and why. Every frame is copied to normal memory at the full size of the game, and FFmpeg shrinks it afterwards if the chosen resolution is lower.
 
 | Step in the log | What it is | Where |
 |---|---|---|
@@ -15,7 +23,7 @@
 | `copy to queue` | Second copy, into the frame that waits for FFmpeg | `next_bgra_frame` in `wgc.rs` |
 | `pipe to FFmpeg` | Write to FFmpeg's pipe, including the wait for FFmpeg to read it | `recorder.rs` |
 
-`GDI screen copy` replaces the first two when Windows Graphics Capture isn't available for a display.
+`GDI screen copy` replaces the first two when Windows Graphics Capture isn't available for the main display.
 
 ## Run it
 
@@ -45,7 +53,7 @@ No lines? Look at the end of `daemon.log`. "Replay is waiting for" means it didn
 
 ## Read it
 
-Every ten seconds there's one line for the three capture steps and one for the pipe. They look like this, with made-up numbers:
+Every ten seconds there's one line for the capture steps and one for the pipe. They look like this, with made-up numbers:
 
 ```text
 Capture timing, 1920x1080 at 60 fps, over 10.0 s | GPU to memory: 600 frames, avg 1.00 ms, max 2.00 ms, 497.7 MB/s | copy or resize: ... | copy to queue: ...
@@ -53,7 +61,7 @@ Capture timing, 1920x1080 at 60 fps, over 10.0 s | pipe to FFmpeg: 600 frames, a
 ```
 
 - **MB/s** is data moved per second of real time (1 MB = 1,000,000 bytes), not the top speed of the step.
-- **At 60 fps there are 16.7 ms per frame.** The three capture steps share one thread, so add up their averages. The pipe has its own thread, so compare it by itself. Above 16.7 ms, frames are dropped.
+- **At 60 fps there are 16.7 ms per frame.** The capture steps share one thread, so add up their averages. The pipe has its own thread, so compare it by itself. Above 16.7 ms, frames are dropped.
 - The first two steps only run when the game has drawn something new, so they can have fewer frames than the others.
 - Leave out the first line of each kind, which includes starting up.
 

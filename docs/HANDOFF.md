@@ -39,8 +39,9 @@ Never commit to `main`; it's merged only when the owner says so. The owner runs 
 ## How it fits together
 
 - **Recorder** (`metal-daemon`): decisions are in `engine.rs`, tested with a pretend window. `main.rs` only connects hotkeys, IPC and threads.
+- **Video**: with NVENC on an NVIDIA card, `gpu_video.rs` converts and encodes frames on the card through Media Foundation, and FFmpeg only packs the result with the sound. Other cards and encoders take the old way, `wgc.rs` to FFmpeg through normal memory, and so does NVIDIA if the first way can't start. If it fails while running, it isn't used again until the recorder restarts.
 - **Audio**: files hold mix, game, voice, mic. `Engine::audio_sources` picks the sources; the mic is wrapped in `GatedMic`, which applies the noise gate and push-to-talk. `AudioPacer` corrects clock drift.
-- **Webcam** (off by default): drawn onto each frame before encoding, so it's part of the clip and can't be moved or removed afterwards. The replay and a recording share one reader, because many cameras allow only one user. It opens with the first of them and closes with the last, and never opens while the switch is off.
+- **Webcam** (off by default): drawn onto each frame before encoding (`Overlay` in `webcam.rs`), so it's part of the clip and can't be moved or removed afterwards. The replay and a recording share one reader, because many cameras allow only one user. It opens with the first of them and closes with the last, and never opens while the switch is off.
   - `metal-daemon/src/camera.rs` lists and reads cameras through Media Foundation. `WebcamSpot::place` in `metal-core/webcam.rs` decides where the picture goes, for the recorder and for the settings (`metal-ui/views/webcam_card.rs`) alike. `x` and `y` are parts of the room left over, not of the picture.
   - A camera problem never stops or delays capture: the clip has no webcam in it, `CaptureStatus::webcam` says why, and it's tried again. The hotkey only pauses it, and doesn't change the settings.
   - Screenshots leave it out unless `webcam_in_screenshots` is on. Webcam pictures are never logged, or saved outside a clip, recording or screenshot.

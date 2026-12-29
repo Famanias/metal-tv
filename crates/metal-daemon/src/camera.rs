@@ -165,7 +165,7 @@ fn explain(e: &Error) -> String {
     .into()
 }
 
-type Raw = *mut core::ffi::c_void;
+pub(crate) type Raw = *mut core::ffi::c_void;
 
 /// Media Foundation, running until this is dropped.
 ///
@@ -187,16 +187,16 @@ struct Functions {
 
 /// Never unloaded, for the reason given at `ensure_mta`. Windows keeps most of Media Foundation loaded
 /// after its first use anyway.
-struct Library(HMODULE);
+pub(crate) struct Library(HMODULE);
 
 impl Library {
-    fn load(name: PCWSTR) -> windows::core::Result<Self> {
+    pub(crate) fn load(name: PCWSTR) -> windows::core::Result<Self> {
         unsafe { LoadLibraryExW(name, HANDLE::default(), LOAD_LIBRARY_SEARCH_SYSTEM32) }.map(Self)
     }
 
     /// # Safety
     /// `F` must be the function pointer type of the function with this name.
-    unsafe fn function<F: Copy>(&self, name: PCSTR) -> windows::core::Result<F> {
+    pub(crate) unsafe fn function<F: Copy>(&self, name: PCSTR) -> windows::core::Result<F> {
         const { assert!(size_of::<F>() == size_of::<usize>()) };
         let found = GetProcAddress(self.0, name).ok_or_else(Error::from_win32)?;
         Ok(std::mem::transmute_copy(&found))
