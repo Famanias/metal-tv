@@ -10,7 +10,7 @@ use metal_ui::ipc_client::{
 };
 use metal_ui::theme::{apply_theme, ACCENT_AMBER, STATUS_DANGER, STATUS_LIVE};
 use metal_ui::views::elevation_bar::show_elevation_bar;
-use metal_ui::views::ingame_settings::{show_hotkeys_card, show_mic_card};
+use metal_ui::views::ingame_settings::{show_auto_clip_card, show_hotkeys_card, show_mic_card};
 use metal_ui::views::settings::{SettingsAction, SettingsUiState};
 use metal_ui::views::settings::{
     selected_mic_label, selected_voice_app_label, voice_state_label, AUTO_DETECT_VOICE_LABEL,
@@ -449,4 +449,33 @@ fn a_new_clip_wakes_the_window_at_once() {
     println!("woken after {} ms", saved_at.elapsed().as_millis());
     assert_eq!(ipc.snapshot().1.library_version, 1);
     assert!(saved_at.elapsed() < Duration::from_millis(1500));
+}
+
+#[test]
+fn automatic_clips_explain_themselves_only_once_turned_on() {
+    let error = "Counter-Strike 2 and Dota 2 can't report kills.";
+    let status = CaptureStatus { auto_clip_error: Some(error.into()), ..CaptureStatus::default() };
+    let shown = |config: &mut AppConfig| {
+        let ctx = egui::Context::default();
+        apply_theme(&ctx);
+        let drawn = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| show_auto_clip_card(ui, config, &status, true));
+        });
+        let text = drawn.shapes.iter().filter_map(|s| match &s.shape {
+            egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+            _ => None,
+        });
+        text.collect::<Vec<_>>().join("\n")
+    };
+    let mut config = AppConfig::default();
+    let before = config.clone();
+    let text = shown(&mut config);
+    assert!(!text.contains("Save From") && !text.contains(error));
+    config.auto_clip.enabled = true;
+    let text = shown(&mut config);
+    assert!(text.contains("Save From") && text.contains(error) && text.contains("-gamestateintegration"));
+    assert!(!text.contains("Your replay is short"));
+    config.buffer_seconds = 30;
+    assert!(shown(&mut config).contains("Your replay is short"));
+    assert_eq!(config.auto_clip.min_kills, before.auto_clip.min_kills, "showing it changes nothing");
 }

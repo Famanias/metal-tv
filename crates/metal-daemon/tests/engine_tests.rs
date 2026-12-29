@@ -803,3 +803,50 @@ fn a_recovered_recording_keeps_its_date() {
     let off = chrono::DateTime::<chrono::Utc>::from(cut_off) - clip.created_at;
     assert!(off.num_seconds().abs() < 3, "{off}");
 }
+
+#[test]
+fn a_multi_kill_is_saved_by_itself_while_the_clip_hotkey_still_works() {
+    use metal_core::highlights::{AutoClipConfig, Game, GameEvent, Moment};
+    let kill = |n| GameEvent { game: Game::Cs2, moment: Moment::Kill(n) };
+    let dir = tempdir().unwrap();
+    let ffmpeg = ffmpeg();
+    let (mut engine, world) = engine(dir.path(), ffmpeg, |c| {
+        c.buffer_seconds = 60;
+        c.auto_clip = AutoClipConfig { enabled: true, before_secs: 3, after_secs: 2, ..Default::default() };
+    });
+    *world.open.lock().unwrap() = Some(window("Some Other Game"));
+    engine.start_replay();
+    engine.game_event(&kill(5));
+    engine.stop_replay();
+    assert!(engine.take_highlights().is_empty(), "the replay doesn't show that game");
+
+    *world.open.lock().unwrap() = Some(window("Counter-Strike 2"));
+    engine.start_replay();
+    tick_until(&mut engine, 20, |e| e.status.buffer_fragments >= 6);
+    engine.game_event(&kill(1));
+    engine.game_event(&kill(2));
+    assert!(engine.take_highlights().is_empty(), "the fight may go on");
+    tick_until(&mut engine, 10, |e| e.status.buffer_fragments >= 11);
+
+    // The replay ends, as when the game closes, and the clip is still saved.
+    engine.restart_replay();
+    let mut jobs = engine.take_highlights();
+    assert_eq!(jobs.len(), 1);
+    assert!(!engine.is_saving());
+    let clip = jobs.pop().unwrap().run().unwrap();
+    assert!(clip.title.starts_with("Counter-Strike 2 Double Kill_"), "{}", clip.title);
+    assert_eq!(clip.game, "Counter-Strike 2");
+    assert!((4.0..=8.0).contains(&clip.duration_secs), "{} s long", clip.duration_secs);
+    let labels: Vec<&str> = clip.events.iter().map(|e| e.label.as_str()).collect();
+    assert_eq!(labels, ["Kill", "Double Kill"]);
+
+    // A recording has everything already, so a kill is only marked there.
+    engine.start_recording(None).unwrap();
+    std::thread::sleep(Duration::from_millis(2500));
+    engine.game_event(&kill(3));
+    engine.stop_replay();
+    assert!(engine.take_highlights().is_empty());
+    let recording = engine.end_recording().unwrap().run().unwrap();
+    assert_eq!(recording.events.len(), 1);
+    assert_eq!(recording.events[0].label, "Triple Kill");
+}

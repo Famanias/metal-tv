@@ -125,8 +125,18 @@ pub struct ReplayHandle {
 impl ReplayHandle {
     /// Saves the buffer up to the moment of this call.
     pub fn flush_clip(&self, dest: &Path) -> Result<SavedReplay, RingError> {
-        let requested = Instant::now();
-        while requested.elapsed() < FRAGMENT_WAIT && !self.ended.load(Ordering::Relaxed) {
+        self.flush_part(dest, None)
+    }
+
+    /// Saves what the buffer has between two moments, or all of it up to now.
+    pub fn flush_part(
+        &self,
+        dest: &Path,
+        part: Option<(Instant, Instant)>,
+    ) -> Result<SavedReplay, RingError> {
+        let now = Instant::now();
+        let requested = part.map_or(now, |(_, to)| to.min(now));
+        while now.elapsed() < FRAGMENT_WAIT && !self.ended.load(Ordering::Relaxed) {
             let newest = self.ring.lock().unwrap().last_arrival();
             if newest.is_some_and(|at| at >= requested + FRAGMENT_LATENCY) {
                 break;
@@ -136,7 +146,11 @@ impl ReplayHandle {
 
         let raw = dest.with_extension("fmp4.tmp");
         // From a clone: a long replay takes seconds to write, and new video has to get in meanwhile.
-        let ring = self.ring.lock().unwrap().clone();
+        let mut ring = self.ring.lock().unwrap().clone();
+        if let Some((from, to)) = part {
+            // Video arrives a little after it was on screen.
+            ring.cut(from + FRAGMENT_LATENCY, to + FRAGMENT_LATENCY);
+        }
         ring.flush_to_file(&raw)?;
         let (marks, frames) = (ring.marks(), ring.frame_counts());
         drop(ring);

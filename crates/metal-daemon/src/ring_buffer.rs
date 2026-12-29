@@ -101,6 +101,16 @@ impl FragmentRingBuffer {
             .collect()
     }
 
+    /// Leaves out the fragments that ended before `from`, and those after the one that holds `to`.
+    pub fn cut(&mut self, from: Instant, to: Instant) {
+        let past = self.fragments.iter().take_while(|(at, ..)| *at <= from).count();
+        // The newest one is better than nothing.
+        self.fragments.drain(..past.min(self.fragments.len().saturating_sub(1)));
+        if let Some(last) = self.fragments.iter().position(|(at, ..)| *at >= to) {
+            self.fragments.truncate(last + 1);
+        }
+    }
+
     pub fn fragment_count(&self) -> usize {
         self.fragments.len()
     }

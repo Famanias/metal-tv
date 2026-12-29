@@ -331,6 +331,51 @@ fn show_teaching(
     ui.label(RichText::new(text).size(12.0).color(color));
 }
 
+pub fn show_auto_clip_card(ui: &mut Ui, config: &mut AppConfig, status: &CaptureStatus, daemon_online: bool) {
+    let replay_secs = config.buffer_seconds;
+    let auto = &mut config.auto_clip;
+    card(ui, "AUTOMATIC CLIPS", |ui| {
+        toggle_row(ui, "Save My Best Kills by Themselves", &mut auto.enabled);
+        if !auto.enabled {
+            hint(ui, "For Counter-Strike 2, Dota 2 and League of Legends.");
+            return;
+        }
+        let kills = [(1, "Every Kill"), (2, "Double"), (3, "Triple"), (4, "4 Kills"), (5, "Ace / Penta")];
+        if let Some(least) = form_row(ui, "Save From", |ui| segmented(ui, &kills, Some(auto.min_kills))) {
+            auto.min_kills = least;
+        }
+        toggle_row(ui, "Stolen Dragons, Barons and Heralds", &mut auto.steals);
+        form_row(ui, "Before the First Kill", |ui| {
+            slider(ui, &mut auto.before_secs, 3..=60, 200.0);
+            ui.label(format!("{} s", auto.before_secs));
+        });
+        form_row(ui, "After the Last Kill", |ui| {
+            slider(ui, &mut auto.after_secs, 2..=30, 200.0);
+            ui.label(format!("{} s", auto.after_secs));
+        });
+        if auto.before_secs + auto.after_secs + 20 > replay_secs {
+            hint(
+                ui,
+                "Your replay is short for this, so long fights may be cut. A longer Replay Length helps.",
+            );
+        }
+        if let Some(error) = status.auto_clip_error.as_ref().filter(|_| daemon_online) {
+            ui.label(RichText::new(error).size(12.0).color(STATUS_DANGER));
+        }
+        hint(
+            ui,
+            "Works while a replay is running. Kills close together become one clip, saved about 15 \
+             seconds after the last one. While you record, kills are only marked in the recording.",
+        );
+        hint(
+            ui,
+            "Restart Counter-Strike 2 and Dota 2 once after turning this on: Metal TV adds a small file \
+             to their settings folders, so they report your kills to this PC. Dota 2 also needs \
+             -gamestateintegration in its launch options in Steam. Turning this off removes the files.",
+        );
+    });
+}
+
 pub fn show_hud_card(ui: &mut Ui, config: &mut AppConfig) {
     card(ui, "STATUS HUD", |ui| {
         toggle_row(ui, "Show Status While Playing", &mut config.hud_enabled);

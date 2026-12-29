@@ -5,6 +5,7 @@ pub mod brand;
 pub mod config;
 pub mod edit;
 pub mod games;
+pub mod highlights;
 pub mod hotkeys;
 pub mod ipc;
 pub mod library;

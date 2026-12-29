@@ -9,7 +9,7 @@ use crate::theme::{
     TEXT_ON_PICTURE, TEXT_PRIMARY, TEXT_SECONDARY,
 };
 use crate::views::drive_card::show_drive_card;
-use crate::views::ingame_settings::{show_hotkeys_card, show_hud_card, show_mic_card};
+use crate::views::ingame_settings::{show_auto_clip_card, show_hotkeys_card, show_hud_card, show_mic_card};
 use crate::views::share_settings::show_share_card;
 use crate::views::sound_settings::show_sounds_card;
 use crate::updates::{UpdateStatus, Updates};
@@ -446,6 +446,8 @@ pub fn show_settings(
                     );
                     ui.add_space(CARD_GAP);
                     show_replay_video_card(ui, config);
+                    ui.add_space(CARD_GAP);
+                    show_auto_clip_card(ui, config, status, daemon_online);
                     ui.add_space(CARD_GAP);
                     show_webcam_card(ui, scene, config, state, status, daemon_online, &mut action);
                     ui.add_space(CARD_GAP);

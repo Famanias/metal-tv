@@ -262,7 +262,7 @@ fn write_json(path: &Path, value: &impl Serialize) -> std::io::Result<()> {
 }
 
 /// Replaces a file so that a power cut leaves either the old one or the new one.
-pub(crate) fn write_whole(path: &Path, text: &str) -> std::io::Result<()> {
+pub fn write_whole(path: &Path, text: &str) -> std::io::Result<()> {
     let ending = path.extension().unwrap_or_default().to_string_lossy();
     let tmp = path.with_extension(format!("{ending}.tmp"));
     let mut file = std::fs::File::create(&tmp)?;

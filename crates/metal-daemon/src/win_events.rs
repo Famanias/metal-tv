@@ -1,4 +1,5 @@
 use crate::targets::is_process_elevated;
+use metal_core::highlights::GameEvent;
 use metal_core::hotkeys::{self, HotkeyAction, MOD_ALT, MOD_CTRL, MOD_SHIFT};
 use std::sync::mpsc::Sender;
 use std::sync::OnceLock;
@@ -43,6 +44,8 @@ pub enum DaemonEvent {
         replay: bool,
         error: Option<String>,
     },
+    /// The player did something in a game that reports it.
+    Game(GameEvent),
     Tick,
 }
 

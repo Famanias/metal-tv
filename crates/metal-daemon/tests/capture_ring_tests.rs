@@ -155,6 +155,31 @@ fn ring_buffer_forgets_marks_with_their_fragment() {
 }
 
 #[test]
+fn a_part_of_the_replay_keeps_its_marks_in_place() {
+    let base = Instant::now();
+    let at = |ms| base + Duration::from_millis(ms);
+    let mut ring = FragmentRingBuffer::new(60);
+    ring.set_init_segment(vec![0]);
+    // Each fragment holds the second before it arrives.
+    for i in 1..=10u8 {
+        ring.push_fragment_at(at(u64::from(i) * 1000), vec![i]);
+    }
+    let kill = SessionEvent { at_ms: 0, kind: "kill".into(), source: "cs2".into(), label: "Ace".into() };
+    ring.add_mark(at(5500), kill);
+    let part = |from, to| {
+        let mut part = ring.clone();
+        part.cut(at(from), at(to));
+        let dir = tempdir().unwrap();
+        part.flush_to_file(&dir.path().join("clip.mp4")).unwrap();
+        let marks: Vec<u128> = part.marks().iter().map(|(ago, _)| ago.as_millis()).collect();
+        (std::fs::read(dir.path().join("clip.mp4")).unwrap(), marks)
+    };
+    assert_eq!(part(3500, 6500), (vec![0, 4, 5, 6, 7], vec![1500]));
+    assert_eq!(part(0, 99_000).0.len(), 11, "more than there is");
+    assert_eq!(part(50_000, 99_000).0, [0, 10], "never empty");
+}
+
+#[test]
 fn ring_buffer_counts_only_the_frames_it_still_holds() {
     let mut ring = FragmentRingBuffer::new(2);
     let base = Instant::now();

@@ -214,6 +214,15 @@ pub fn send_bytes(
     transfer(method, url, headers, body.is_some().then_some(content), on_progress)
 }
 
+/// Asks a game running on this PC. Games sign their own certificates, which Windows can't check, so
+/// this refuses any other address.
+pub fn ask_local_game(url: &Url) -> Result<Reply, SendError> {
+    if !url.is_local() {
+        return Err(SendError::Failed("Only games on this PC can be asked".into()));
+    }
+    transfer_with("GET", url, &[], None, &mut |_| true, true)
+}
+
 struct Content<'a> {
     before: &'a [u8],
     middle: &'a mut dyn Read,
@@ -231,8 +240,20 @@ fn transfer(
     method: &str,
     url: &Url,
     headers: &[(&str, String)],
+    body: Option<Content>,
+    on_progress: &mut dyn FnMut(u64) -> bool,
+) -> Result<Reply, SendError> {
+    transfer_with(method, url, headers, body, on_progress, false)
+}
+
+/// `local_game` accepts any certificate and doesn't wait long. Only for `ask_local_game`.
+fn transfer_with(
+    method: &str,
+    url: &Url,
+    headers: &[(&str, String)],
     mut body: Option<Content>,
     on_progress: &mut dyn FnMut(u64) -> bool,
+    local_game: bool,
 ) -> Result<Reply, SendError> {
     if headers.iter().any(|(_, v)| !v.bytes().all(|b| b.is_ascii_graphic() || b == b' ')) {
         return Err(SendError::Failed("The key or token has a character that isn't allowed".into()));
@@ -259,7 +280,9 @@ fn transfer(
         let session = Handle::new(WinHttpOpen(&agent, proxy, PCWSTR::null(), PCWSTR::null(), 0))
             .map_err(failed)?;
         // Resolve, connect, send one chunk, wait for the reply. Cancelling can take this long.
-        WinHttpSetTimeouts(session.0, 15_000, 20_000, 30_000, 60_000).map_err(failed)?;
+        let (resolve, connect, send, receive) =
+            if local_game { (1_000, 1_000, 1_000, 2_000) } else { (15_000, 20_000, 30_000, 60_000) };
+        WinHttpSetTimeouts(session.0, resolve, connect, send, receive).map_err(failed)?;
         let connection =
             Handle::new(WinHttpConnect(session.0, &HSTRING::from(host), url.port, 0)).map_err(failed)?;
         let request = Handle::new(WinHttpOpenRequest(
@@ -276,6 +299,15 @@ fn transfer(
         let handle: *const c_void = request.0;
         WinHttpSetOption(Some(handle), WINHTTP_OPTION_DISABLE_FEATURE, Some(&off.to_ne_bytes()))
             .map_err(failed)?;
+
+        if local_game && url.https {
+            let accept = SECURITY_FLAG_IGNORE_UNKNOWN_CA
+                | SECURITY_FLAG_IGNORE_CERT_CN_INVALID
+                | SECURITY_FLAG_IGNORE_CERT_DATE_INVALID
+                | SECURITY_FLAG_IGNORE_CERT_WRONG_USAGE;
+            WinHttpSetOption(Some(handle), WINHTTP_OPTION_SECURITY_FLAGS, Some(&accept.to_ne_bytes()))
+                .map_err(failed)?;
+        }
 
         let mut lines: Vec<String> = headers.iter().map(|(k, v)| format!("{k}: {v}\r\n")).collect();
         if let Some(body) = &body {

@@ -186,6 +186,17 @@ Set the capture target to **Auto-Detect Active Game Window** first (see B1).
   3. Click the diamond, then **Make a clip around this**.
   - **Expect:** the trim now runs from 20 seconds before it to 10 seconds after it, or to the end of the clip.
 
+- [ ] **C2b. Automatic clips**
+  1. In Settings, on the page with **Replay Length**, turn on **Save My Best Kills by Themselves**, pick **Every Kill**, and save. Then start Counter-Strike 2 (or restart it if it was open) and play a match against bots.
+  - **Expect:** about 15 seconds after a kill, "Kill Saved" or "Double Kill Saved" shows in the game. Kills close together give one clip.
+  2. Die, and watch a teammate get a kill.
+  - **Expect:** no clip.
+  3. Press F9, get a kill, and press F9 again.
+  - **Expect:** no clip of its own, and the kill is marked on the recording's timeline.
+  4. Do step 1 in League of Legends (Practice Tool) and in Dota 2 (with `-gamestateintegration` in its launch options), if you have them.
+  5. Turn it off and save.
+  - **Expect:** `gamestate_integration_metaltv.cfg` is gone from `game\csgo\cfg` in the Counter-Strike folder.
+
 - [ ] **C3. Separate sound**
   1. In Settings > **Sound**, turn on **Voice Chat** and **Microphone**, pick your **Voice App** (or leave **Auto-Detect**), pick your **Input Device** from your available microphones, click **Test Mic**, speak into your mic, and click **Stop & Play**, then click **Save Settings**.
   - **Expect:** the **Mic Test** meter moves as you speak, plays your recorded voice back through your speakers/headphones when you click **Stop & Play**, and lets you click **Play Again**.
