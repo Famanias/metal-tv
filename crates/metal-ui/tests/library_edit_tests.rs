@@ -530,3 +530,44 @@ fn copying_and_showing_a_clip_say_what_is_muted_or_trimmed() {
     assert_eq!(count("copied"), 2);
     says(&mut app, "muted");
 }
+
+#[test]
+fn a_new_storage_limit_is_saved_without_unfinished_settings() {
+    let dir = tempdir().unwrap();
+    let (ctx, mut app) = seeded(dir.path());
+    let saved = || metal_core::config::AppConfig::load_or_default(&dir.path().join("config.toml")).unwrap();
+    app.config.save_atomic(&app.config_path).unwrap();
+    app.config.fps = 144; // Changed on the settings page, but not saved there.
+    app.show_storage_modal = true;
+    frame(&ctx, &mut app, vec![]);
+    app.config.storage_cap_gb = Some(200);
+    frame(&ctx, &mut app, vec![press(Key::Escape, Modifiers::NONE)]);
+    frame(&ctx, &mut app, vec![]);
+    assert!(!app.show_storage_modal);
+    assert_eq!(saved().storage_cap_gb, Some(200));
+    assert_ne!(saved().fps, 144);
+}
+
+#[test]
+fn a_copy_made_in_explorer_is_its_own_clip() {
+    let dir = tempdir().unwrap();
+    let (_, app) = seeded(dir.path());
+    let original = app.clips[0].file_path.clone();
+    drop(app);
+    let copy = original.with_file_name("a copy.mp4");
+    std::fs::copy(&original, &copy).unwrap();
+    let details = FsLibraryStore::sidecar_path_for(&original);
+    std::fs::copy(details, FsLibraryStore::sidecar_path_for(&copy)).unwrap();
+
+    let mut app = MetalApp::new(Some(dir.path().into()));
+    app.refresh_library();
+    let id = |app: &MetalApp, file: &Path| app.clips.iter().find(|c| c.file_path == file).unwrap().id.clone();
+    let (first, second) = (id(&app, &original), id(&app, &copy));
+    assert_ne!(first, second);
+    let was = app.clips.iter().find(|c| c.id == second).unwrap().favorite;
+    assert!(app.edit_clip(&second, ClipEdit::Favorite(!was)));
+    app.refresh_library();
+    assert_eq!((id(&app, &original), id(&app, &copy)), (first, second.clone()), "they keep their IDs");
+    let star = |file: &Path| FsLibraryStore::saved_details(file).unwrap().favorite;
+    assert_eq!((star(&original), star(&copy)), (was, !was));
+}

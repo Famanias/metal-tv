@@ -107,8 +107,9 @@ pub fn replace_mismatched_recorder(
     tracing::info!("Replacing recorder to match app version and elevation");
     let _ = client.send(&IpcRequest::Shutdown);
     // The old one takes a moment to leave. Until it has, a new one just exits.
-    for _ in 0..10 {
-        std::thread::sleep(Duration::from_secs(1));
+    // That can be minutes, while it saves a long clip.
+    for tries in 0..130 {
+        std::thread::sleep(Duration::from_secs(if tries < 10 { 1 } else { 5 }));
         if matches_ours() == Some(true) {
             return true;
         }

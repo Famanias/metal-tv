@@ -391,7 +391,7 @@ impl JobQueue {
 fn import(work: &ExportJob, on_progress: impl Fn(f32) -> bool) -> Result<(), SendError> {
     let failed = SendError::Failed;
     let source = &work.clip.file_path;
-    if !original_is_shareable(source) {
+    if !original_is_shareable(source) || FsLibraryStore::private_since(source).is_some() {
         // The note of what's hidden doesn't come along, so the copy would show it.
         let why = "Parts of this clip are hidden or muted. Export it first, then import the export.";
         return Err(failed(why.into()));

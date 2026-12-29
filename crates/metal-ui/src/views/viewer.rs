@@ -65,6 +65,8 @@ pub struct ViewerState {
     /// The edit as last saved. `None` if the saved one couldn't be read: it may hide something,
     /// so it isn't replaced until something is hidden again.
     pub saved_edit: Option<EditList>,
+    /// The last try to save it failed.
+    pub edit_failed: bool,
     pub undo: Vec<EditList>,
     pub editor: EditorUi,
     pub blur: BlurUi,
@@ -116,6 +118,7 @@ impl ViewerState {
             frame: FrameShape::Original,
             edit: EditList::default(),
             saved_edit: Some(EditList::default()),
+            edit_failed: false,
             undo: Vec::new(),
             editor: EditorUi::default(),
             blur: BlurUi::default(),

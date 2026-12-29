@@ -112,13 +112,24 @@ pub fn apply_win11_dwm_frame(hwnd: HWND) {
     }
 }
 
+/// The full path the way other programs understand it, without the `\\?\` that `canonicalize` adds.
+fn plain_path(path: &Path) -> String {
+    let full = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    without_verbatim(&full.to_string_lossy())
+}
+
+fn without_verbatim(full: &str) -> String {
+    match full.strip_prefix(r"\\?\UNC\") {
+        Some(share) => format!(r"\\{share}"),
+        None => full.strip_prefix(r"\\?\").unwrap_or(full).to_owned(),
+    }
+}
+
 /// Paths as `CF_HDROP` lists them: each ends with a zero, and the list with one more.
 pub fn hdrop_list(files: &[PathBuf]) -> Vec<u16> {
     let mut list = Vec::new();
     for file in files {
-        let abs = std::fs::canonicalize(file).unwrap_or_else(|_| file.clone());
-        let path = abs.to_string_lossy();
-        list.extend(path.strip_prefix(r"\\?\").unwrap_or(&path).encode_utf16());
+        list.extend(plain_path(file).encode_utf16());
         list.push(0);
     }
     list.push(0);
@@ -197,9 +208,7 @@ fn set_clipboard(format: u32, memory: HGLOBAL) -> Result<(), String> {
 /// Opens Windows Explorer with `path` selected using Win32 `SHOpenFolderAndSelectItems`
 /// (safe on commas, spaces, and Unicode paths).
 pub fn reveal_in_explorer(path: &Path) -> Result<(), String> {
-    let abs = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let path_str = abs.to_string_lossy();
-    let clean = path_str.strip_prefix(r"\\?\").unwrap_or(&path_str);
+    let clean = plain_path(path);
     let wide: Vec<u16> = clean.encode_utf16().chain(std::iter::once(0)).collect();
 
     unsafe {
@@ -475,5 +484,17 @@ pub fn wait_for_process_exit(pid: u32, timeout: Duration) {
             let _ = WaitForSingleObject(handle, ms);
             let _ = CloseHandle(handle);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paths_on_a_network_share_stay_whole() {
+        assert_eq!(without_verbatim(r"\\?\C:\Clips\a.mp4"), r"C:\Clips\a.mp4");
+        assert_eq!(without_verbatim(r"\\?\UNC\nas\clips\a.mp4"), r"\\nas\clips\a.mp4");
+        assert_eq!(without_verbatim(r"Z:\gone.mp4"), r"Z:\gone.mp4");
     }
 }

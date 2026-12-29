@@ -58,7 +58,9 @@ impl Output {
             let wait = Duration::from_millis(10);
             while stopped.recv_timeout(wait) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
                 let due = (start.elapsed().as_secs_f64() * f64::from(SAMPLE_RATE)) as u64;
-                mixer.render_stereo(&mut vec![0.0; (due - done) as usize * 2]);
+                // After the PC slept this would be hours of sound.
+                let frames = (due - done).min(u64::from(SAMPLE_RATE) / 10);
+                mixer.render_stereo(&mut vec![0.0; frames as usize * 2]);
                 done = due;
             }
         });
@@ -77,22 +79,77 @@ impl Output {
 
     fn open_device(mixer: &Arc<TrackMixer>) -> Option<cpal::Stream> {
         let device = Self::default_device()?;
-        let config = cpal::StreamConfig {
-            channels: 2,
-            sample_rate: cpal::SampleRate(SAMPLE_RATE),
-            buffer_size: cpal::BufferSize::Default,
-        };
+        // Windows only takes sound the way the device is set up, which isn't always 48 kHz stereo.
+        let config = device.default_output_config().ok()?.config();
+        let mut fit = FitDevice::new(config.sample_rate.0, config.channels);
         let (play, lost) = (Arc::clone(mixer), Arc::clone(mixer));
         let stream = device
             .build_output_stream(
                 &config,
-                move |data: &mut [f32], _| play.render_stereo(data),
+                move |data: &mut [f32], _| fit.fill(data, |sound| play.render_stereo(sound)),
                 move |_err| lost.device_lost.store(true, Ordering::Relaxed),
                 None,
             )
             .ok()?;
         stream.play().ok()?;
         Some(stream)
+    }
+}
+
+/// Turns the mixer's 48 kHz stereo into what a sound device wants.
+pub struct FitDevice {
+    channels: usize,
+    /// Frames of the mixer for each one of the device.
+    step: f64,
+    /// Where the device is between `last` and `next`.
+    pos: f64,
+    last: [f32; 2],
+    next: [f32; 2],
+    sound: Vec<f32>,
+}
+
+impl FitDevice {
+    pub fn new(rate: u32, channels: u16) -> Self {
+        Self {
+            channels: usize::from(channels.max(1)),
+            step: f64::from(SAMPLE_RATE) / f64::from(rate.max(1)),
+            pos: 1.0,
+            last: [0.0; 2],
+            next: [0.0; 2],
+            sound: Vec::new(),
+        }
+    }
+
+    /// Fills `data`, asking `render` once for exactly as much stereo sound as that takes.
+    pub fn fill(&mut self, data: &mut [f32], render: impl FnOnce(&mut [f32])) {
+        let frames = data.len() / self.channels;
+        if frames == 0 {
+            return;
+        }
+        let needed = (self.pos + (frames - 1) as f64 * self.step) as usize;
+        self.sound.clear();
+        self.sound.resize(needed * 2, 0.0);
+        render(&mut self.sound);
+        let from = self.pos;
+        let mut used = 0;
+        for (i, out) in data.chunks_exact_mut(self.channels).enumerate() {
+            let at = from + i as f64 * self.step;
+            while used < at as usize {
+                self.last = self.next;
+                self.next = [self.sound[used * 2], self.sound[used * 2 + 1]];
+                used += 1;
+            }
+            let part = at.fract() as f32;
+            let [left, right] =
+                std::array::from_fn(|ch| self.last[ch] + (self.next[ch] - self.last[ch]) * part);
+            out.fill(0.0);
+            match out {
+                [one] => *one = (left + right) / 2.0,
+                [l, r, ..] => (*l, *r) = (left, right),
+                [] => {}
+            }
+        }
+        self.pos = from + frames as f64 * self.step - used as f64;
     }
 }
 
@@ -227,6 +284,38 @@ mod tests {
     fn the_sound_device_is_found_again_after_the_first_thread_ended() {
         for _ in 0..3 {
             std::thread::spawn(|| drop(Output::default_device())).join().unwrap();
+        }
+    }
+
+    #[test]
+    fn sound_fits_devices_of_every_rate_and_number_of_channels() {
+        for (rate, channels) in [(48_000, 2), (44_100, 2), (96_000, 8), (192_000, 1), (16_000, 2)] {
+            let mut fit = FitDevice::new(rate, channels);
+            let wide = usize::from(channels);
+            // A 100 Hz tone, left only, for a second in blocks of an awkward size.
+            let (mut asked, mut heard) = (0usize, Vec::new());
+            for _ in 0..rate / 441 {
+                let mut block = vec![9.0; 441 * wide];
+                fit.fill(&mut block, |sound| {
+                    for lr in sound.chunks_exact_mut(2) {
+                        let at = asked as f32 / SAMPLE_RATE as f32;
+                        lr.copy_from_slice(&[(at * 100.0 * std::f32::consts::TAU).sin(), 0.0]);
+                        asked += 1;
+                    }
+                });
+                heard.extend(block);
+            }
+            let frames = heard.len() / wide;
+            let secs = frames as f64 / f64::from(rate);
+            assert!((asked as f64 / f64::from(SAMPLE_RATE) - secs).abs() < 0.001, "{rate}: keeps time");
+            let loud = if channels == 1 { 0.5 } else { 1.0 };
+            for (i, frame) in heard.chunks_exact(wide).enumerate().skip(10) {
+                // It plays one frame of the mixer late.
+                let at = i as f64 / f64::from(rate) - 1.0 / f64::from(SAMPLE_RATE);
+                let tone = (at * 100.0 * std::f64::consts::TAU).sin() as f32 * loud;
+                assert!((frame[0] - tone).abs() < 0.01, "{rate} Hz, frame {i}: {} not {tone}", frame[0]);
+                assert!(frame[1..].iter().all(|s| *s == 0.0));
+            }
         }
     }
 }

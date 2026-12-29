@@ -558,3 +558,56 @@ fn the_preview_leaves_out_what_a_joined_clip_mutes() {
     EditList { volumes, ..EditList::default() }.save(&other.file_path).unwrap();
     assert_eq!(heard(), 0);
 }
+
+#[test]
+fn deleting_a_box_while_dragging_it_leaves_the_others_alone() {
+    let mut rig = Rig::new();
+    rig.vs().blur.open = true;
+    rig.frame(vec![]);
+    let at = |x: f32, y: f32| Pos2::new(81.0 + x * 814.0, 48.0 + y * 458.0);
+    rig.drag(at(0.1, 0.1), at(0.3, 0.3));
+    rig.drag(at(0.6, 0.6), at(0.8, 0.8));
+    let boxes = rig.saved().blur;
+    assert_eq!(boxes.len(), 2);
+
+    for (grab, left) in [(at(0.7, 0.7), vec![boxes[0]]), (at(0.2, 0.2), vec![])] {
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let to = grab + egui::vec2(30.0, 30.0);
+        rig.frame(vec![Event::PointerMoved(grab)]);
+        rig.frame(vec![button(grab, true)]);
+        rig.frame(vec![Event::PointerMoved(to)]);
+        rig.press(Key::Delete, Modifiers::NONE);
+        rig.frame(vec![button(to, false)]);
+        rig.frame(vec![]);
+        assert_eq!(rig.saved().blur, left);
+    }
+}
+
+#[test]
+fn an_edit_that_couldnt_be_saved_is_saved_when_the_clip_is_left() {
+    let mut rig = Rig::new();
+    let main = rig.main();
+    // A folder in the way stands in for a full disk.
+    let path = EditList::path_for(&main.file_path);
+    let in_the_way = path.with_extension("json.tmp");
+    std::fs::create_dir(&in_the_way).unwrap();
+    let hidden = BlurBox { x: 0.1, y: 0.1, w: 0.2, h: 0.2, style: BlurStyle::Solid };
+    rig.vs().change(|edit| edit.blur.push(hidden));
+    rig.frame(vec![]);
+    assert!(rig.vs().edit_failed && !path.exists());
+
+    rig.app.open_clip_viewer("other");
+    assert!(rig.app.notice.as_ref().is_some_and(|n| n.contains("couldn't be saved")));
+
+    rig.open();
+    rig.vs().change(|edit| edit.blur.push(hidden));
+    rig.frame(vec![]);
+    std::fs::remove_dir(&in_the_way).unwrap();
+    rig.app.open_clip_viewer("other");
+    assert!(!original_is_shareable(&main.file_path));
+}

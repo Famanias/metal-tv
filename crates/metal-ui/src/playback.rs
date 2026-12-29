@@ -361,9 +361,13 @@ impl Drop for Playback {
 fn feed_pictures(mut feed: Feed, size: Size, fps: u32, tx: &SyncSender<Picked>, gate: &Gate) {
     let mut waiting = Some(gate);
     let mut buf = vec![0u8; (size.0 * size.1 * 4) as usize];
+    let whole = (feed.pieces.range.1 - feed.pieces.range.0) / feed.speed;
+    // How long there has been nothing to show.
+    let mut empty = 0.0;
     while let Some(Open { piece, due, plays, opening }) = feed.next() {
         let (mut out, _job) = opening.join().unwrap_or_default();
         let frames = (plays * f64::from(fps) - 0.01).ceil() as u32;
+        empty += plays;
         for k in 0..frames {
             if !out.as_mut().is_some_and(|o| o.read_exact(&mut buf).is_ok()) {
                 break;
@@ -377,6 +381,7 @@ fn feed_pictures(mut feed: Feed, size: Size, fps: u32, tx: &SyncSender<Picked>, 
             if tx.send(picture).is_err() {
                 return;
             }
+            empty = 0.0;
             if let Some(gate) = waiting.take() {
                 gate.ready();
             }
@@ -385,6 +390,10 @@ fn feed_pictures(mut feed: Feed, size: Size, fps: u32, tx: &SyncSender<Picked>, 
         // Nothing to show here, such as a missing file. The sound still sets the pace.
         if let Some(gate) = waiting.take() {
             gate.ready();
+        }
+        // Nor anywhere else in a loop, which would start FFmpeg over and over for ever.
+        if empty >= whole - 0.001 {
+            return;
         }
     }
 }
@@ -550,6 +559,26 @@ mod tests {
         assert_eq!(shown((2560, 1440), 144, whole, (1280, 720)), ((1280, 720), 60));
         assert_eq!(shown((1920, 1080), 60, whole, (420, 236)), ((420, 236), 60), "a card in the library");
         assert_eq!(shown((1920, 1080), 24, tall, (1920, 1080)), ((608, 1080), 30));
+    }
+
+    #[test]
+    fn a_loop_without_any_pictures_ends_instead_of_starting_ffmpeg_for_ever() {
+        let timeline = Arc::new(Timeline { segments: vec![Segment::new("a", 0.0, 0.2)], ..Timeline::default() });
+        let pieces = Pieces { timeline, at: 0.1, range: (0.0, 0.2), looping: true };
+        let started = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = Arc::clone(&started);
+        let spawn: Spawn = Arc::new(move |_, _| {
+            count.fetch_add(1, Ordering::SeqCst);
+            Some(Box::new(std::io::empty()))
+        });
+        let (tx, pictures) = sync_channel(PICTURES_AHEAD);
+        let gate = Gate { mixer: TrackMixer::new(), run: 0, ready: AtomicU8::new(0) };
+        let feed = Feed::new(pieces, 1.0, spawn);
+        let feeding = std::thread::spawn(move || feed_pictures(feed, (4, 4), 30, &tx, &gate));
+        let ended = pictures.recv_timeout(Duration::from_secs(10));
+        assert_eq!(ended.err(), Some(std::sync::mpsc::RecvTimeoutError::Disconnected));
+        feeding.join().unwrap();
+        assert!(started.load(Ordering::SeqCst) < 10);
     }
 
     #[test]
