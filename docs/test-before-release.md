@@ -131,10 +131,12 @@ Use clips you can miss for tests that delete or rename.
 
 - [ ] **B2. Close with the X**
   1. Click the X at the top right.
-  - **Expect:** "Shut down Metal TV?" with **Cancel** and **Shut Down**.
-  2. Click **Cancel**.
-  - **Expect:** nothing changes.
-  3. Click the X again, then **Shut Down**. Open Task Manager.
+  - **Expect:** "Shut down Metal TV?" with **Minimize**, **Shut Down**, and an X at its upper right.
+  2. Click that X.
+  - **Expect:** only the question closes.
+  3. Click the window's X again, then **Minimize**. Press F8.
+  - **Expect:** the window and its taskbar button are gone, the Metal TV icon is in the tray, and F8 still saves a clip. Clicking the icon opens the window again.
+  4. Click the X again, then **Shut Down**. Open Task Manager.
   - **Expect:** the window and tray icon are gone, and `metal-ui.exe` and `metal-daemon.exe` aren't running.
 
 - [ ] **B3. Close during a recording**

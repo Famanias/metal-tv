@@ -994,7 +994,11 @@ impl MetalApp {
             let recording = self.status.state == metal_core::models::CaptureState::Recording;
             let to_upload = if self.daemon_online { self.status.drive.left } else { 0 };
             match show_quit_modal(ctx, busy, recording, to_upload, self.has_unsaved_settings()) {
-                QuitModalAction::KeepRunning => self.ask_quit = false,
+                QuitModalAction::Stay => self.ask_quit = false,
+                QuitModalAction::ToTray => {
+                    self.ask_quit = false;
+                    self.hide_in_tray(ctx);
+                }
                 QuitModalAction::QuitAnyway => {
                     self.ask_quit = false;
                     self.jobs.cancel_all();
@@ -1007,6 +1011,25 @@ impl MetalApp {
         if self.quit_by.is_some_and(|by| !busy || Instant::now() > by) {
             self.quit(ctx);
         }
+    }
+
+    /// Hides the window. The recorder, the hotkeys, exports and uploads go on.
+    fn hide_in_tray(&mut self, ctx: &egui::Context) {
+        if let Some(vs) = self.viewer.as_mut() {
+            vs.playing = false;
+        }
+        if let Some(player) = self.player.as_mut() {
+            player.stop_playback();
+        }
+        // Without a tray icon nothing could bring a hidden window back.
+        if !self.tray.is_active() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+            return;
+        }
+        // `restore_main_window` shows it behind winit's back, which then skips hiding a window it
+        // takes to be hidden already.
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
     }
 
     /// Closes the app and, in `on_exit`, the recorder. Asks first if that would stop a job.

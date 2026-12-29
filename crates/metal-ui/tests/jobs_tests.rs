@@ -123,7 +123,7 @@ impl Setup {
         out.viewport_output.remove(&ViewportId::ROOT).map(|v| v.commands).unwrap_or_default()
     }
 
-    fn click(&mut self, pos: Pos2) {
+    fn click(&mut self, pos: Pos2) -> Vec<ViewportCommand> {
         let button = |pressed| Event::PointerButton {
             pos,
             button: PointerButton::Primary,
@@ -132,7 +132,7 @@ impl Setup {
         };
         self.frame(vec![Event::PointerMoved(pos)], false);
         self.frame(vec![button(true)], false);
-        self.frame(vec![button(false)], false);
+        self.frame(vec![button(false)], false)
     }
 
     /// Runs frames until the newest job is as `wanted`, as the app would.
@@ -283,18 +283,27 @@ fn the_x_asks_before_shutting_down() {
     let closes = |c: Vec<ViewportCommand>| c.contains(&ViewportCommand::Close);
     let x = Pos2::new(1253.0, 25.0);
     // Tries each height, as the buttons move with the length of the text.
-    let press = |s: &mut Setup, x: f32| {
-        for y in [400.0, 410.0, 420.0, 430.0] {
-            if s.app.ask_quit {
-                s.click(Pos2::new(x, y));
+    let press_at = |s: &mut Setup, x: f32, heights: [f32; 4]| {
+        for y in heights {
+            let sent = s.click(Pos2::new(x, y));
+            if !s.app.ask_quit {
+                return sent;
             }
         }
-        assert!(!s.app.ask_quit, "the button wasn't where it was expected");
+        panic!("the button wasn't where it was expected");
     };
+    let press = |s: &mut Setup, x: f32| press_at(s, x, [410.0, 420.0, 430.0, 440.0]);
     s.click(x);
     assert!(s.app.ask_quit);
-    press(&mut s, 690.0); // "Cancel"
-    assert!(!closes(s.frame(vec![], false)) && !closes(s.frame(vec![], false)));
+    s.app.viewer.as_mut().unwrap().playing = true;
+    let sent = press(&mut s, 690.0); // "Minimize"
+    // Tests have no tray icon, so it goes to the taskbar instead.
+    assert!(sent.contains(&ViewportCommand::Minimized(true)) && !closes(sent));
+    assert!(!s.app.viewer.as_ref().unwrap().playing, "nothing plays on unseen");
+    assert!(!closes(s.frame(vec![], false)));
+    s.click(x);
+    let sent = press_at(&mut s, 820.0, [310.0, 320.0, 330.0, 340.0]); // The question's own X
+    assert!(sent.is_empty() && !closes(s.frame(vec![], false)), "only the question closes: {sent:?}");
     s.click(x);
     press(&mut s, 780.0); // "Shut Down"
     assert!(closes(s.frame(vec![], false)));
@@ -310,8 +319,8 @@ fn closing_while_a_job_runs_asks_first() {
     s.app.export_current_clip(Then::Keep);
     assert!(cancels_close(&s.frame(vec![], true)));
     assert!(s.app.ask_quit && s.app.jobs.busy());
-    // "Quit Anyway", right of "Keep Running".
-    for y in [400.0, 410.0, 420.0, 430.0] {
+    // "Quit Anyway", right of "Minimize".
+    for y in [410.0, 420.0, 430.0, 440.0] {
         if s.app.ask_quit {
             s.click(Pos2::new(780.0, y));
         }

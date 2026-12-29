@@ -14,7 +14,7 @@ use crate::widgets::{
 use metal_core::brand::APP_NAME;
 use metal_core::library::SCREENSHOTS_DIR;
 use std::path::Path;
-use egui::{vec2, Align, Color32, FontId, Layout, Margin, Rect, RichText, Sense, Ui};
+use egui::{pos2, vec2, Align, Color32, FontId, Layout, Margin, Rect, RichText, Sense, Ui};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JobAction {
@@ -147,7 +147,8 @@ pub fn show_jobs_strip(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QuitModalAction {
     None,
-    KeepRunning,
+    Stay,
+    ToTray,
     QuitAnyway,
 }
 
@@ -161,20 +162,27 @@ pub fn show_quit_modal(
     unsaved_settings: bool,
 ) -> QuitModalAction {
     let ask = format!("Shut down {APP_NAME}?");
-    let (title, text, stay, quit) = if job_running {
+    let (title, text, quit) = if job_running {
         let text = "An export or upload hasn't finished. Quitting now cancels it.";
-        ("Still working", text, "Keep Running", "Quit Anyway")
+        ("Still working", text, "Quit Anyway")
     } else if recording {
         let text = "Your recording is stopped and saved first. The hotkeys won't work until you open it again.";
-        (ask.as_str(), text, "Cancel", "Shut Down")
+        (ask.as_str(), text, "Shut Down")
     } else {
         let text = "Recording and hotkeys stop until you open it again.";
-        (ask.as_str(), text, "Cancel", "Shut Down")
+        (ask.as_str(), text, "Shut Down")
     };
     let (action, dismissed) = modal(ctx, "quit_modal", 380.0, |ui| {
         let mut action = QuitModalAction::None;
+        let top = ui.max_rect();
+        let corner = Rect::from_min_size(pos2(top.right() - 24.0, top.top() - 4.0), vec2(28.0, 28.0));
+        let mut corner = ui.new_child(egui::UiBuilder::new().max_rect(corner));
+        if ghost_icon_button(&mut corner, VectorIcon::Close, 28.0, TEXT_SECONDARY, BG_HOVER, "Close").clicked() {
+            action = QuitModalAction::Stay;
+        }
         dialog_title(ui, title);
         ui.label(RichText::new(text).color(TEXT_SECONDARY));
+        ui.label(RichText::new("Minimize keeps it running in the tray.").color(TEXT_SECONDARY));
         if to_upload > 0 {
             let left = format!(
                 "Still to upload to Google Drive: {}. That goes on next time.",
@@ -190,14 +198,14 @@ pub fn show_quit_modal(
             if ui.add(Button::new(ButtonKind::Danger, quit)).clicked() {
                 action = QuitModalAction::QuitAnyway;
             }
-            if secondary_button(ui, stay).clicked() {
-                action = QuitModalAction::KeepRunning;
+            if secondary_button(ui, "Minimize").clicked() {
+                action = QuitModalAction::ToTray;
             }
         });
         action
     });
     if dismissed && action == QuitModalAction::None {
-        return QuitModalAction::KeepRunning;
+        return QuitModalAction::Stay;
     }
     action
 }
