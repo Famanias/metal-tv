@@ -1,13 +1,17 @@
 //! Listens to the games that say what the player does. Counter-Strike 2 and Dota 2 send their state
 //! to an address on this PC, given to them in a small file in their settings folder. League of
-//! Legends answers questions on this PC while a match runs. Nothing leaves the PC.
+//! Legends answers questions on this PC while a match runs. Valorant and Marvel Rivals say nothing,
+//! so their kills are looked for in the picture that's being recorded. Nothing leaves the PC.
 
+use crate::recorder::Eyes;
 use crate::voice_app::running_processes;
 use metal_cloud::http::{ask_local_game, Url};
 use metal_core::edit::write_whole;
 use metal_core::highlights::{
-    state_config, state_config_paths, steam_libraries, token_in, Game, GameEvent, LeagueReader, StateReader,
+    state_config, state_config_paths, steam_libraries, token_in, Game, GameEvent, LeagueReader, SightReader,
+    StateReader,
 };
+use metal_core::sight::LOOK_EVERY;
 use serde_json::Value;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
@@ -216,6 +220,37 @@ fn read_request(stream: &mut TcpStream) -> Option<Vec<u8>> {
             Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
             Err(_) => return None,
         }
+    }
+}
+
+/// The picture to look for kills in.
+#[derive(Clone)]
+pub struct Sighting {
+    pub eyes: Eyes,
+    pub game: Game,
+}
+
+/// Looks for kills for as long as the recorder runs. `sighting` is empty while there's nothing to see.
+pub fn watch_screen(sighting: &Mutex<Option<Sighting>>, report: &dyn Fn(GameEvent)) -> ! {
+    let mut reader: Option<SightReader> = None;
+    loop {
+        let start = Instant::now();
+        let current = sighting.lock().unwrap().clone();
+        let Some(Sighting { eyes, game }) = current else {
+            reader = None;
+            std::thread::sleep(Duration::from_millis(500));
+            continue;
+        };
+        // Kept when only the capture starts over, or the kills still on screen would count again.
+        if reader.as_ref().is_none_or(|r| r.game() != game) {
+            reader = SightReader::new(game);
+        }
+        if let (Some(reader), Some(glimpse)) = (&mut reader, game.sign().and_then(|s| eyes.look(s))) {
+            if let Some(event) = reader.read(Instant::now(), &glimpse) {
+                report(event);
+            }
+        }
+        std::thread::sleep(LOOK_EVERY.saturating_sub(start.elapsed()));
     }
 }
 

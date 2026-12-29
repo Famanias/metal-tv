@@ -8,7 +8,7 @@ use metal_core::ipc::{IpcRequest, IpcResponse};
 use metal_core::models::{CaptureStatus, DriveActivity, DriveStatus, EncoderKind};
 use metal_core::sounds::{self, Sound};
 use metal_daemon::engine::{recover_recordings, notify, Engine, SaveJob};
-use metal_daemon::game_events::GameEvents;
+use metal_daemon::game_events::{watch_screen, GameEvents};
 use metal_daemon::hud::Hud;
 use metal_daemon::ipc_server::run_ipc_server;
 use metal_daemon::recorder::find_unfinished_recordings;
@@ -234,6 +234,12 @@ fn main() {
         let _ = game_tx.send(DaemonEvent::Game(event));
     });
     game_events.configure(config.auto_clip.enabled);
+    let (sighting, sight_tx) = (Arc::clone(&state.lock().unwrap().sighting), ev_tx.clone());
+    std::thread::spawn(move || {
+        watch_screen(&sighting, &|event| {
+            let _ = sight_tx.send(DaemonEvent::Game(event));
+        })
+    });
 
     if let Some(paths) = recovery {
         let (dir, fps, tx) = (config.clips_dir.clone(), config.fps, ev_tx.clone());

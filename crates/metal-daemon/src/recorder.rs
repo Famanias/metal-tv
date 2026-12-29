@@ -4,6 +4,7 @@ use crate::pipe_feeder::{DropOldestQueue, OutboundNamedPipe};
 use crate::ring_buffer::{FragmentRingBuffer, RingError};
 use crate::screenshot::Frame;
 use metal_core::models::{EncoderKind, ResolutionPreset, SessionEvent, TrackKind};
+use metal_core::sight::{Glimpse, Sign};
 use metal_core::traits::{AudioBackend, CaptureBackend, Patch};
 use metal_ffmpeg::discovery::FfmpegPaths;
 use metal_ffmpeg::fmp4::{fragment_start, video_frame_count, Fmp4Event, Fmp4Parser};
@@ -289,6 +290,17 @@ pub trait EncodedVideo: Send {
     fn finish(&mut self);
     /// The newest picture as BGRA, as a screenshot shows it.
     fn screenshot(&mut self) -> Option<Vec<u8>>;
+    /// The part of the picture that shows kills. It may be from the call before this one, so that
+    /// the video never waits for it.
+    fn glimpse(&mut self, _sign: Sign) -> Option<Glimpse> {
+        None
+    }
+}
+
+/// What the thread of an `EncodedVideo` is asked for.
+enum Ask {
+    Screenshot(SyncSender<Option<Vec<u8>>>),
+    Glimpse(Sign, SyncSender<Option<Glimpse>>),
 }
 
 enum Video {
@@ -297,10 +309,39 @@ enum Video {
 }
 
 /// Where screenshots come from.
+#[derive(Clone)]
 enum Pictures {
     Latest(Latest),
     /// Asks the capture's thread for one.
-    OnRequest(Sender<SyncSender<Option<Vec<u8>>>>),
+    OnRequest(Sender<Ask>),
+}
+
+/// Looks at what a session captures, without keeping the session going.
+#[derive(Clone)]
+pub struct Eyes {
+    pictures: Pictures,
+    size: (u32, u32),
+}
+
+impl Eyes {
+    /// `None` if there's no picture now, or the session ended.
+    pub fn look(&self, sign: Sign) -> Option<Glimpse> {
+        match &self.pictures {
+            Pictures::Latest(latest) => {
+                let (mut bgra, covered) = latest.lock().unwrap().clone()?;
+                if let Some(covered) = covered {
+                    let picture = Arc::make_mut(&mut bgra);
+                    covered.restore(picture, self.size.0);
+                }
+                Some(Glimpse::cut(&bgra, (self.size.0 as usize, self.size.1 as usize), sign))
+            }
+            Pictures::OnRequest(ask) => {
+                let (tx, rx) = sync_channel(1);
+                ask.send(Ask::Glimpse(sign, tx)).ok()?;
+                rx.recv_timeout(SCREENSHOT_TIMEOUT).ok()?
+            }
+        }
+    }
 }
 
 pub struct CaptureSession {
@@ -404,7 +445,7 @@ impl Running {
     fn capture_encoded(
         self,
         mut video: Box<dyn EncodedVideo>,
-        asked: &Receiver<SyncSender<Option<Vec<u8>>>>,
+        asked: &Receiver<Ask>,
         log: &Mutex<String>,
     ) {
         self.wait_for_start();
@@ -423,8 +464,11 @@ impl Running {
             Ok(())
         };
         while !self.stopped() {
-            for reply in asked.try_iter() {
-                let _ = reply.try_send(video.screenshot());
+            for ask in asked.try_iter() {
+                match ask {
+                    Ask::Screenshot(reply) => drop(reply.try_send(video.screenshot())),
+                    Ask::Glimpse(sign, reply) => drop(reply.try_send(video.glimpse(sign))),
+                }
             }
             let done = match video.next_frame() {
                 Ok(Some(late)) => {
@@ -706,6 +750,10 @@ impl CaptureSession {
         self.epoch.get().map_or(Duration::ZERO, Instant::elapsed)
     }
 
+    pub fn eyes(&self) -> Eyes {
+        Eyes { pictures: self.pictures.clone(), size: self.size }
+    }
+
     /// The newest captured picture, as a screenshot shows it.
     pub fn latest_frame(&self) -> Option<Frame> {
         let (width, height) = self.size;
@@ -713,7 +761,7 @@ impl CaptureSession {
             Pictures::Latest(latest) => latest,
             Pictures::OnRequest(ask) => {
                 let (tx, rx) = sync_channel(1);
-                ask.send(tx).ok()?;
+                ask.send(Ask::Screenshot(tx)).ok()?;
                 let bgra = Arc::new(rx.recv_timeout(SCREENSHOT_TIMEOUT).ok()??);
                 return Some(Frame { width, height, bgra });
             }

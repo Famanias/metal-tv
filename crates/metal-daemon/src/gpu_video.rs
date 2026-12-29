@@ -13,6 +13,7 @@ use crate::wgc::{
     even_dims, frame_texture, staging_texture, CaptureTarget, Pace, SourceSize, WgcPipeline,
 };
 use metal_core::models::{EncoderKind, ResolutionPreset};
+use metal_core::sight::{Area, Glimpse, Sign};
 use std::collections::VecDeque;
 use std::mem::ManuallyDrop;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -26,7 +27,7 @@ use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709, DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709,
     DXGI_RATIONAL,
 };
-use windows::Win32::Graphics::Dxgi::IDXGIDevice;
+use windows::Win32::Graphics::Dxgi::{IDXGIDevice, DXGI_ERROR_WAS_STILL_DRAWING};
 use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::CoTaskMemFree;
 
@@ -558,12 +559,20 @@ fn card_texture(device: &ID3D11Device, (width, height): Size) -> Result<ID3D11Te
     texture.ok_or_else(Error::empty)
 }
 
+/// A part of a picture on its way from the graphics card.
+struct Coming {
+    texture: ID3D11Texture2D,
+    area: Area,
+    screen_height: u32,
+}
+
 /// Windows Graphics Capture of one window or display, encoded where the frames are.
 pub struct GpuCapture {
     // Dropped in this order: whatever uses the device goes before it.
     held: Held,
     /// `held` with the webcam on it, as of the last frame.
     drawn: Option<Held>,
+    glimpse: Option<Coming>,
     converter: Converter,
     encoder: H264Encoder,
     wgc: WgcPipeline,
@@ -627,6 +636,7 @@ impl GpuCapture {
         Ok(Self {
             held,
             drawn: None,
+            glimpse: None,
             converter,
             encoder,
             wgc,
@@ -728,6 +738,55 @@ impl GpuCapture {
         Ok(())
     }
 
+    /// Takes the part that was copied by the call before, and copies the next one. Waiting for a copy
+    /// instead could hold up the video while the game keeps the card busy.
+    fn next_glimpse(&mut self, sign: Sign) -> Result<Option<Glimpse>> {
+        let context = &self.wgc.context;
+        let mut seen = None;
+        if let Some(coming) = &self.glimpse {
+            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+            let flags = D3D11_MAP_FLAG_DO_NOT_WAIT.0 as u32;
+            let map = unsafe { context.Map(&coming.texture, 0, D3D11_MAP_READ, flags, Some(&mut mapped)) };
+            match map {
+                Err(e) if e.code() == DXGI_ERROR_WAS_STILL_DRAWING => return Ok(None),
+                map => map?,
+            }
+            let (row, pitch) = (coming.area.width * 4, mapped.RowPitch as usize);
+            let mut bgra = Vec::with_capacity(row * coming.area.height);
+            for y in 0..coming.area.height {
+                // SAFETY: The mapped texture has this many rows, each `pitch` bytes apart.
+                let from = unsafe { std::slice::from_raw_parts(mapped.pData.cast::<u8>().add(y * pitch), row) };
+                bgra.extend_from_slice(from);
+            }
+            unsafe { context.Unmap(&coming.texture, 0) };
+            let screen_height = coming.screen_height as usize;
+            seen = Some(Glimpse { bgra, width: coming.area.width, screen_height });
+        }
+        let (width, height) = self.held.size;
+        let area = sign.area((width as usize, height as usize));
+        if area.width == 0 || area.height == 0 {
+            self.glimpse = None;
+            return Ok(seen);
+        }
+        let texture = match self.glimpse.take().filter(|c| c.area == area) {
+            Some(coming) => coming.texture,
+            None => staging_texture(&self.wgc.device, area.width as u32, area.height as u32)?,
+        };
+        let part = D3D11_BOX {
+            left: area.x as u32,
+            top: area.y as u32,
+            front: 0,
+            right: (area.x + area.width) as u32,
+            bottom: (area.y + area.height) as u32,
+            back: 1,
+        };
+        unsafe {
+            context.CopySubresourceRegion(&texture, 0, 0, 0, 0, &self.held.texture, 0, Some(&part));
+        }
+        self.glimpse = Some(Coming { texture, area, screen_height: height });
+        Ok(seen)
+    }
+
     fn read_back(&self, picture: &Held) -> Result<Vec<u8>> {
         let (width, height) = picture.size;
         let (device, context) = (&self.wgc.device, &self.wgc.context);
@@ -789,6 +848,15 @@ impl EncodedVideo for GpuCapture {
         self.read_back(with_webcam.unwrap_or(&self.held))
             .inspect_err(|e| tracing::warn!("No picture for the screenshot: {e}"))
             .ok()
+    }
+
+    fn glimpse(&mut self, sign: Sign) -> Option<Glimpse> {
+        self.held.frame.as_ref()?;
+        self.next_glimpse(sign).unwrap_or_else(|e| {
+            tracing::debug!("No picture to look for kills in: {e}");
+            self.glimpse = None;
+            None
+        })
     }
 }
 

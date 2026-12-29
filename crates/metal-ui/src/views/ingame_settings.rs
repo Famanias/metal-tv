@@ -337,7 +337,7 @@ pub fn show_auto_clip_card(ui: &mut Ui, config: &mut AppConfig, status: &Capture
     card(ui, "AUTOMATIC CLIPS", |ui| {
         toggle_row(ui, "Save My Best Kills by Themselves", &mut auto.enabled);
         if !auto.enabled {
-            hint(ui, "For Counter-Strike 2, Dota 2 and League of Legends.");
+            hint(ui, "For Counter-Strike 2, Dota 2, League of Legends, Valorant and Marvel Rivals.");
             return;
         }
         let kills = [(1, "Every Kill"), (2, "Double"), (3, "Triple"), (4, "4 Kills"), (5, "Ace / Penta")];
@@ -364,8 +364,13 @@ pub fn show_auto_clip_card(ui: &mut Ui, config: &mut AppConfig, status: &Capture
         }
         hint(
             ui,
-            "Works while a replay is running. Kills close together become one clip, saved about 15 \
+            "Works while a replay is running. Kills close together become one clip, saved 15 to 30 \
              seconds after the last one. While you record, kills are only marked in the recording.",
+        );
+        hint(
+            ui,
+            "In Valorant and Marvel Rivals, Metal TV looks for your kills in the recorded picture, so \
+             don't cover the kill list or the KO banner with an overlay.",
         );
         hint(
             ui,

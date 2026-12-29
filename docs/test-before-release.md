@@ -194,7 +194,9 @@ Set the capture target to **Auto-Detect Active Game Window** first (see B1).
   3. Press F9, get a kill, and press F9 again.
   - **Expect:** no clip of its own, and the kill is marked on the recording's timeline.
   4. Do step 1 in League of Legends (Practice Tool) and in Dota 2 (with `-gamestateintegration` in its launch options), if you have them.
-  5. Turn it off and save.
+  5. Do step 1 in Valorant and in Marvel Rivals. Get two kills soon after each other, let a teammate get one, and die once.
+  - **Expect:** one clip, named after your kills only: "Double Kill" in Valorant, "Double" in Marvel Rivals. The frame rate is the same as with automatic clips off.
+  6. Turn it off and save.
   - **Expect:** `gamestate_integration_metaltv.cfg` is gone from `game\csgo\cfg` in the Counter-Strike folder.
 
 - [ ] **C3. Separate sound**

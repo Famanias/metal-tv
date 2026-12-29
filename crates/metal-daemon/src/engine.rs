@@ -20,7 +20,8 @@ use chrono::Utc;
 use metal_cloud::state::CloudState;
 use metal_core::config::{voice_app_label, AppConfig, GameAudio};
 use metal_core::games::GameDetector;
-use metal_core::highlights::{GameEvent, Highlight, Highlighter};
+use crate::game_events::Sighting;
+use metal_core::highlights::{Game, GameEvent, Highlight, Highlighter};
 use metal_core::ipc::IpcResponse;
 use metal_core::library::FsLibraryStore;
 use metal_core::models::{
@@ -41,7 +42,7 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// Wait before trying again after capture fails, so a broken encoder isn't restarted nonstop.
@@ -130,6 +131,8 @@ pub struct Engine {
     retry_at: Option<Instant>,
     saving: bool,
     highlighter: Highlighter,
+    /// For the thread that looks for kills in the picture.
+    pub sighting: Arc<Mutex<Option<Sighting>>>,
     /// Automatic clips of a replay that has ended since.
     unsaved_highlights: Vec<SaveJob>,
     /// The recorder is closing, so nothing new is started.
@@ -409,6 +412,7 @@ impl Engine {
             retry_at: None,
             saving: false,
             highlighter: Highlighter::default(),
+            sighting: Arc::default(),
             unsaved_highlights: Vec::new(),
             closing: false,
             given: VecDeque::new(),
@@ -641,6 +645,20 @@ impl Engine {
         if replay && !recording {
             self.highlighter.add(Instant::now(), event, &self.config.auto_clip);
         }
+    }
+
+    /// Says which picture to look for kills in, if the captured game doesn't report them.
+    fn point_eyes(&self) {
+        let replay = self.replay.as_ref().map(|r| (&r.capture, &r.source));
+        let recording = self.recording.as_ref().map(|r| (&r.capture, &r.source));
+        let sighting = replay.or(recording).filter(|_| self.config.auto_clip.enabled).and_then(|(capture, source)| {
+            let shown = self.game_for(source);
+            let game = Game::SEEN
+                .into_iter()
+                .find(|g| self.detector.lookup_exe(g.exe()) == Some(shown.as_str()))?;
+            Some(Sighting { eyes: capture.session.eyes(), game })
+        });
+        *self.sighting.lock().unwrap() = sighting;
     }
 
     /// Automatic clips that are ready to be saved. These don't count as `saving`, so the clip hotkey
@@ -950,6 +968,7 @@ impl Engine {
     pub fn tick(&mut self) -> Option<SaveJob> {
         self.watch_voice_app();
         self.maintain_replay();
+        self.point_eyes();
         self.sync_elevated_target();
         let ended = self.recording.as_ref().is_some_and(|r| {
             !r.capture.is_running() || r.file.failed()

@@ -850,3 +850,28 @@ fn a_multi_kill_is_saved_by_itself_while_the_clip_hotkey_still_works() {
     assert_eq!(recording.events.len(), 1);
     assert_eq!(recording.events[0].label, "Triple Kill");
 }
+
+#[test]
+fn kills_are_looked_for_only_in_games_that_do_not_report_them() {
+    use metal_core::sight::Sign;
+    let dir = tempdir().unwrap();
+    let (mut engine, world) = engine(dir.path(), ffmpeg(), |c| c.auto_clip.enabled = true);
+    *world.open.lock().unwrap() = Some(window("Some Other Game"));
+    engine.start_replay();
+    engine.tick();
+    assert!(engine.sighting.lock().unwrap().is_none());
+
+    *world.open.lock().unwrap() = Some(window("Marvel Rivals"));
+    engine.restart_replay();
+    tick_until(&mut engine, 15, |e| e.status.buffer_fragments >= 1);
+    let sighting = engine.sighting.lock().unwrap().clone().unwrap();
+    let glimpse = sighting.eyes.look(Sign::RivalsBanner).unwrap();
+    let area = Sign::RivalsBanner.area((160, 90));
+    assert_eq!((glimpse.width, glimpse.screen_height), (area.width, 90));
+    assert_eq!(glimpse.bgra.len(), area.width * area.height * 4);
+
+    engine.config.auto_clip.enabled = false;
+    engine.tick();
+    assert!(engine.sighting.lock().unwrap().is_none());
+    engine.stop_replay();
+}

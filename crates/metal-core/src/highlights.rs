@@ -1,21 +1,28 @@
 //! Automatic clips: what games say about themselves, and which moments become a clip.
 //!
-//! Only what a game hands out officially is used: Game State Integration in Counter-Strike 2 and
-//! Dota 2, and Riot's Live Client Data API in League of Legends. Nothing here reads a game's memory
-//! or picture. This file only decides; `metal-daemon/game_events.rs` listens and saves.
+//! Where a game hands it out officially, that's used: Game State Integration in Counter-Strike 2 and
+//! Dota 2, and Riot's Live Client Data API in League of Legends. In Valorant and Marvel Rivals, kills
+//! are seen in the recorded picture (`sight.rs`). Nothing here reads a game's memory. This file only
+//! decides; `metal-daemon/game_events.rs` listens and looks.
 
+use crate::sight::{Glimpse, Sign, Watcher};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-/// Kills further apart than this are separate moments, so a clip has no long wait in it.
-const SAME_FIGHT: Duration = Duration::from_secs(15);
 /// The replay drops its oldest second while a clip is being asked for.
 const REPLAY_MARGIN: Duration = Duration::from_secs(3);
 /// How soon the next kill has to follow in games that don't count multi-kills for us.
 const DOTA_STREAK: Duration = Duration::from_secs(18);
 const DEATHMATCH_STREAK: Duration = Duration::from_secs(10);
+/// Seen in a clip: 9.6 seconds between two kills still made a "Triple".
+const RIVALS_STREAK: Duration = Duration::from_secs(11);
+/// The picture doesn't say when a round starts, but the time to buy weapons keeps rounds further
+/// apart than this.
+const VALORANT_ROUND: Duration = Duration::from_secs(35);
+/// Shown before the first kill even when the replay is too short for the time that was chosen.
+const LEAST_BEFORE: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -41,14 +48,35 @@ pub enum Game {
     Cs2,
     Dota2,
     League,
+    Valorant,
+    Rivals,
 }
 
 impl Game {
+    /// Games whose kills are seen in the picture.
+    pub const SEEN: [Self; 2] = [Self::Valorant, Self::Rivals];
+
+    pub fn sign(self) -> Option<Sign> {
+        match self {
+            Self::Valorant => Some(Sign::ValorantList),
+            Self::Rivals => Some(Sign::RivalsBanner),
+            _ => None,
+        }
+    }
+
+    /// Kills further apart than this are separate moments, so a clip has no long wait in it. Rounds
+    /// are slow, and a round is one story.
+    fn same_fight(self) -> Duration {
+        Duration::from_secs(if matches!(self, Self::Cs2 | Self::Valorant) { 25 } else { 15 })
+    }
+
     pub fn exe(self) -> &'static str {
         match self {
             Self::Cs2 => "cs2.exe",
             Self::Dota2 => "dota2.exe",
             Self::League => "League of Legends.exe",
+            Self::Valorant => "valorant-win64-shipping.exe",
+            Self::Rivals => "marvel-win64-shipping.exe",
         }
     }
 
@@ -58,6 +86,8 @@ impl Game {
             Self::Cs2 => "cs2",
             Self::Dota2 => "dota2",
             Self::League => "league",
+            Self::Valorant => "valorant",
+            Self::Rivals => "rivals",
         }
     }
 }
@@ -80,16 +110,27 @@ impl Moment {
     /// What the game's players call it.
     pub fn label(&self, game: Game) -> String {
         match (self, game) {
+            // Marvel Rivals' own words.
+            (Self::Kill(n), Game::Rivals) => match n {
+                0 | 1 => "KO",
+                2 => "Double",
+                3 => "Triple",
+                4 => "Quad",
+                5 => "Penta",
+                6 => "Hexa",
+                _ => "Unstoppable",
+            }
+            .into(),
             (Self::Kill(0 | 1), _) => "Kill".into(),
             (Self::Kill(2), _) => "Double Kill".into(),
             (Self::Kill(3), _) => "Triple Kill".into(),
-            (Self::Kill(4), Game::Cs2) => "4 Kills".into(),
+            (Self::Kill(4), Game::Cs2 | Game::Valorant) => "4 Kills".into(),
             (Self::Kill(4), Game::Dota2) => "Ultra Kill".into(),
             (Self::Kill(4), Game::League) => "Quadra Kill".into(),
-            (Self::Kill(5), Game::Cs2) => "Ace".into(),
+            (Self::Kill(5), Game::Cs2 | Game::Valorant) => "Ace".into(),
             (Self::Kill(5..), Game::Dota2) => "Rampage".into(),
             (Self::Kill(5..), Game::League) => "Pentakill".into(),
-            (Self::Kill(n), Game::Cs2) => format!("{n} Kills"),
+            (Self::Kill(n), Game::Cs2 | Game::Valorant) => format!("{n} Kills"),
             (Self::Steal(what), _) => format!("{what} Steal"),
         }
     }
@@ -129,7 +170,7 @@ impl Highlighter {
     pub fn add(&mut self, now: Instant, event: &GameEvent, config: &AutoClipConfig) {
         let first = match event.moment {
             Moment::Kill(count) => {
-                let over = self.fight.last().is_some_and(|last| now - *last > SAME_FIGHT);
+                let over = self.fight.last().is_some_and(|last| now - *last > event.game.same_fight());
                 if over || count <= 1 {
                     self.fight.clear();
                 }
@@ -165,13 +206,16 @@ impl Highlighter {
     /// The clip to save, once the fight is over or the replay is about to lose its beginning.
     pub fn due(&mut self, now: Instant, config: &AutoClipConfig, replay_secs: u32) -> Option<Highlight> {
         let pending = self.pending.as_ref()?;
-        let (before, after) = lengths(config, replay_secs);
+        let (_, after) = lengths(config, replay_secs);
         let room = Duration::from_secs(replay_secs.into()).saturating_sub(REPLAY_MARGIN);
-        let calm = now - pending.last >= after.max(SAME_FIGHT);
-        if calm || now - pending.first + before >= room {
-            return self.take(config, replay_secs);
+        let calm = now - pending.last >= after.max(pending.game.same_fight());
+        // A long fight gives up some of the time before it, to get as many of its kills as possible.
+        if !calm && now - pending.first + LEAST_BEFORE.min(room / 4) < room {
+            return None;
         }
-        None
+        let mut clip = self.take(config, replay_secs)?;
+        clip.from = clip.from.max(now.checked_sub(room).unwrap_or(clip.from));
+        Some(clip)
     }
 
     /// The clip that's waiting, for when the replay ends now.
@@ -215,6 +259,34 @@ impl Streak {
         self.last = Some(now);
         self.count += kills;
         self.count
+    }
+}
+
+/// Watches the picture of a game that doesn't report kills.
+pub struct SightReader {
+    game: Game,
+    watcher: Watcher,
+    streak: Streak,
+}
+
+impl SightReader {
+    /// `None` for games that report their kills.
+    pub fn new(game: Game) -> Option<Self> {
+        Some(Self { game, watcher: Watcher::new(game.sign()?), streak: Streak::default() })
+    }
+
+    pub fn game(&self) -> Game {
+        self.game
+    }
+
+    pub fn read(&mut self, now: Instant, glimpse: &Glimpse) -> Option<GameEvent> {
+        let new = self.watcher.look(now, glimpse);
+        if new == 0 {
+            return None;
+        }
+        let within = if self.game == Game::Valorant { VALORANT_ROUND } else { RIVALS_STREAK };
+        let count = self.streak.add(now, new, within);
+        Some(GameEvent { game: self.game, moment: Moment::Kill(count) })
     }
 }
 
