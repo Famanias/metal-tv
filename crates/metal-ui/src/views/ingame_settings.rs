@@ -6,20 +6,40 @@ use crate::theme::{
     ACCENT_AMBER, BG_CONTROL, BG_SURFACE, STATUS_DANGER, STATUS_LIVE, TEXT_MUTED, TEXT_PRIMARY,
 };
 use crate::views::elevation_bar::restart_as_admin_button;
-use crate::views::titlebar::format_status_pill;
+use crate::views::titlebar::status_line;
 use crate::widgets::{
-    fit_text, form_row, hint, paint_text_left, secondary_button, segmented, status_pill, toggle_row,
+    fit_text, form_row, hint, paint_text_left, secondary_button, segmented, slider, status_pill, toggle_row,
     CONTROL_H,
 };
-use egui::{vec2, CornerRadius, FontId, Frame, Margin, Pos2, Rect, RichText, Sense, Stroke, Ui};
+use egui::text::{CCursor, CCursorRange};
+use egui::text_edit::TextEditState;
+use egui::{vec2, CornerRadius, Event, FontId, Frame, Margin, Pos2, Rect, RichText, Sense, Stroke, Ui};
 use metal_core::config::{AppConfig, ToastCorner};
-use metal_core::hotkeys::{key_problem, HotkeyAction};
+use metal_core::hotkeys::{key_problem, parse_hotkey, HotkeyAction};
 use metal_core::models::{CaptureState, CaptureStatus};
 use metal_core::voice_match::{Lesson, Teacher};
 
 /// Range of the noise gate and of the meter under it, so the two line up.
 const GATE_DB: std::ops::RangeInclusive<i32> = -80..=-20;
 const GATE_W: f32 = 300.0;
+
+/// The hotkey that was just pressed. Letters and digits only count with keys that fields don't use
+/// themselves, so typing one, Ctrl+A and Ctrl+Z still work.
+fn pressed_hotkey(ui: &Ui) -> Option<String> {
+    ui.input(|i| {
+        i.events.iter().rev().find_map(|event| {
+            let Event::Key { key, pressed: true, modifiers: m, .. } = event else { return None };
+            let name = key.name();
+            let function = name.len() > 1 && name.starts_with('F');
+            if !function && !m.alt && !(m.ctrl && m.shift) {
+                return None;
+            }
+            let held = [(m.ctrl, "Ctrl+"), (m.alt, "Alt+"), (m.shift, "Shift+")];
+            let held: String = held.iter().filter(|(on, _)| *on).map(|(_, name)| *name).collect();
+            Some(held + name).filter(|spec| parse_hotkey(spec).is_some())
+        })
+    })
+}
 
 #[allow(clippy::too_many_arguments)]
 pub fn show_hotkeys_card(
@@ -34,7 +54,7 @@ pub fn show_hotkeys_card(
     let mut restart_clicked = false;
     card(ui, "", |ui| {
         form_row(ui, "Status", |ui| {
-            let (color, text) = format_status_pill(status, daemon_online, &config.clip_hotkey);
+            let (color, text) = status_line(status, daemon_online, &config.clip_hotkey);
             let max_w = ui.available_width();
             status_pill(ui, color, &text, max_w, false);
         });
@@ -74,6 +94,15 @@ pub fn show_hotkeys_card(
         for action in HotkeyAction::ALL {
             form_row(ui, action.label(), |ui| {
                 let field = text_field(ui, action.key_mut(config), 120.0);
+                if let Some(pressed) = pressed_hotkey(ui).filter(|_| field.has_focus()) {
+                    // The cursor goes after it, so Backspace still works.
+                    let end = CCursorRange::one(CCursor::new(pressed.len()));
+                    if let Some(mut text) = TextEditState::load(ui.ctx(), field.id) {
+                        text.cursor.set_char_range(Some(end));
+                        text.store(ui.ctx(), field.id);
+                    }
+                    *action.key_mut(config) = pressed;
+                }
                 if action.key(config).is_empty() && !field.has_focus() {
                     let g = fit_text(ui, "Off", FontId::proportional(12.0), TEXT_MUTED, 100.0);
                     paint_text_left(ui, g, field.rect.left(), field.rect.center().y);
@@ -123,7 +152,7 @@ pub fn show_hotkeys_card(
             }
             None => hint(
                 ui,
-                "Leave a key empty to turn it off. Changes take effect after you save settings.",
+                "Click a field and press the key, such as F6 or Ctrl+Shift+F6. Leave it empty to turn it off.",
             ),
         }
     });
@@ -163,20 +192,7 @@ pub fn show_mic_card(
         toggle_row(ui, "Noise Gate", &mut config.noise_gate);
         if config.noise_gate {
             form_row(ui, "Threshold", |ui| {
-                ui.spacing_mut().slider_width = GATE_W;
-                ui.visuals_mut().selection.bg_fill = TEXT_PRIMARY;
-                let slider = ui.add(
-                    egui::Slider::new(&mut config.noise_gate_db, GATE_DB)
-                        .show_value(false)
-                        .trailing_fill(true),
-                );
-                // egui fills the knob with the rail colour; cover it, as the viewer does.
-                let range = slider.rect.x_range().shrink(slider.rect.height() / 2.5);
-                let (min, max) = (*GATE_DB.start() as f32, *GATE_DB.end() as f32);
-                let x = egui::remap_clamp(config.noise_gate_db as f32, min..=max, range);
-                let r = if slider.has_focus() || slider.hovered() { 8.5 } else { 7.5 };
-                let center = Pos2::new(x, slider.rect.center().y);
-                ui.painter().circle_filled(center, r, TEXT_PRIMARY);
+                slider(ui, &mut config.noise_gate_db, GATE_DB, GATE_W);
                 ui.label(format!("{} dB", config.noise_gate_db));
             });
             form_row(ui, "Your Level", |ui| {

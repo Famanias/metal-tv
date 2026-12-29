@@ -11,6 +11,7 @@ use crate::theme::{
 use crate::views::drive_card::show_drive_card;
 use crate::views::ingame_settings::{show_hotkeys_card, show_hud_card, show_mic_card};
 use crate::views::share_settings::show_share_card;
+use crate::views::sound_settings::show_sounds_card;
 use crate::updates::{UpdateStatus, Updates};
 use crate::views::update_bar::install_button;
 use crate::views::webcam_card::show_webcam_card;
@@ -23,6 +24,7 @@ use egui::{vec2, Align, DragValue, FontId, Layout, Margin, Pos2, Rect, RichText,
 use metal_core::brand::APP_NAME;
 use metal_core::bitrate::estimate_size_mb;
 use metal_core::config::{voice_app_label, AppConfig, GameAudio, COMMON_VOICE_APPS, REPLAY_SECS};
+use metal_core::sounds::Sound;
 use metal_core::models::{
     CaptureSource, CaptureState, CaptureStatus, CaptureTargets, EncoderKind, ResolutionPreset,
     VoiceStatus, WindowTarget,
@@ -68,6 +70,10 @@ pub struct SettingsUiState {
     pub feedback_message: Option<String>,
     /// Clips folder being typed, until the settings are saved.
     pub folder_draft: Option<String>,
+    /// Something was changed since the settings were last saved.
+    pub unsaved: bool,
+    /// How many clips there are and the space they use.
+    pub usage: String,
     /// When the microphone level was last asked for, in egui's time.
     pub level_asked_at: f64,
     /// Secret being typed for the chosen sharing service, until the settings are saved.
@@ -93,6 +99,8 @@ impl Default for SettingsUiState {
             refreshing_targets: false,
             feedback_message: None,
             folder_draft: None,
+            unsaved: false,
+            usage: String::new(),
             level_asked_at: 0.0,
             secret_draft: Secret::default(),
             secret_saved: false,
@@ -302,6 +310,7 @@ pub fn selected_mic_label(config: &AppConfig, targets: &CaptureTargets) -> Strin
 pub enum SettingsAction {
     None,
     SaveAndSync,
+    Discard,
     OpenStorageModal,
     BrowseFolder,
     RefreshTargets,
@@ -320,6 +329,8 @@ pub enum SettingsAction {
     InstallUpdate,
     RestartAsAdmin,
     ShowShortcuts,
+    /// Play one, also if it's turned off, so the user hears what they pick.
+    TrySound(Sound),
 }
 
 const CONTENT_MAX_W: f32 = 980.0;
@@ -404,7 +415,11 @@ pub fn show_settings(
                 if primary_button(ui, "Save Settings").clicked() {
                     action = SettingsAction::SaveAndSync;
                 }
-                if let Some(msg) = state.feedback_message.as_deref() {
+                if state.unsaved && secondary_button(ui, "Discard").clicked() {
+                    action = SettingsAction::Discard;
+                }
+                let unsaved = state.unsaved.then_some("You have unsaved changes");
+                if let Some(msg) = state.feedback_message.as_deref().or(unsaved) {
                     ui.add_space(6.0);
                     let message = RichText::new(msg).color(TEXT_ON_PICTURE);
                     ui.add(egui::Label::new(message).truncate()).on_hover_text(msg);
@@ -412,6 +427,7 @@ pub fn show_settings(
             });
         });
 
+    let before = config.clone();
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| {
@@ -433,9 +449,11 @@ pub fn show_settings(
                     ui.add_space(CARD_GAP);
                     show_webcam_card(ui, scene, config, state, status, daemon_online, &mut action);
                     ui.add_space(CARD_GAP);
-                    card(ui, "STARTUP", |ui| {
+                    card(ui, "STARTING & CLOSING", |ui| {
                         toggle_row(ui, "Start With Windows", &mut config.launch_on_startup);
                         hint(ui, "Opens in the tray, ready to save replays.");
+                        toggle_row(ui, "Quit With the X", &mut config.close_quits);
+                        hint(ui, "Off, the X hides the window and Metal TV keeps running in the tray. Right-click its icon there to quit.");
                     });
                 }
                 SettingsSection::AudioTracks => {
@@ -443,7 +461,13 @@ pub fn show_settings(
                     ui.add_space(CARD_GAP);
                     show_mic_card(ui, config, state, status, daemon_online, &mut action);
                     ui.add_space(CARD_GAP);
+                    card(ui, "NOTIFICATIONS", |ui| {
+                        toggle_row(ui, "In-Game Toast on Clip Save", &mut config.toast_enabled);
+                    });
+                    ui.add_space(CARD_GAP);
                     show_hud_card(ui, config);
+                    ui.add_space(CARD_GAP);
+                    show_sounds_card(ui, &mut config.sounds, &mut action);
                 }
                 SettingsSection::Hotkeys => {
                     if show_hotkeys_card(
@@ -479,6 +503,10 @@ pub fn show_settings(
 
             ui.add_space(24.0);
         });
+    if *config != before {
+        // It was about the settings as they were.
+        state.feedback_message = None;
+    }
 
     action
 }
@@ -1010,7 +1038,7 @@ fn show_mic_test_row(
                     );
                 }
             }
-            MicTestPhase::Idle => hint(ui, "Record a short test and play it back"),
+            MicTestPhase::Idle => hint(ui, "Record a short test and play it back."),
             MicTestPhase::Teaching => {}
         }
     }
@@ -1049,6 +1077,10 @@ fn show_audio_tracks_card(
                 config.game_audio = choice;
             }
         });
+        hint(ui, "Each track keeps its own volume and mute when you edit a clip.");
+        if supported && config.game_audio == GameAudio::OnlyGame {
+            hint(ui, "Leaves out music and browsers. When you record a display, everything is kept.");
+        }
         let voice = voice_state_label(config, status, daemon_online);
         let mut voice_on = config.voice_track && supported;
         track_row(ui, "Voice Chat", &voice, &mut voice_on, supported);
@@ -1098,14 +1130,6 @@ fn show_audio_tracks_card(
             });
             show_mic_test_row(ui, &state.mic_test, action);
         }
-        hint(ui, "Each track keeps its own volume and mute when you edit a clip.");
-        if supported && config.game_audio == GameAudio::OnlyGame {
-            hint(ui, "Leaves out music and browsers. When you record a display, everything is kept.");
-        }
-    });
-    ui.add_space(CARD_GAP);
-    card(ui, "NOTIFICATIONS", |ui| {
-        toggle_row(ui, "In-Game Toast on Clip Save", &mut config.toast_enabled);
     });
 }
 
@@ -1127,12 +1151,13 @@ fn show_storage_card(
                 *action = SettingsAction::BrowseFolder;
             }
         });
+        hint(ui, "Clips and recordings are saved to this folder as MP4 files.");
         form_row(ui, "Disk Usage", |ui| {
+            ui.label(RichText::new(&state.usage).color(TEXT_SECONDARY));
             if secondary_button(ui, "Manage Storage").clicked() {
                 *action = SettingsAction::OpenStorageModal;
             }
         });
-        hint(ui, "Clips and recordings are saved to this folder as MP4 files.");
     });
 }
 
@@ -1159,14 +1184,14 @@ fn show_updates_card(
         toggle_row(ui, "Check for Updates", &mut config.check_for_updates);
         form_row(ui, "Status", |ui| {
             ui.label(RichText::new(updates.status.text()).color(TEXT_SECONDARY));
+            let ready = matches!(updates.status, UpdateStatus::Ready(_));
+            let can_check = matches!(updates.status, UpdateStatus::UpToDate | UpdateStatus::Failed(_));
+            if ready && install_button(ui, updates, blocker) {
+                *action = SettingsAction::InstallUpdate;
+            } else if can_check && secondary_button(ui, "Check Now").clicked() {
+                *action = SettingsAction::CheckForUpdates;
+            }
         });
-        let ready = matches!(updates.status, UpdateStatus::Ready(_));
-        let can_check = matches!(updates.status, UpdateStatus::UpToDate | UpdateStatus::Failed(_));
-        if ready && install_button(ui, updates, blocker) {
-            *action = SettingsAction::InstallUpdate;
-        } else if can_check && secondary_button(ui, "Check Now").clicked() {
-            *action = SettingsAction::CheckForUpdates;
-        }
         hint(ui, "Checks GitHub once a day. An update is only installed when you choose to.");
     });
 }

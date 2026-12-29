@@ -58,7 +58,7 @@ Use clips you can miss for tests that delete or rename.
   2. Right-click it, click **Delete**, then **Delete Clip**.
   - **Expect:** it's gone from the library.
   3. Open the Windows Recycle Bin, select all files with that clip's name, and restore them.
-  4. Close Metal TV and open it again.
+  4. Quit Metal TV from the tray and open it again.
   - **Expect:** the clip is back, with its tag, note and edits.
 
 - [ ] **A7. Select several clips**
@@ -130,16 +130,19 @@ Use clips you can miss for tests that delete or rename.
   4. Open the menu again and pick **Auto-Detect Active Game Window**, so your games are captured again.
 
 - [ ] **B2. Close with the X**
-  1. Click the X at the top right.
-  - **Expect:** "Shut down Metal TV?" with **Cancel** and **Confirm**.
-  2. Click **Cancel**.
-  - **Expect:** nothing changes.
-  3. Click the X again, then **Confirm**. Open Task Manager.
-  - **Expect:** the window and tray icon are gone, and `metal-ui.exe` and `metal-daemon.exe` aren't running.
+  1. With a fresh install, click the X at the top right.
+  - **Expect:** the window and its taskbar button go, the Metal TV icon stays in the tray, and a "Still running in the tray" notice shows. F8 still saves a clip.
+  2. Click the tray icon, then the X again.
+  - **Expect:** the click opens the window. The notice doesn't show a second time.
+  3. Right-click the tray icon and click **Quit Metal TV**. Open Task Manager.
+  - **Expect:** no question. The tray icon is gone, and `metal-ui.exe` and `metal-daemon.exe` aren't running.
+  4. Open it again, start an export, and quit from the tray while it runs.
+  - **Expect:** "Quit Metal TV?" says the export isn't finished, with **Keep Running** and **Quit Anyway**.
+  5. Turn on Settings > **Capture** > **Quit With the X**, click **Save Settings**, and click the X.
+  - **Expect:** it quits, as in step 3. Turn it off again afterwards.
 
-- [ ] **B3. Close during a recording**
-  1. Press F9, wait 30 seconds, click the X, then **Confirm**.
-  - **Expect:** the question says your recording is stopped and saved first.
+- [ ] **B3. Quit during a recording**
+  1. Press F9, wait 30 seconds, and quit from the tray.
   2. Open Metal TV again.
   - **Expect:** the recording is in the library and plays to the end.
 
@@ -147,7 +150,7 @@ Use clips you can miss for tests that delete or rename.
   1. Drag each edge and corner of the window (top, bottom, left, right, and all four corners) to resize it, then check Library, Clip screen, and Settings at the smallest and largest sizes.
   - **Expect:** the cursor changes to a resize arrow on every edge and corner, dragging resizes smoothly, and controls stay readable and clickable without clipping.
   2. Make the window smaller, minimise it, and click it in the taskbar.
-  3. Close Metal TV and open it again.
+  3. Quit Metal TV from the tray and open it again.
   - **Expect:** it's the size you chose, both times. It never opens as a tiny window.
 
 - [ ] **B5. Start with Windows**
@@ -255,7 +258,7 @@ Set the capture target to **Auto-Detect Active Game Window** first (see B1).
   - **Expect:** in the clip, the webcam goes from the old place to the new one. The part from before you moved it is still there.
 
 - [ ] **C11. Webcam hotkey**
-  1. In Settings > **Hotkeys**, enter a key at **Turn Webcam Off / On**, such as F6, and click **Save Settings**.
+  1. In Settings > **Hotkeys**, click the field at **Turn Webcam Off / On**, press F6, and click **Save Settings**.
   2. In the game, press it, wait 10 seconds, and press it again. Wait 10 seconds and press F8.
   - **Expect:** the camera's light and the webcam icon go off and on again. In the clip, you're gone for those 10 seconds and the game goes on.
 
@@ -282,8 +285,20 @@ Set the capture target to **Auto-Detect Active Game Window** first (see B1).
   - **Expect:** the light and the webcam icon go off within a few seconds.
   2. Start the game again, turn **Record Webcam** off, and click **Save Settings**.
   - **Expect:** the light goes off, and new clips don't show you.
-  3. Turn it on again and save. Then click the X and **Confirm**.
+  3. Turn it on again and save. Then quit from the tray.
   - **Expect:** the light goes off.
+
+- [ ] **C16. The sounds**
+  1. In Settings > **Sound** > **App Sounds**, click each style, then the play button of a few sounds.
+  - **Expect:** you hear each one, and the three styles sound different.
+  2. Drag the **Volume** slider, click the crossed-out speaker, then the full speaker.
+  - **Expect:** a sample at the new volume when you let go, 0% without a sound, then 100% and a loud one.
+  3. Click **Turn All Off**, turn on **Bookmark Added** only, and save. In a game, press F10, then F7.
+  - **Expect:** a sound for the bookmark, none for the screenshot.
+  4. Click **Turn All On** and save. In a game, press F8, F9, F9 and F7.
+  - **Expect:** a sound for each: clip saved, recording started, recording stopped then saved, screenshot.
+  5. Open the clip with **Game Audio** on **Only the Game**.
+  - **Expect:** Metal TV's sounds aren't in it.
 
 ## D. Editing
 
@@ -319,7 +334,7 @@ Set the capture target to **Auto-Detect Active Game Window** first (see B1).
 
 - [ ] **D6. Everything is remembered**
   1. Open a clip. Under **Sound**, mute the microphone and turn the game down. Drag a trim handle, and type something at "Add a note".
-  2. Straight away click the X, then **Confirm**.
+  2. Straight away quit from the tray.
   3. Open Metal TV and the same clip.
   - **Expect:** mute, volume, trim and note are as you left them.
 
@@ -352,7 +367,7 @@ Set the capture target to **Auto-Detect Active Game Window** first (see B1).
   - **Expect:** the window is maximized again, the clip is still open, and **Restore** gives the size from step 1.
   4. Do step 3 on a second screen, if you have one, also with another display scaling.
   - **Expect:** full screen opens on the screen the window is on.
-  5. Go into full screen, press Alt+F4, click **Confirm**, and open Metal TV again.
+  5. Go into full screen, quit from the tray, and open Metal TV again.
   - **Expect:** a normal window, not full screen.
 
 - [ ] **D11. Save a picture**
@@ -467,9 +482,7 @@ Do I1 first; the others need it. Use a Google account you can sign in to on your
 - [ ] **I5. Losing the internet, and restarting**
   1. During a big upload, turn off the internet for a minute and turn it on again.
   - **Expect:** it goes on by itself where it was.
-  2. During the upload, click the X.
-  - **Expect:** the question says how many clips are still to upload, and that it goes on next time.
-  3. Click **Confirm**, restart the PC, and open Metal TV.
+  2. During the upload, quit from the tray, restart the PC, and open Metal TV.
   - **Expect:** it goes on where it was. In the end the clip is on Drive once, not twice.
 
 - [ ] **I6. Changed details**

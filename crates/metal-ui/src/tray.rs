@@ -36,6 +36,8 @@ pub fn map_menu_id(
 
 pub struct TrayHandle {
     icon: Option<TrayIcon>,
+    /// The icon is there, so the window can hide.
+    pub active: bool,
     open_id: MenuId,
     save_id: MenuId,
     record_id: MenuId,
@@ -48,6 +50,7 @@ impl TrayHandle {
     pub fn disabled() -> Self {
         Self {
             icon: None,
+            active: false,
             open_id: MenuId::new("open"),
             save_id: MenuId::new("save"),
             record_id: MenuId::new("record"),
@@ -98,6 +101,7 @@ impl TrayHandle {
             });
 
         Self {
+            active: icon.is_some(),
             icon,
             open_id,
             save_id,
@@ -162,13 +166,10 @@ impl TrayHandle {
         }
     }
 
-    pub fn is_active(&self) -> bool {
-        self.icon.is_some()
-    }
-
     /// Removes the tray icon immediately (`NIM_DELETE`) so no ghost icon lingers on exit.
     pub fn remove(&mut self) {
         self.icon = None;
+        self.active = false;
     }
 
     /// Drains any pending tray click or context-menu commands without blocking.

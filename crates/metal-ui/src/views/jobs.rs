@@ -7,9 +7,8 @@ use crate::theme::{
     mono, ACCENT_AMBER, BG_HOVER, BG_SURFACE, BORDER_ACTIVE, STATUS_DANGER, TEXT_PRIMARY,
     TEXT_SECONDARY,
 };
-use crate::views::drive_card::count_clips;
 use crate::widgets::{
-    dialog_title, fit_text, modal, paint_text_left, primary_button, secondary_button, Button, ButtonKind,
+    dialog_title, fit_text, modal, paint_text_left, secondary_button, Button, ButtonKind,
 };
 use metal_core::brand::APP_NAME;
 use metal_core::library::SCREENSHOTS_DIR;
@@ -151,43 +150,26 @@ pub enum QuitModalAction {
     QuitAnyway,
 }
 
-/// Asks before closing the app, saying what it would stop. `to_upload` is how many clips still
-/// have to go to Google Drive.
-pub fn show_quit_modal(
-    ctx: &egui::Context,
-    job_running: bool,
-    recording: bool,
-    to_upload: u32,
-) -> QuitModalAction {
-    let ask = format!("Shut down {APP_NAME}?");
-    let (title, text, stay, quit) = if job_running {
-        let text = "An export or upload hasn't finished. Quitting now cancels it.";
-        ("Still working", text, "Keep Running", "Quit Anyway")
-    } else if recording {
-        let text = "Your recording is stopped and saved first. The hotkeys won't work until you open it again.";
-        (ask.as_str(), text, "Cancel", "Confirm")
-    } else {
-        let text = "Recording and hotkeys stop until you open it again.";
-        (ask.as_str(), text, "Cancel", "Confirm")
-    };
+/// Asks before quitting, saying what would be lost.
+pub fn show_quit_modal(ctx: &egui::Context, job_running: bool, unsaved_settings: bool) -> QuitModalAction {
     let (action, dismissed) = modal(ctx, "quit_modal", 380.0, |ui| {
         let mut action = QuitModalAction::None;
-        dialog_title(ui, title);
-        ui.label(RichText::new(text).color(TEXT_SECONDARY));
-        if to_upload > 0 {
-            let left = format!(
-                "Still to upload to Google Drive: {}. That goes on next time.",
-                count_clips(to_upload)
-            );
-            ui.label(RichText::new(left).color(TEXT_SECONDARY));
+        dialog_title(ui, &format!("Quit {APP_NAME}?"));
+        if job_running {
+            let text = "An export or upload hasn't finished. Quitting now cancels it.";
+            ui.label(RichText::new(text).color(TEXT_SECONDARY));
+        }
+        if unsaved_settings {
+            let text = "Your changes in Settings aren't saved and will be lost.";
+            ui.label(RichText::new(text).color(TEXT_SECONDARY));
         }
         ui.add_space(14.0);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if primary_button(ui, stay).clicked() {
-                action = QuitModalAction::KeepRunning;
-            }
-            if ui.add(Button::new(ButtonKind::Danger, quit)).clicked() {
+            if ui.add(Button::new(ButtonKind::Danger, "Quit Anyway")).clicked() {
                 action = QuitModalAction::QuitAnyway;
+            }
+            if secondary_button(ui, "Keep Running").clicked() {
+                action = QuitModalAction::KeepRunning;
             }
         });
         action

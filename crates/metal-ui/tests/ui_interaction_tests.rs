@@ -307,7 +307,7 @@ fn source_picker_renders_real_window_and_display_entries_and_status_pill() {
     // Status pill checks: Offline, Conflict, Replay Active
     let offline_status = CaptureStatus::default();
     let (_, offline_txt) = format_status_pill(&offline_status, false, "F8");
-    assert!(offline_txt.contains("Daemon Offline"));
+    assert!(offline_txt.contains("Recorder is offline"));
 
     let conflict_status = CaptureStatus {
         clip_hotkey_ok: false,

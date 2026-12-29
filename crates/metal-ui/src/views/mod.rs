@@ -18,6 +18,7 @@ pub mod rename_modal;
 pub mod selection;
 pub mod settings;
 pub mod share_settings;
+pub mod sound_settings;
 pub mod shortcuts;
 pub mod storage_modal;
 pub mod titlebar;

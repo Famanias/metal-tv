@@ -311,13 +311,6 @@ fn deleting_closing_and_stopping_say_what_happens_on_drive() {
     assert!(!s.shows("The copy on Google Drive"), "this one isn't there");
     s.app.pending_delete = None;
 
-    s.app.ask_quit = true;
-    s.expect("Still to upload to Google Drive: 3 clips. That goes on next time.");
-    show_qa_drive(&mut s.app, "idle", &s.ctx);
-    s.frame(vec![]);
-    assert!(!s.shows("Still to upload"));
-    s.app.ask_quit = false;
-
     // Said once, on any screen.
     s.app.notice = None;
     show_qa_drive(&mut s.app, "signed-out", &s.ctx);

@@ -1,5 +1,6 @@
 //! Drives the recorder's decisions with a pretend window, so no game or screen is needed.
 
+use metal_core::sounds::{SoundSettings, SoundStyle};
 use metal_core::config::AppConfig;
 use metal_core::library::FsLibraryStore;
 use metal_core::models::{CaptureSource, CaptureState, CaptureStatus, EncoderKind, ResolutionPreset, TrackKind};
@@ -89,6 +90,7 @@ fn engine(clips_dir: &Path, ffmpeg: FfmpegPaths, change: impl FnOnce(&mut AppCon
     let mut config = AppConfig {
         clips_dir: clips_dir.to_path_buf(),
         toast_enabled: false,
+        sounds: SoundSettings { style: SoundStyle::Off, ..Default::default() },
         buffer_seconds: 10,
         capture_source: CaptureSource::Window {
             hwnd: 1,

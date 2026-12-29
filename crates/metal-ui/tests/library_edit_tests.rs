@@ -472,6 +472,7 @@ fn copying_and_showing_a_clip_say_what_is_muted_or_trimmed() {
             Ok(())
         },
         toast: |_, _, _, _, _| {},
+        play: |_, sound| OUTSIDE.lock().unwrap().push(format!("sound {sound:?}")),
     };
     app.jobs = JobQueue::new(app.secrets.clone(), desktop);
     let clip = app.clips[0].clone();

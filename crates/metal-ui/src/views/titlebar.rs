@@ -19,6 +19,7 @@ pub enum TitlebarAction {
     /// The capture menu was opened, so the list of windows has to be up to date.
     RefreshTargets,
     Capture(CaptureSource),
+    StartRecorder,
     BackToLibrary,
     /// The clip before (-1) or after (1) the open one.
     OtherClip(isize),
@@ -35,7 +36,7 @@ pub fn format_status_pill(
 ) -> (egui::Color32, String) {
     let clip_hotkey = if clip_hotkey.is_empty() { "No hotkey" } else { clip_hotkey };
     if !daemon_online {
-        return (TEXT_MUTED, "Daemon Offline • Local Library".to_string());
+        return (TEXT_MUTED, "Recorder is offline".to_string());
     }
 
     if !status.clip_hotkey_ok {
@@ -150,6 +151,7 @@ pub fn status_line(status: &CaptureStatus, daemon_online: bool, clip_hotkey: &st
 }
 
 const CAPTURE_MENU_W: f32 = 380.0;
+pub const START_RECORDER: &str = "Start Recorder";
 const WEBCAM_ON: &str = "Webcam is on";
 
 /// What the recorder is doing, and what it could capture.
@@ -180,6 +182,13 @@ pub fn show_status(ui: &mut Ui, recorder: Recorder, max_width: f32, menu_side: A
     popup_above_or_below_widget(ui, menu, &pill, menu_side, close, |ui| {
         ui.set_width(CAPTURE_MENU_W.min((screen.width() - 48.0).max(200.0)));
         ui.style_mut().wrap_mode = Some(TextWrapMode::Truncate);
+        if !daemon_online {
+            let start = Button::new(ButtonKind::Primary, START_RECORDER).width(ui.available_width());
+            if ui.add(start).clicked() {
+                action = TitlebarAction::StartRecorder;
+            }
+            ui.add_space(4.0);
+        }
         let mut picked = source.clone();
         ScrollArea::vertical().max_height((screen.height() - 160.0).min(500.0)).show(ui, |ui| {
             target_menu(ui, &mut picked, targets);
@@ -195,6 +204,7 @@ pub fn show_status(ui: &mut Ui, recorder: Recorder, max_width: f32, menu_side: A
                 "Windows blocks hotkeys while {app} runs as Administrator. \
                  Click to change source, or restart Metal TV as Administrator."
             ),
+            None if !daemon_online => "Start the recorder, or choose what to capture".to_string(),
             None => "Choose what to capture".to_string(),
         };
         pill.on_hover_text(tip);
@@ -329,7 +339,7 @@ pub fn show_titlebar(
 
     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
         let red = Color32::from_rgb(0xB4, 0x2B, 0x2B);
-        if ghost_icon_button(ui, VectorIcon::Close, 26.0, quiet, red, "Quit").clicked() {
+        if ghost_icon_button(ui, VectorIcon::Close, 26.0, quiet, red, "Close").clicked() {
             action = TitlebarAction::Close;
         }
         let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
