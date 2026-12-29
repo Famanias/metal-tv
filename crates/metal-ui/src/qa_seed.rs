@@ -1,6 +1,6 @@
 use crate::app::MetalApp;
 use crate::ipc_client::BackgroundDaemonClient;
-use chrono::{Duration, Utc};
+use chrono::{Duration, Local, Timelike, Utc};
 use metal_cloud::state::{AccountState, CloudClip, CloudState};
 use metal_core::library::FsLibraryStore;
 use metal_core::models::{
@@ -25,6 +25,9 @@ pub fn seed_qa_clips(dir: &Path) -> Result<Vec<ClipMetadata>, String> {
         ("Sekiro", "Isshin No-Hit Phase 3", 32.0, 12_400_000, false, [38, 66, 52]),
     ];
 
+    // The older ones are all from yesterday, so the page has the same headings at any hour.
+    let now = Utc::now();
+    let since_midnight = Duration::seconds(Local::now().num_seconds_from_midnight().into());
     let mut created = Vec::new();
     for (idx, (game, title, dur, size_bytes, is_session, accent)) in specs.into_iter().enumerate() {
         let game_dir = dir.join(game);
@@ -42,7 +45,7 @@ pub fn seed_qa_clips(dir: &Path) -> Result<Vec<ClipMetadata>, String> {
             id: format!("qa-clip-{}", idx + 1),
             title: title.to_string(),
             game: game.to_string(),
-            created_at: Utc::now() - Duration::hours((idx as i64) * 3),
+            created_at: if idx == 0 { now } else { now - since_midnight - Duration::hours(idx as i64 * 3) },
             duration_secs: dur,
             width: 1920,
             height: 1080,
