@@ -20,6 +20,8 @@ use chrono::Utc;
 use metal_cloud::state::CloudState;
 use metal_core::config::{voice_app_label, AppConfig, GameAudio};
 use metal_core::games::GameDetector;
+use crate::game_events::Sighting;
+use metal_core::highlights::{Game, GameEvent, Highlight, Highlighter};
 use metal_core::ipc::IpcResponse;
 use metal_core::library::FsLibraryStore;
 use metal_core::models::{
@@ -40,7 +42,7 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// Wait before trying again after capture fails, so a broken encoder isn't restarted nonstop.
@@ -128,6 +130,11 @@ pub struct Engine {
     recording: Option<Recording>,
     retry_at: Option<Instant>,
     saving: bool,
+    highlighter: Highlighter,
+    /// For the thread that looks for kills in the picture.
+    pub sighting: Arc<Mutex<Option<Sighting>>>,
+    /// Automatic clips of a replay that has ended since.
+    unsaved_highlights: Vec<SaveJob>,
     /// The recorder is closing, so nothing new is started.
     closing: bool,
     /// Names given out lately. A clip that's being saved has no file by its name yet.
@@ -155,6 +162,8 @@ pub struct SaveJob {
     config: AppConfig,
     ffmpeg: FfmpegPaths,
     cloud_state: Option<PathBuf>,
+    /// For an automatic clip: the part of the replay to save, and what happened in it.
+    highlight: Option<Highlight>,
 }
 
 enum SaveSource {
@@ -185,13 +194,16 @@ impl SaveJob {
 
     pub fn run(self) -> Result<ClipMetadata, String> {
         let is_recording = !self.is_replay();
-        let (what, saved) = if is_recording {
-            ("Recording", "Recording Saved")
-        } else {
-            ("Clip", "Clip Saved")
+        let highlight = self.highlight.as_ref().map(|h| format!("{} Saved", h.label));
+        let (what, saved) = match &highlight {
+            _ if is_recording => ("Recording", "Recording Saved"),
+            Some(title) => ("Clip", title.as_str()),
+            None => ("Clip", "Clip Saved"),
         };
         let config = self.config.clone();
-        let hotkey = if is_recording {
+        let hotkey = if highlight.is_some() {
+            "" // Nobody pressed one.
+        } else if is_recording {
             &config.record_hotkey
         } else {
             &config.clip_hotkey
@@ -222,7 +234,9 @@ impl SaveJob {
         let mut marks = Vec::new();
         let (size_bytes, frames) = match self.source {
             SaveSource::Replay(replay) => {
-                let saved = replay.flush_clip(&self.dest).map_err(|e| e.to_string())?;
+                let saved = replay
+                    .flush_part(&self.dest, self.highlight.map(|h| (h.from, h.to)))
+                    .map_err(|e| e.to_string())?;
                 marks = saved.marks;
                 (saved.size_bytes, saved.frames)
             }
@@ -397,6 +411,9 @@ impl Engine {
             recording: None,
             retry_at: None,
             saving: false,
+            highlighter: Highlighter::default(),
+            sighting: Arc::default(),
+            unsaved_highlights: Vec::new(),
             closing: false,
             given: VecDeque::new(),
             voice_pid: Arc::default(),
@@ -599,9 +616,89 @@ impl Engine {
             config: self.config.clone(),
             ffmpeg,
             cloud_state: self.cloud_state.clone(),
+            highlight: None,
         };
         self.saving = true;
         Ok(job)
+    }
+
+    /// A game reported something the player did. It's marked in the next clip and the recording, and
+    /// may become a clip of its own.
+    pub fn game_event(&mut self, event: &GameEvent) {
+        if !self.config.auto_clip.enabled {
+            return;
+        }
+        // The replay may be showing something else, such as another window.
+        let game = self.detector.lookup_exe(event.game.exe());
+        let shows_it = |source: &ResolvedSource| game == Some(self.game_for(source).as_str());
+        let replay = self.replay.as_ref().is_some_and(|r| shows_it(&r.source));
+        let recording = self.recording.as_ref().is_some_and(|r| shows_it(&r.source));
+        if !replay && !recording {
+            return;
+        }
+        let (moment, label) = (&event.moment, event.moment.label(event.game));
+        tracing::info!("{}: {label}", event.game.id());
+        if let Err(e) = self.add_event(moment.kind(), event.game.id(), &label) {
+            tracing::warn!("{label} not marked: {e}");
+        }
+        // A recording has the whole match already, so there it's only marked.
+        if replay && !recording {
+            self.highlighter.add(Instant::now(), event, &self.config.auto_clip);
+        }
+    }
+
+    /// Says which picture to look for kills in, if the captured game doesn't report them.
+    fn point_eyes(&self) {
+        let replay = self.replay.as_ref().map(|r| (&r.capture, &r.source));
+        let recording = self.recording.as_ref().map(|r| (&r.capture, &r.source));
+        let sighting = replay.or(recording).filter(|_| self.config.auto_clip.enabled).and_then(|(capture, source)| {
+            let shown = self.game_for(source);
+            let game = Game::SEEN
+                .into_iter()
+                .find(|g| self.detector.lookup_exe(g.exe()) == Some(shown.as_str()))?;
+            Some(Sighting { eyes: capture.session.eyes(), game })
+        });
+        *self.sighting.lock().unwrap() = sighting;
+    }
+
+    /// Automatic clips that are ready to be saved. These don't count as `saving`, so the clip hotkey
+    /// works meanwhile.
+    pub fn take_highlights(&mut self) -> Vec<SaveJob> {
+        let (config, secs) = (&self.config.auto_clip, self.config.buffer_seconds);
+        if let Some(clip) = self.highlighter.due(Instant::now(), config, secs) {
+            self.queue_highlight(clip);
+        }
+        std::mem::take(&mut self.unsaved_highlights)
+    }
+
+    /// The replay is about to go, and a clip that's waiting for its fight to end with it.
+    fn keep_highlight(&mut self) {
+        let (config, secs) = (&self.config.auto_clip, self.config.buffer_seconds);
+        if let Some(clip) = self.highlighter.take(config, secs) {
+            self.queue_highlight(clip);
+        }
+    }
+
+    fn queue_highlight(&mut self, clip: Highlight) {
+        let handle = self.replay.as_ref().and_then(|r| r.capture.session.replay_handle());
+        let (Some(replay), Some(ffmpeg)) = (handle, self.ffmpeg.clone()) else {
+            return;
+        };
+        let game = self
+            .detector
+            .lookup_exe(clip.game.exe())
+            .map_or_else(|| "Desktop".to_string(), str::to_string);
+        let dir = self.config.clips_dir.join(sanitize_filename_segment(&game));
+        let job = SaveJob {
+            source: SaveSource::Replay(replay),
+            dest: self.new_path(&dir, &format!("{game} {}", clip.label), "mp4"),
+            game,
+            config: self.config.clone(),
+            ffmpeg,
+            cloud_state: self.cloud_state.clone(),
+            highlight: Some(clip),
+        };
+        self.unsaved_highlights.push(job);
     }
 
     pub fn begin_gif(&mut self) -> Result<GifJob, String> {
@@ -696,6 +793,7 @@ impl Engine {
     }
 
     pub fn restart_replay(&mut self) {
+        self.keep_highlight();
         if let Some(old) = self.replay.take() {
             old.stop();
         }
@@ -813,6 +911,7 @@ impl Engine {
         }
         if let Some(log) = replay.capture.session.encoder_failure() {
             tracing::error!("Replay encoder stopped: {log}");
+            self.keep_highlight();
             if let Some(old) = self.replay.take() {
                 old.stop();
             }
@@ -869,6 +968,7 @@ impl Engine {
     pub fn tick(&mut self) -> Option<SaveJob> {
         self.watch_voice_app();
         self.maintain_replay();
+        self.point_eyes();
         self.sync_elevated_target();
         let ended = self.recording.as_ref().is_some_and(|r| {
             !r.capture.is_running() || r.file.failed()
@@ -913,6 +1013,7 @@ impl Engine {
     }
 
     pub fn stop_replay(&mut self) {
+        self.keep_highlight();
         if let Some(replay) = self.replay.take() {
             replay.stop();
         }
@@ -996,6 +1097,7 @@ impl Engine {
             config: self.config.clone(),
             ffmpeg,
             cloud_state: self.cloud_state.clone(),
+            highlight: None,
         })
     }
 }

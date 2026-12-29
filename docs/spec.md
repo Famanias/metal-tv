@@ -22,7 +22,7 @@
 ### Strictly Out of Scope for v1
 - AI agent support, watched outboxes, or scheduled auto-uploads
 - Cloud hosting, user accounts, databases, telemetry, ads, watermarks, paywalls, or "Pro" upsells
-- DLL / graphics API hook injection, VR/OpenXR/OpenVR, OCR/speech/game-event auto-clipping
+- DLL / graphics API hook injection, VR/OpenXR/OpenVR, OCR/speech/game-event auto-clipping (game events were added later: see [auto-clipping.md](auto-clipping.md))
 - Discord / per-app WASAPI audio isolation (deferred to v2; architecture keeps audio track list extensible)
 - Auto-updater
 

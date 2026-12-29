@@ -33,6 +33,7 @@ Never commit to `main`; it's merged only when the owner says so. The owner runs 
 - No injection, graphics or keyboard hooks, and no reading of game memory.
 - Never record the whole screen because a chosen window or game is missing.
 - Network requests are only made for an upload the user starts, for signing in to Google Drive and uploading to it, and for an update check they can turn off. While Google Drive isn't connected, neither program contacts Google. The app itself does so only while the user signs in.
+- Automatic clips only talk to games on this PC, over the interfaces that those games offer officially, or look at the picture that's being recorded anyway.
 - Secrets go in Windows Credential Manager, never in `config.toml` or a log. The address of an unfinished Drive upload works like a password too, but has to survive a restart, so it's in `cloud.json`. It and the user's email address are never logged.
 - The storage limit only deletes clips with `made_by_us`, and never favourites or the newest clip.
 
@@ -48,6 +49,11 @@ Never commit to `main`; it's merged only when the owner says so. The owner runs 
 - **Voice command** (`voice_clip.rs`, off by default): Windows' own speech recognition (SAPI) listens to the replay's `GatedMic` for "Metal, clip that", then does what the clip hotkey does. The `measure` test shows what changing its decoy phrases does.
   - It only understands an American accent, so players can teach it their own voice (Settings > Audio Tracks). `metal-core/voice_match.rs` then compares sound with sound (mel cepstra and dynamic time warping) and knows no words at all, and Windows' recognition isn't loaded. The app learns it with `Teacher` and saves `voice.json` beside the settings: numbers that describe the sound, from which no speech can be played. The recorder looks at that file's date once a second.
   - If listening fails, it's tried again after 15 seconds.
+- **Automatic clips** (off by default; background in [auto-clipping.md](auto-clipping.md)): `metal-core/highlights.rs` decides, `metal-daemon/game_events.rs` listens.
+  - Counter-Strike 2 and Dota 2 post their state to `127.0.0.1:31985`, because of a file that `install_configs` puts into their settings folders. League of Legends is asked at `127.0.0.1:2999` while its match runs. `ask_local_game` in `http.rs` is the only request that accepts any certificate, and it refuses every address but this PC.
+  - Valorant and Marvel Rivals report nothing, so `metal-core/sight.rs` looks for the player's kills in the recorded picture ten times a second: rows with a yellow frame in Valorant, and the KO banner starting over in Marvel Rivals. `Engine::point_eyes` says which capture to look at, and `watch_screen` does it. With NVENC, `next_glimpse` in `gpu_video.rs` takes the copy that the call before it started, so the video never waits.
+  - `Highlighter` waits 15 seconds after a kill (25 in Counter-Strike 2 and Valorant), so a fight is one clip. `Engine::take_highlights` hands out what's ready once a second. These saves don't set `saving`, so the clip hotkey isn't blocked by one. `ReplayHandle::flush_part` saves only that part of the replay.
+  - If the replay ends first, `keep_highlight` asks for the clip then. During a recording, kills are only marked.
 - **Recording**: writes `<clip>.recording`, remuxed to `.mp4` on stop. Leftovers are recovered when the recorder starts.
 - **Markers**: F10 goes to the recording and to the replay. The replay keeps its marks in `FragmentRingBuffer`, so they leave with their fragment and when the replay restarts. A clip's markers are counted back from when its newest fragment arrived.
 - **Edits** (`metal-core/edit.rs`): cuts, blur, volumes and trim are saved in `<clip>.mp4.edit.json`. The clip is never changed. While a clip is open, the current volumes and trim are in `ViewerState` (`tracks`, `trim_*`), so Undo leaves them alone; `edit_to_save` puts them in the saved form. They're saved when the mouse button is released, and `keep_edit` saves them however the clip is left.
@@ -114,6 +120,7 @@ Also run for real on this PC with everything merged: the recorder with a pretend
 
 ## Not checked yet
 
+- Automatic clips in a real match of any game. Valorant and Marvel Rivals were checked with one recording each (4 of 4 and 10 of 10 kills found), the others only with made-up reports. Looking at the picture on a real NVIDIA card, and the player's own death in Valorant, weren't checked at all.
 - A real game, including one running as administrator with push-to-talk and the HUD. Frame rate with the HUD on.
 - Real Discord or TeamSpeak audio, and a 30-minute session (the longest was 7 minutes).
 - The voice command with a real person. It has only heard Windows' computer voices.

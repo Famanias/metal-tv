@@ -1,5 +1,6 @@
 use crate::edit::write_whole;
 use crate::brand::{APPDATA_DIR_NAME, SAVE_DIR_NAME};
+use crate::highlights::AutoClipConfig;
 use crate::webcam::WebcamSpot;
 use crate::models::{CaptureSource, EncoderKind, ResolutionPreset};
 use crate::share::ShareConfig;
@@ -157,6 +158,8 @@ pub struct AppConfig {
     pub push_to_talk_key: String,
     /// Save a clip when the player says "Metal, clip that".
     pub voice_clip: bool,
+    /// Save a clip by itself when the game reports a multi-kill.
+    pub auto_clip: AutoClipConfig,
     pub hud_enabled: bool,
     pub hud_corner: ToastCorner,
     pub share: ShareConfig,
@@ -216,6 +219,7 @@ impl Default for AppConfig {
             push_to_talk: false,
             push_to_talk_key: String::new(),
             voice_clip: false,
+            auto_clip: AutoClipConfig::default(),
             hud_enabled: false,
             hud_corner: ToastCorner::TopLeft,
             share: ShareConfig::default(),

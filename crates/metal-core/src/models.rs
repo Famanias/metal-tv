@@ -416,6 +416,9 @@ pub struct CaptureStatus {
     /// Why the voice command can't listen, if it's on and can't.
     #[serde(default)]
     pub voice_clip_error: Option<String>,
+    /// Why automatic clips don't work, if they're on and don't.
+    #[serde(default)]
+    pub auto_clip_error: Option<String>,
     #[serde(default)]
     pub voice: VoiceStatus,
     #[serde(default)]
@@ -457,6 +460,7 @@ impl Default for CaptureStatus {
             mic: MicState::Off,
             mic_db: None,
             voice_clip_error: None,
+            auto_clip_error: None,
             voice: VoiceStatus::default(),
             drive: DriveStatus::default(),
             daemon_elevated: false,

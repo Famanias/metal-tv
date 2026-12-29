@@ -8,6 +8,7 @@ use metal_core::ipc::{IpcRequest, IpcResponse};
 use metal_core::models::{CaptureStatus, DriveActivity, DriveStatus, EncoderKind};
 use metal_core::sounds::{self, Sound};
 use metal_daemon::engine::{recover_recordings, notify, Engine, SaveJob};
+use metal_daemon::game_events::{watch_screen, GameEvents};
 use metal_daemon::hud::Hud;
 use metal_daemon::ipc_server::run_ipc_server;
 use metal_daemon::recorder::find_unfinished_recordings;
@@ -228,6 +229,18 @@ fn main() {
         hotkeys(&config),
     )));
 
+    let game_tx = ev_tx.clone();
+    let game_events = GameEvents::new(move |event| {
+        let _ = game_tx.send(DaemonEvent::Game(event));
+    });
+    game_events.configure(config.auto_clip.enabled);
+    let (sighting, sight_tx) = (Arc::clone(&state.lock().unwrap().sighting), ev_tx.clone());
+    std::thread::spawn(move || {
+        watch_screen(&sighting, &|event| {
+            let _ = sight_tx.send(DaemonEvent::Game(event));
+        })
+    });
+
     if let Some(paths) = recovery {
         let (dir, fps, tx) = (config.clips_dir.clone(), config.fps, ev_tx.clone());
         std::thread::spawn(move || {
@@ -352,9 +365,14 @@ fn main() {
                     st.finish_save(replay, error);
                     st.sync_state();
                 }
+                DaemonEvent::Game(event) => st.game_event(&event),
                 DaemonEvent::Tick => {
                     if let Some(job) = st.tick() {
                         save_in_background(job, &ev_tx_jobs);
+                    }
+                    for job in st.take_highlights() {
+                        // Not as a replay: that would end a save by hotkey that's still going on.
+                        in_background(false, &ev_tx_jobs, move || job.run().err());
                     }
                     if st.voice_clip.needs_restart() {
                         listen_for_command(&st, &ev_tx_jobs);
@@ -393,7 +411,11 @@ fn main() {
             },
             IpcRequest::GetStatus => {
                 drive = uploads.status().unwrap_or_else(|| drive.clone());
-                let status = CaptureStatus { drive: drive.clone(), ..st.current_status() };
+                let status = CaptureStatus {
+                    drive: drive.clone(),
+                    auto_clip_error: game_events.error(),
+                    ..st.current_status()
+                };
                 IpcResponse::Status { status: Box::new(status) }
             }
             IpcRequest::ListTargets => IpcResponse::Targets {
@@ -462,6 +484,7 @@ fn main() {
                 st.webcam.configure(&st.config);
                 listen_for_command(&st, &ev_tx_ipc);
                 hud.sync(&st.config);
+                game_events.configure(st.config.auto_clip.enabled);
                 uploads.tell(News::Settings(Box::new(st.config.clone())));
 
                 if encoder_changed {
@@ -499,7 +522,11 @@ fn main() {
             IpcRequest::Shutdown => {
                 uploads.ask_to_stop();
                 let job = st.shut_down();
+                let highlights = st.take_highlights();
                 drop(st);
+                for highlight in highlights {
+                    let _ = highlight.run();
+                }
                 if let Some(job) = job {
                     let _ = job.run();
                 }
