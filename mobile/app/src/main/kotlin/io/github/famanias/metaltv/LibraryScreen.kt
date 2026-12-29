@@ -87,7 +87,7 @@ private val Gap = 19.dp
 private val NarrowestCard = 270.dp
 
 private val FiltersSaver = listSaver<Filters, Any?>(
-    save = { listOf(it.query, it.game, it.collection, it.favorites) },
+    save = { listOf(it.query, it.game, it.album, it.favorites) },
     restore = { Filters(it[0] as String, it[1] as String?, it[2] as String?, it[3] as Boolean) },
 )
 
@@ -106,8 +106,8 @@ fun LibraryScreen(store: ClipStore, state: StoreState, onConnect: () -> Unit, on
     }
 
     val games = remember(state.clips) { gamesOf(state.clips) }
-    val collections = remember(state.clips) { collectionsOf(state.clips) }
-    val filters = saved.known(games, collections)
+    val albums = remember(state.clips) { albumsOf(state.clips) }
+    val filters = saved.known(games, albums)
     val shown = remember(state.clips, filters) { filterClips(state.clips, filters) }
     // The list stays at the clip that was on top. If that was the very first one, show what's new above it.
     // Not a LaunchedEffect: it has to be before the list is laid out again.
@@ -139,7 +139,7 @@ fun LibraryScreen(store: ClipStore, state: StoreState, onConnect: () -> Unit, on
             }
         }
         if (anyClips) {
-            FilterRow(filters, games, collections) { filter(it) }
+            FilterRow(filters, games, albums) { filter(it) }
             Notice(state, onConnect)
         }
         PullToRefreshBox(state.refreshing && anyClips, { store.refresh(byHand = true) }, Modifier.fillMaxSize()) {
@@ -207,10 +207,10 @@ private fun SearchHeader(query: String, typing: Boolean, onType: (String) -> Uni
 }
 
 @Composable
-private fun FilterRow(filters: Filters, games: List<String>, collections: List<String>, onChange: (Filters) -> Unit) {
+private fun FilterRow(filters: Filters, games: List<String>, albums: List<String>, onChange: (Filters) -> Unit) {
     val content = @Composable {
         Choice("All Games", games, filters.game) { onChange(filters.copy(game = it)) }
-        Choice("All Collections", collections, filters.collection) { onChange(filters.copy(collection = it)) }
+        Choice("All Albums", albums, filters.album) { onChange(filters.copy(album = it)) }
         Box(
             Modifier.chip(filters.favorites)
                 .toggleable(filters.favorites, role = Role.Checkbox) { onChange(filters.copy(favorites = it)) }

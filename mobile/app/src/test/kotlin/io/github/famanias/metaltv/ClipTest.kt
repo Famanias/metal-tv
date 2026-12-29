@@ -60,6 +60,14 @@ class ClipTest {
         val auto = clip.copy(details = clip.details!!.copy(title = "VALORANT_2026-12-23_07-34-00"))
         assertEquals("VALORANT", auto.heading)
         assertEquals("Today 07:34", auto.subline(now))
+        val kills = auto.copy(details = auto.details!!.copy(title = "VALORANT Triple Kill_2026-12-23_07-34-00"))
+        assertEquals("VALORANT Triple Kill", kills.heading)
+        assertEquals("Today 07:34", kills.subline(now))
+        // As the file name has it.
+        val replaced = kills.details!!.copy(game = "A: B", title = "A_ B Ace_2026-12-23_07-34-00")
+        assertEquals("A_ B Ace", kills.copy(details = replaced).heading)
+        // Another game whose name starts the same.
+        assertEquals("VAL", kills.copy(details = kills.details!!.copy(game = "VAL")).heading)
         assertEquals("x", clip.copy(details = null).heading)
     }
 }
