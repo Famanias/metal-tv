@@ -1,7 +1,7 @@
 //! What the editor saves beside a clip: which parts to keep, and what to hide. The clip itself is
 //! never changed; everything here is applied when a new file is made from it.
 
-use crate::models::{TrackKind, MIN_GAIN};
+use crate::models::{AudioTrack, TrackKind, MIN_GAIN};
 use serde::{Deserialize, Serialize};
 use std::io::{Error, ErrorKind, Write};
 use std::path::{Path, PathBuf};
@@ -155,6 +155,14 @@ impl EditList {
     pub fn silent(&self) -> Vec<TrackKind> {
         let silent = self.volumes.iter().filter(|v| v.muted || v.gain < MIN_GAIN);
         silent.map(|v| v.kind).collect()
+    }
+
+    /// The track at the volume saved for its kind, if there is one.
+    pub fn with_volume(&self, track: AudioTrack) -> AudioTrack {
+        match self.volumes.iter().find(|v| v.kind == track.kind) {
+            Some(saved) => AudioTrack { gain: saved.gain, muted: saved.muted, ..track },
+            None => track,
+        }
     }
 
     /// Follows a video that was renamed. True if this edit uses it.

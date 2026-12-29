@@ -18,6 +18,7 @@ use crate::webcam::{Webcam, WithWebcam};
 use crate::wgc::{CaptureTarget, SourceSize, WgcCapture};
 use chrono::Utc;
 use metal_cloud::state::CloudState;
+use crate::discord::NewClips;
 use metal_core::config::{voice_app_label, AppConfig, GameAudio};
 use metal_core::games::GameDetector;
 use crate::game_events::Sighting;
@@ -124,6 +125,8 @@ pub struct Engine {
     pub is_recording: Arc<AtomicBool>,
     /// `cloud.json`, which says what the storage limit has to leave alone.
     pub cloud_state: Option<PathBuf>,
+    /// Takes the clips that go to Discord by themselves.
+    pub discord: Option<NewClips>,
     replay: Option<Replay>,
     /// The game that a sound said is being captured, so starting over doesn't say it again.
     announced: Option<String>,
@@ -162,6 +165,7 @@ pub struct SaveJob {
     config: AppConfig,
     ffmpeg: FfmpegPaths,
     cloud_state: Option<PathBuf>,
+    discord: Option<NewClips>,
     /// For an automatic clip: the part of the replay to save, and what happened in it.
     highlight: Option<Highlight>,
 }
@@ -208,9 +212,13 @@ impl SaveJob {
         } else {
             &config.clip_hotkey
         };
+        let discord = self.discord.clone();
         let result = self.write();
         match &result {
             Ok(clip) => {
+                if let Some(discord) = discord {
+                    discord.add(clip);
+                }
                 tracing::info!(
                     "{saved}: {} ({} bytes)",
                     clip.file_path.display(),
@@ -404,6 +412,7 @@ impl Engine {
             voice_clip: Arc::default(),
             is_recording: Arc::default(),
             cloud_state: None,
+            discord: None,
             config,
             status,
             ffmpeg,
@@ -616,6 +625,7 @@ impl Engine {
             config: self.config.clone(),
             ffmpeg,
             cloud_state: self.cloud_state.clone(),
+            discord: self.discord.clone(),
             highlight: None,
         };
         self.saving = true;
@@ -696,6 +706,7 @@ impl Engine {
             config: self.config.clone(),
             ffmpeg,
             cloud_state: self.cloud_state.clone(),
+            discord: self.discord.clone(),
             highlight: Some(clip),
         };
         self.unsaved_highlights.push(job);
@@ -1097,6 +1108,7 @@ impl Engine {
             config: self.config.clone(),
             ffmpeg,
             cloud_state: self.cloud_state.clone(),
+            discord: self.discord.clone(),
             highlight: None,
         })
     }

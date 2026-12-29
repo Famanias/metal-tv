@@ -1,9 +1,11 @@
 //! The Sharing page in Settings.
 
 use crate::share::secrets::Secret;
-use crate::theme::TEXT_MUTED;
+use crate::theme::{STATUS_DANGER, TEXT_MUTED, TEXT_PRIMARY};
+use crate::views::drive_card::count_clips;
 use crate::views::settings::{card, text_field, SettingsAction, SettingsUiState};
-use crate::widgets::{form_row, hint, secondary_button, segmented, CONTROL_H};
+use crate::widgets::{form_row, hint, secondary_button, segmented, toggle_row, CONTROL_H};
+use metal_core::models::{DriveActivity, PostStatus};
 use egui::{Align, Margin, RichText, TextEdit, Ui};
 use metal_core::share::{ShareConfig, ShareService};
 
@@ -25,10 +27,36 @@ fn secret_field(ui: &mut Ui, label: &str, saved: bool, draft: &mut Secret) -> bo
     })
 }
 
+/// What the recorder is posting now, and what went wrong last.
+fn show_posts(ui: &mut Ui, posts: Option<&PostStatus>) {
+    let Some(posts) = posts else {
+        hint(ui, "The recorder isn't running, so nothing is posted now.");
+        return;
+    };
+    let text = match &posts.activity {
+        // Not saved yet.
+        DriveActivity::Off => return,
+        DriveActivity::Uploading { title, percent, .. } => format!("Posting {title} ({percent}%)"),
+        DriveActivity::Waiting { why } => format!("Waiting {}.", why.trim_end_matches('.')),
+        _ => "Everything is posted.".into(),
+    };
+    form_row(ui, "Posts", |ui| {
+        ui.add(egui::Label::new(RichText::new(text).color(TEXT_PRIMARY)).wrap());
+    });
+    if posts.left > 0 {
+        hint(ui, &format!("{} still to post.", count_clips(posts.left)));
+    }
+    if let Some(problem) = &posts.problem {
+        ui.label(RichText::new(format!("Last problem: {problem}")).size(12.0).color(STATUS_DANGER));
+    }
+}
+
 pub fn show_share_card(
     ui: &mut Ui,
     share: &mut ShareConfig,
     state: &mut SettingsUiState,
+    // `None` while the recorder isn't running.
+    posts: Option<&PostStatus>,
     action: &mut SettingsAction,
 ) {
     card(ui, "SHARING", |ui| {
@@ -53,6 +81,20 @@ pub fn show_share_card(
                 let remove = secret_field(ui, "Webhook URL", saved, draft);
                 hint(ui, "In Discord, open the channel's settings, then Integrations, Webhooks, Copy Webhook URL.");
                 hint(ui, "Files can be up to 20 MB. Links work for members of that server.");
+                toggle_row(ui, "Post New Clips by Themselves", &mut share.discord_new_clips);
+                hint(
+                    ui,
+                    "When on, every new clip goes to this channel once your game closes, automatic clips too. \
+                     Full recordings don't.",
+                );
+                hint(
+                    ui,
+                    "Until then you can still trim it, hide or mute parts of it, or delete it. Everyone in the \
+                     channel can watch what's posted.",
+                );
+                if share.discord_new_clips {
+                    show_posts(ui, posts);
+                }
                 remove
             }
             ShareService::S3 => {
@@ -83,7 +125,8 @@ pub fn show_share_card(
             *action = SettingsAction::RemoveShareSecret;
         }
         if share.service != ShareService::Off {
-            hint(ui, "Metal TV connects to it only when you upload. The key is kept in Windows Credential Manager.");
+            let when = if share.posts_new_clips() { "when it posts or you upload" } else { "when you upload" };
+            hint(ui, &format!("Metal TV connects to it only {when}. The key is kept in Windows Credential Manager."));
         }
     });
 }

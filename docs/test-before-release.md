@@ -416,6 +416,19 @@ Set the capture target to **Auto-Detect Active Game Window** first (see B1).
   3. Open the link on your phone. A Discord link only works for members of that server.
   - **Expect:** the clip plays.
 
+- [ ] **E5. New clips go to Discord by themselves.** Use a channel of your own.
+  1. In Settings > **Sharing**, pick **Discord**, paste the webhook URL, turn on **Post New Clips by Themselves**, and click **Save Settings**.
+  2. Start a game and save two clips with F8. If you can, get an automatic clip too.
+  - **Expect:** nothing is posted while the game is open. **Sharing** says it's waiting until the game closes, and how many clips are left.
+  3. Hide a part of one clip and mute its microphone. Delete the other clip. Close the game.
+  - **Expect:** within a minute or two, the remaining clips are in the channel, once each, with their titles. The part is hidden and the microphone can't be heard. The deleted clip isn't there.
+  4. Make a full recording.
+  - **Expect:** it isn't posted.
+  5. Delete the webhook in Discord and save another clip.
+  - **Expect:** one message that it wasn't posted, and the reason in **Sharing**. After you paste a new webhook and save, the clip is posted.
+  6. Turn the switch off, save the settings, and save a clip.
+  - **Expect:** it isn't posted.
+
 ## F. Installing
 
 How to make the installer is in [release.md](release.md).

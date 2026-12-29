@@ -308,3 +308,29 @@ fn the_sounds_can_be_picked_turned_down_and_turned_off_one_by_one() {
     page.click_text("Off");
     assert!(page.find("Turn All Off").is_none() && page.find("85%").is_none());
 }
+
+#[test]
+fn the_sharing_page_says_what_is_posted_to_discord() {
+    use metal_core::models::{CaptureStatus, DriveActivity, PostStatus};
+    use metal_core::share::ShareService;
+    let mut page = Page::open(SettingsSection::Share);
+    page.app.config.share.service = ShareService::Discord;
+    assert!(!page.app.config.share.discord_new_clips, "off by default");
+    scroll_to(&mut page, "Post New Clips by Themselves");
+    assert!(page.find("The recorder isn't running").is_none(), "nothing to say while it's off");
+
+    page.app.config.share.discord_new_clips = true;
+    scroll_to(&mut page, "nothing is posted now");
+    let discord = PostStatus {
+        activity: DriveActivity::Waiting { why: "until VALORANT closes".into() },
+        left: 2,
+        problem: Some("Couldn't find discord.com.".into()),
+    };
+    let status = CaptureStatus { discord, ..CaptureStatus::default() };
+    page.app.ipc = metal_ui::ipc_client::BackgroundDaemonClient::pretending(status);
+    scroll_to(&mut page, "Waiting until VALORANT closes.");
+    scroll_to(&mut page, "2 clips still to post.");
+    scroll_to(&mut page, "Last problem: Couldn't find discord.com.");
+    page.click_text("Save Settings");
+    assert!(page.saved().share.posts_new_clips());
+}

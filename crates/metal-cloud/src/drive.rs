@@ -237,7 +237,7 @@ fn describe_new(file: &NewFile) -> Value {
 pub(crate) fn lost(error: SendError) -> DriveError {
     match error {
         SendError::Cancelled => DriveError::Cancelled,
-        SendError::Failed(why) => DriveError::Later(why),
+        SendError::Failed(why) | SendError::Unconfirmed(why) => DriveError::Later(why),
     }
 }
 

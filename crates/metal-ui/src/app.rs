@@ -1836,9 +1836,6 @@ impl MetalApp {
                             if save_res.is_ok() && self.config_path == default_config_path() {
                                 save_res = set_launch_on_startup(self.config.launch_on_startup);
                             }
-                            self.ipc.send_async(IpcRequest::UpdateConfig {
-                                config: Box::new(self.config.clone()),
-                            });
                             self.reload_library();
                             let secret = std::mem::take(&mut self.settings_ui.secret_draft);
                             self.settings_are_settled();
@@ -1849,6 +1846,10 @@ impl MetalApp {
                             } else {
                                 self.secrets.save(service, &secret)
                             };
+                            // After the secret, because the recorder may post to Discord right away.
+                            self.ipc.send_async(IpcRequest::UpdateConfig {
+                                config: Box::new(self.config.clone()),
+                            });
                             self.refresh_share();
                             let saved = save_res.is_ok() && secret_res.is_ok();
                             self.play(if saved { Sound::SettingsSaved } else { Sound::Failed });

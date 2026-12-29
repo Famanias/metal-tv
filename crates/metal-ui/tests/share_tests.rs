@@ -103,7 +103,7 @@ fn send(share: &ShareConfig, secret: &Secret, file: &std::path::Path) -> Result<
         let text = format!("{e:?}");
         assert!(!text.contains(SECRET), "leaked: {text}");
         match e {
-            SendError::Failed(message) => message,
+            SendError::Failed(message) | SendError::Unconfirmed(message) => message,
             SendError::Cancelled => "cancelled".into(),
         }
     })

@@ -19,7 +19,15 @@ pub enum ShareService {
 pub struct ShareConfig {
     pub service: ShareService,
     pub http_url: String,
+    /// New clips are posted to Discord by themselves. Only counts while that's the service.
+    pub discord_new_clips: bool,
     pub s3: S3Config,
+}
+
+impl ShareConfig {
+    pub fn posts_new_clips(&self) -> bool {
+        self.service == ShareService::Discord && self.discord_new_clips
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]

@@ -329,11 +329,11 @@ pub enum ClipKind {
     Export,
 }
 
-/// What the upload to Google Drive is doing.
+/// What the uploads to Google Drive are doing, or the posts to Discord.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum DriveActivity {
-    /// Not connected.
+    /// Not connected, or turned off.
     #[default]
     Off,
     /// Connected, with nothing to do.
@@ -371,6 +371,17 @@ pub struct DriveStatus {
     pub used_bytes: Option<u64>,
     /// `None` if the account has no limit.
     pub limit_bytes: Option<u64>,
+}
+
+/// New clips that are posted to Discord by themselves.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PostStatus {
+    pub activity: DriveActivity,
+    /// Clips still to post, with the one in progress.
+    pub left: u32,
+    /// Why the last try failed. A whole sentence.
+    pub problem: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -423,6 +434,8 @@ pub struct CaptureStatus {
     pub voice: VoiceStatus,
     #[serde(default)]
     pub drive: DriveStatus,
+    #[serde(default)]
+    pub discord: PostStatus,
     /// Whether the recorder process itself is running as Administrator.
     #[serde(default)]
     pub daemon_elevated: bool,
@@ -463,6 +476,7 @@ impl Default for CaptureStatus {
             auto_clip_error: None,
             voice: VoiceStatus::default(),
             drive: DriveStatus::default(),
+            discord: PostStatus::default(),
             daemon_elevated: false,
             elevated_target: None,
         }
