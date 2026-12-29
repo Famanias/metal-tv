@@ -247,6 +247,14 @@ impl FsLibraryStore {
         Self::game_from_export_name(title).is_some()
     }
 
+    /// What a clip goes by: the user's title, or else the game with what happened in an automatic
+    /// clip, such as `VALORANT Triple Kill`. The date in a file name is shown elsewhere.
+    pub fn heading(clip: &ClipMetadata) -> &str {
+        let Some(name) = Self::game_from_export_name(&clip.title) else { return &clip.title };
+        let happened = name.strip_prefix(&*sanitize_filename_segment(&clip.game));
+        if happened.is_some_and(|rest| rest.starts_with(' ')) { name } else { &clip.game }
+    }
+
     fn collect_mp4s(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), StoreError> {
         if !dir.exists() {
             return Ok(());

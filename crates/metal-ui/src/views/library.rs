@@ -769,11 +769,6 @@ fn clicked_action(
     }
 }
 
-/// The file name says nothing the rest doesn't, so only the user's titles show.
-fn heading(clip: &ClipMetadata) -> &str {
-    if FsLibraryStore::is_auto_title(&clip.title) { &clip.game } else { &clip.title }
-}
-
 /// `Export` or `Session`. A clip needs no name.
 fn kind_name(clip: &ClipMetadata) -> Option<&'static str> {
     match FsLibraryStore::kind_of(clip) {
@@ -826,7 +821,7 @@ fn clip_card(
     ]);
     let duration = fit_text(ui, &duration, FontId::proportional(12.5), TEXT_PRIMARY, inner.width() * 0.6);
     let title_w = inner.width() - duration.size().x - 14.0;
-    let title = fit_poster(ui, heading(clip), &[25.0, 21.0, 18.0], TEXT_PRIMARY, title_w, 2);
+    let title = fit_poster(ui, FsLibraryStore::heading(clip), &[25.0, 21.0, 18.0], TEXT_PRIMARY, title_w, 2);
     // What's below the title only shows while the clip is looked at.
     let more = if t > 0.0 { 19.0 * t } else { 0.0 };
     let title_h = title.height();
@@ -927,11 +922,12 @@ fn clip_row(
     new_dot(ui, clip, &resp, Pos2::new(thumb.right() + 9.0, y - 10.0));
     let left = thumb.right() + 18.0;
     let text_w = (x - left - 12.0).max(40.0);
-    let title = fit_poster(ui, heading(clip), &[19.0], TEXT_PRIMARY, text_w, 1);
+    let title = fit_poster(ui, FsLibraryStore::heading(clip), &[19.0], TEXT_PRIMARY, text_w, 1);
     title.paint(ui.painter(), Pos2::new(left, y - 19.0));
+    let named_by_game = FsLibraryStore::is_auto_title(&clip.title) || clip.title == clip.game;
     let about = [
         kind_name(clip).unwrap_or_default().to_owned(),
-        if heading(clip) == clip.game { String::new() } else { clip.game.clone() },
+        if named_by_game { String::new() } else { clip.game.clone() },
         tags_text(clip),
     ];
     let font = FontId::proportional(12.5);
@@ -1016,7 +1012,7 @@ fn show_hero(
     let sizes = [1.0, 0.82, 0.66, 0.52].map(|part| (full * part).round());
     let room = y - rect.top() - TOP;
     let rows = if room > full * 2.2 { 2 } else { 1 };
-    let title = fit_poster(ui, heading(clip), &sizes, TEXT_PRIMARY, title_w, rows);
+    let title = fit_poster(ui, FsLibraryStore::heading(clip), &sizes, TEXT_PRIMARY, title_w, rows);
     let at = Pos2::new(inner.left(), y - title.height());
     title.paint(&p, at);
     if filter.selection.contains(clip) {

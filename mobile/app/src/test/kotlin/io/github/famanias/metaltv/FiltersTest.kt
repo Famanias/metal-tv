@@ -28,18 +28,18 @@ class FiltersTest {
 
     @Test fun filters_go_together_and_ignore_capitals() {
         assertEquals(listOf("new", "old"), ids(Filters(game = "valorant")))
-        assertEquals(listOf("new", "middle"), ids(Filters(collection = "CLUTCH")))
+        assertEquals(listOf("new", "middle"), ids(Filters(album = "CLUTCH")))
         assertEquals(listOf("new"), ids(Filters(favorites = true)))
         assertEquals(emptyList<String>(), ids(Filters(game = "Apex Legends", favorites = true)))
     }
 
     @Test fun lists_have_each_name_once() {
         assertEquals(listOf("Apex Legends", "Valorant"), gamesOf(clips))
-        assertEquals(listOf("clutch", "ranked"), collectionsOf(clips))
+        assertEquals(listOf("clutch", "ranked"), albumsOf(clips))
     }
 
     @Test fun what_no_longer_exists_stops_filtering() {
         val filters = Filters("a", "VALORANT", "gone", true)
-        assertEquals(Filters("a", "Valorant", null, true), filters.known(gamesOf(clips), collectionsOf(clips)))
+        assertEquals(Filters("a", "Valorant", null, true), filters.known(gamesOf(clips), albumsOf(clips)))
     }
 }

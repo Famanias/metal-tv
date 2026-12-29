@@ -207,7 +207,7 @@ class LibraryScreenTest {
         compose.shot("small")
         compose.onNodeWithText("All Games").performClick()
         compose.onNodeWithText("Counter-Strike 2 Community Servers").performClick()
-        compose.onNodeWithText("All Collections").performClick()
+        compose.onNodeWithText("All Albums").performClick()
         compose.onNodeWithText("Best of December").performClick()
         compose.shot("small-chosen")
     }

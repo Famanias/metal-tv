@@ -333,3 +333,17 @@ fn one_folder_that_cant_be_read_doesnt_empty_the_library() {
     let ids: Vec<_> = listed.unwrap().into_iter().map(|c| c.id).collect();
     assert_eq!(ids, ["clip"]);
 }
+
+#[test]
+fn an_automatic_clip_goes_by_what_happened_in_it() {
+    let heading = |game: &str, title: &str| {
+        let clip = ClipMetadata { game: game.into(), title: title.into(), ..ClipMetadata::default() };
+        FsLibraryStore::heading(&clip).to_string()
+    };
+    assert_eq!(heading("VALORANT", "VALORANT Triple Kill_2026-12-29_21-14-05"), "VALORANT Triple Kill");
+    assert_eq!(heading("A: B", "A_ B Ace_2026-12-29_21-14-05 (2)"), "A_ B Ace");
+    assert_eq!(heading("VALORANT", "VALORANT_2026-12-29_21-14-05"), "VALORANT");
+    // Another game whose name starts the same.
+    assert_eq!(heading("VAL", "VALORANT_2026-12-29_21-14-05"), "VAL");
+    assert_eq!(heading("VALORANT", "My best ace"), "My best ace");
+}

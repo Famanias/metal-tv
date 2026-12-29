@@ -24,20 +24,34 @@ data class Clip(
     val tags: List<String> get() = details?.tags.orEmpty()
     val favorite: Boolean get() = details?.favorite == true
 
-    /** The title, or the game if the PC made the title up from the file name. */
+    private val title: String get() = details?.title ?: fileName.removeSuffix(".mp4")
+
+    /** Without the date, or null if the title is the user's. */
+    private val autoName: String?
+        get() = AUTO_TITLE.matchEntire(title)?.groupValues?.get(1)?.takeIf { game.isNotEmpty() }
+
+    /**
+     * The title, or if the PC made it up from the file name, the game with what happened in an
+     * automatic clip: `VALORANT Triple Kill`. The same rule as `FsLibraryStore::heading` on the PC.
+     */
     val heading: String
         get() {
-            val title = details?.title ?: fileName.removeSuffix(".mp4")
-            return if (AUTO_TITLE.matches(title) && game.isNotEmpty()) game else title
+            val name = autoName ?: return title
+            return if (name.startsWith(game.replace(NOT_IN_FILES, "_") + " ")) name else game
         }
+
+    val headingHasGame: Boolean get() = autoName != null || heading == game
 }
 
-/** `<Game>_YYYY-MM-DD�`, the name a clip is saved with. */
-private val AUTO_TITLE = Regex(""".+_\d{4}-\d{2}-\d{2}.*""")
+/** `<Game>_YYYY-MM-DD…`, the name a clip is saved with. An automatic one has `<Game> <What happened>`. */
+private val AUTO_TITLE = Regex("""(.+?)_\d{4}-\d{2}-\d{2}.*""")
 
-/** `VALORANT • Today 15:34`. The game is left out if it's the heading already. */
+/** What the PC replaces in a file name. */
+private val NOT_IN_FILES = Regex("""[<>:"/\\|?*]""")
+
+/** `VALORANT • Today 15:34`. The game is left out if it's in the heading already. */
 fun Clip.subline(now: ZonedDateTime = ZonedDateTime.now()): String =
-    listOf(game.takeIf { it != heading }.orEmpty(), formatWhen(createdAt, now)).filter { it.isNotEmpty() }.joinToString(" • ")
+    listOf(if (headingHasGame) "" else game, formatWhen(createdAt, now)).filter { it.isNotEmpty() }.joinToString(" • ")
 
 fun formatDuration(seconds: Double): String {
     val total = Math.round(seconds.coerceAtLeast(0.0))

@@ -81,10 +81,9 @@ pub fn favorite_look(favorite: bool) -> (VectorIcon, &'static str) {
 fn title_field(ui: &mut Ui, clip: &ClipMetadata, draft: &mut String, room: f32) -> Option<String> {
     let id = egui::Id::new(CLIP_TITLE);
     let focused = ui.memory(|m| m.has_focus(id));
-    let unnamed = FsLibraryStore::is_auto_title(&clip.title);
     if !focused {
-        // A clip without a name of its own goes by its game until someone writes one.
-        draft.clone_from(if unnamed { &clip.game } else { &clip.title });
+        // A clip without a name of its own goes by its game, and what happened, until someone writes one.
+        FsLibraryStore::heading(clip).clone_into(draft);
     }
     let width = ui.available_width();
     // Two lines and everything below them fit without scrolling.
@@ -112,7 +111,7 @@ fn title_field(ui: &mut Ui, clip: &ClipMetadata, draft: &mut String, room: f32) 
         let line = field.rect.with_min_y(field.rect.bottom() + 5.0).with_max_y(field.rect.bottom() + 6.0);
         ui.painter().rect_filled(line, 0.0, TEXT_MUTED);
     }
-    if field.gained_focus() && unnamed {
+    if field.gained_focus() && FsLibraryStore::is_auto_title(&clip.title) {
         draft.clone_from(&clip.title);
     }
     if focused && ui.input(|i| i.key_pressed(Key::Enter)) {
