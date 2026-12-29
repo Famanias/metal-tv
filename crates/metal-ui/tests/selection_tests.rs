@@ -414,11 +414,13 @@ fn dragged_files_are_offered_as_a_list_of_files() {
 #[test]
 fn sorting_moves_clips_and_only_newest_has_the_big_picture() {
     let mut s = setup();
-    assert!(s.find("TODAY").is_some());
+    // The clips below the newest are at least three hours old, which can be yesterday.
+    let by_day = |s: &mut Setup| s.find("TODAY").or(s.find("YESTERDAY")).is_some();
+    assert!(by_day(&mut s));
     s.ctx.memory_mut(|m| m.open_popup(egui::Id::new(SORT_MENU)));
     s.click_text("Longest first");
     assert_eq!(s.app.filter.sort, SortBy::Longest);
-    assert!(s.find("TODAY").is_none());
+    assert!(!by_day(&mut s));
     s.frame(vec![]);
     let session = s.app.clips.iter().position(|c| c.is_full_recording).unwrap();
     assert!(s.card(session).y < 300.0, "the longest is first, right below the filters");
