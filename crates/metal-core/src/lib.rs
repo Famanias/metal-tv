@@ -11,6 +11,7 @@ pub mod library;
 pub mod models;
 pub mod sanitize;
 pub mod share;
+pub mod sounds;
 pub mod traits;
 pub mod webcam;
 pub mod voice_match;

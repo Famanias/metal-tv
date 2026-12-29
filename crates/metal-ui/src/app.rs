@@ -38,7 +38,7 @@ use crate::views::titlebar::{show_status, show_titlebar, Recorder, TitlebarActio
 use crate::views::update_bar::{show_update_bar, UpdateBarAction};
 use crate::views::viewer::{clip_picture, show_viewer, ViewerAction, ViewerState};
 use crate::win_shell::{
-    copy_text_to_clipboard, launch_elevated_self, open_url, pick_folder_dialog, pick_videos_dialog,
+    launch_elevated_self, open_url, pick_folder_dialog, pick_videos_dialog,
     reveal_in_explorer, spawn_sibling_daemon,
 };
 use crate::widgets::keys_are_free;
@@ -55,6 +55,7 @@ use metal_core::ipc::IpcRequest;
 use metal_core::library::{protected_bytes, FsLibraryStore};
 use metal_core::models::{CaptureStatus, ClipMetadata, ExportRequest, ExportTarget};
 use metal_core::share::ShareService;
+use metal_core::sounds::{Sound, SoundSettings};
 use metal_core::traits::LibraryStore;
 use metal_ffmpeg::animation::AnimationFormat;
 use metal_ffmpeg::discovery::discover_ffmpeg;
@@ -591,10 +592,12 @@ impl MetalApp {
         let said = match result {
             Ok(path) => {
                 self.saved_picture = Some((path, Instant::now()));
+                self.play(Sound::Screenshot);
                 "Picture saved in Screenshots"
             }
             Err(e) => {
                 self.notice = Some(format!("The picture couldn't be saved: {e}"));
+                self.play(Sound::Failed);
                 "The picture couldn't be saved"
             }
         };
@@ -755,7 +758,9 @@ impl MetalApp {
             LibraryAction::OpenClip(id) => self.open_clip_viewer(&id),
             LibraryAction::ToggleFavorite(id) => {
                 let on = self.clips.iter().any(|c| c.id == id && !c.favorite);
-                self.edit_clip(&id, ClipEdit::Favorite(on));
+                if self.edit_clip(&id, ClipEdit::Favorite(on)) && on {
+                    self.play(Sound::Favorite);
+                }
             }
             LibraryAction::Trim(id) => {
                 self.open_clip_viewer(&id);
@@ -937,6 +942,7 @@ impl MetalApp {
             library: self.config.clips_dir.clone(),
             then,
             toast: self.config.toast_enabled.then_some(self.config.toast_corner),
+            sounds: self.saved_config.sounds.clone(),
         });
     }
 
@@ -962,6 +968,10 @@ impl MetalApp {
             .err();
     }
 
+    fn play(&self, sound: Sound) {
+        (self.jobs.desktop.play)(&self.saved_config.sounds, sound);
+    }
+
     fn apply_job_action(&mut self, action: JobAction) {
         match action {
             JobAction::Cancel(id) => self.jobs.cancel(id),
@@ -970,7 +980,8 @@ impl MetalApp {
             JobAction::CopyLink(id) => {
                 let job = self.jobs.list().into_iter().find(|j| j.id == id);
                 if let Some(JobState::Done { link: Some(link), .. }) = job.map(|j| j.state) {
-                    self.notice = copy_text_to_clipboard(&link).err();
+                    self.notice = (self.jobs.desktop.copy_text)(&link).err();
+                    self.play(if self.notice.is_none() { Sound::Copied } else { Sound::Failed });
                 }
             }
             JobAction::ClearNotice => self.notice = None,
@@ -1038,6 +1049,7 @@ impl MetalApp {
         // takes to be hidden already.
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        self.play(Sound::Hidden);
         if !self.saved_config.tray_notice_shown {
             let (title, text) = ("Still running in the tray", "Right-click its icon to quit");
             (self.jobs.desktop.toast)(self.saved_config.toast_corner, title, text, "", false);
@@ -1116,6 +1128,7 @@ impl MetalApp {
                 library: self.config.clips_dir.clone(),
                 then: Then::Import,
                 toast: None,
+                sounds: self.saved_config.sounds.clone(),
             });
         }
     }
@@ -1744,7 +1757,10 @@ impl MetalApp {
                         }
                         match about {
                             Some(DetailsAction::Edit(edit)) => {
-                                self.edit_clip(&clip.id, edit);
+                                let favorite = edit == ClipEdit::Favorite(true);
+                                if self.edit_clip(&clip.id, edit) && favorite {
+                                    self.play(Sound::Favorite);
+                                }
                             }
                             Some(DetailsAction::Delete) => self.pending_delete = Some(clip.id.clone()),
                             None => {}
@@ -1799,6 +1815,10 @@ impl MetalApp {
                         SettingsAction::CheckForUpdates => self.updates.check_now(),
                         SettingsAction::InstallUpdate => self.updates.begin_install(),
                         SettingsAction::RestartAsAdmin => self.begin_elevated_restart(),
+                        SettingsAction::TrySound(sound) => {
+                            let all = SoundSettings { off: Vec::new(), ..self.config.sounds.clone() };
+                            (self.jobs.desktop.play)(&all, sound);
+                        }
                         SettingsAction::ShowShortcuts => self.show_shortcuts = true,
                         SettingsAction::SaveAndSync => {
                             let folder = self.settings_ui.folder_draft.take();
@@ -1830,6 +1850,8 @@ impl MetalApp {
                                 self.secrets.save(service, &secret)
                             };
                             self.refresh_share();
+                            let saved = save_res.is_ok() && secret_res.is_ok();
+                            self.play(if saved { Sound::SettingsSaved } else { Sound::Failed });
                             let problem = self.share_problem.as_ref();
                             self.settings_ui.feedback_message = Some(match (save_res, secret_res) {
                                 (Err(e), _) => format!("Failed to save settings: {e}"),

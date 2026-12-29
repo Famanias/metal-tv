@@ -70,6 +70,7 @@ fn nothing_is_requested_unless_an_upload_is_started() {
         recycle: |_| Err(std::io::Error::other("not in this test")),
         show_file: |_| Ok(()),
         toast: |_, _, _, _, _| {},
+        play: |_, _| {},
     };
     app.jobs = JobQueue::new(app.secrets.clone(), quiet);
     let ctx = egui::Context::default();

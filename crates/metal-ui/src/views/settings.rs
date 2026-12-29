@@ -11,6 +11,7 @@ use crate::theme::{
 use crate::views::drive_card::show_drive_card;
 use crate::views::ingame_settings::{show_hotkeys_card, show_hud_card, show_mic_card};
 use crate::views::share_settings::show_share_card;
+use crate::views::sound_settings::show_sounds_card;
 use crate::updates::{UpdateStatus, Updates};
 use crate::views::update_bar::install_button;
 use crate::views::webcam_card::show_webcam_card;
@@ -23,6 +24,7 @@ use egui::{vec2, Align, DragValue, FontId, Layout, Margin, Pos2, Rect, RichText,
 use metal_core::brand::APP_NAME;
 use metal_core::bitrate::estimate_size_mb;
 use metal_core::config::{voice_app_label, AppConfig, GameAudio, COMMON_VOICE_APPS, REPLAY_SECS};
+use metal_core::sounds::Sound;
 use metal_core::models::{
     CaptureSource, CaptureState, CaptureStatus, CaptureTargets, EncoderKind, ResolutionPreset,
     VoiceStatus, WindowTarget,
@@ -327,6 +329,8 @@ pub enum SettingsAction {
     InstallUpdate,
     RestartAsAdmin,
     ShowShortcuts,
+    /// Play one, also if it's turned off, so the user hears what they pick.
+    TrySound(Sound),
 }
 
 const CONTENT_MAX_W: f32 = 980.0;
@@ -462,6 +466,8 @@ pub fn show_settings(
                     });
                     ui.add_space(CARD_GAP);
                     show_hud_card(ui, config);
+                    ui.add_space(CARD_GAP);
+                    show_sounds_card(ui, &mut config.sounds, &mut action);
                 }
                 SettingsSection::Hotkeys => {
                     if show_hotkeys_card(

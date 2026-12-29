@@ -8,7 +8,7 @@ use crate::theme::{
 use crate::views::elevation_bar::restart_as_admin_button;
 use crate::views::titlebar::status_line;
 use crate::widgets::{
-    fit_text, form_row, hint, paint_text_left, secondary_button, segmented, status_pill, toggle_row,
+    fit_text, form_row, hint, paint_text_left, secondary_button, segmented, slider, status_pill, toggle_row,
     CONTROL_H,
 };
 use egui::text::{CCursor, CCursorRange};
@@ -192,20 +192,7 @@ pub fn show_mic_card(
         toggle_row(ui, "Noise Gate", &mut config.noise_gate);
         if config.noise_gate {
             form_row(ui, "Threshold", |ui| {
-                ui.spacing_mut().slider_width = GATE_W;
-                ui.visuals_mut().selection.bg_fill = TEXT_PRIMARY;
-                let slider = ui.add(
-                    egui::Slider::new(&mut config.noise_gate_db, GATE_DB)
-                        .show_value(false)
-                        .trailing_fill(true),
-                );
-                // egui fills the knob with the rail colour; cover it, as the viewer does.
-                let range = slider.rect.x_range().shrink(slider.rect.height() / 2.5);
-                let (min, max) = (*GATE_DB.start() as f32, *GATE_DB.end() as f32);
-                let x = egui::remap_clamp(config.noise_gate_db as f32, min..=max, range);
-                let r = if slider.has_focus() || slider.hovered() { 8.5 } else { 7.5 };
-                let center = Pos2::new(x, slider.rect.center().y);
-                ui.painter().circle_filled(center, r, TEXT_PRIMARY);
+                slider(ui, &mut config.noise_gate_db, GATE_DB, GATE_W);
                 ui.label(format!("{} dB", config.noise_gate_db));
             });
             form_row(ui, "Your Level", |ui| {

@@ -11,6 +11,7 @@ use crate::views::drive_card::count_clips;
 use crate::widgets::{primary_button, CONTROL_H};
 use egui::{vec2, Align2, Id, Key, Margin, Modifiers, Order, Stroke};
 use metal_core::edit::EditList;
+use metal_core::sounds::Sound;
 use metal_core::library::FsLibraryStore;
 use metal_core::models::ClipMetadata;
 use metal_core::traits::LibraryStore;
@@ -76,7 +77,9 @@ impl MetalApp {
             GroupAction::Favorite => {
                 let on = !clips.iter().all(|c| c.favorite);
                 let changed: Vec<_> = clips.into_iter().filter(|c| c.favorite != on).collect();
-                self.edit_clips(&changed, &ClipEdit::Favorite(on));
+                if self.edit_clips(&changed, &ClipEdit::Favorite(on)) && on {
+                    self.play(Sound::Favorite);
+                }
             }
             GroupAction::AddToAlbum => self.ask_for_album(&clips),
             GroupAction::Delete => self.ask_delete_selected = true,
@@ -150,8 +153,14 @@ impl MetalApp {
             return;
         }
         match (self.jobs.desktop.copy_files)(&files) {
-            Err(e) => self.notice = Some(e),
-            Ok(()) => self.message = Some(Message::new(format!("{} copied", count_clips(files.len() as u32)))),
+            Err(e) => {
+                self.notice = Some(e);
+                self.play(Sound::Failed);
+            }
+            Ok(()) => {
+                self.message = Some(Message::new(format!("{} copied", count_clips(files.len() as u32))));
+                self.play(Sound::Copied);
+            }
         }
     }
 
@@ -217,6 +226,7 @@ impl MetalApp {
             });
         }
         self.message = None;
+        self.play(if failed == 0 { Sound::Deleted } else { Sound::Failed });
         if gone == 0 {
             return;
         }
@@ -244,6 +254,7 @@ impl MetalApp {
                 _ => format!("{} of {all} clips couldn't be put back: {why}.", failed.len()),
             });
         }
+        self.play(if failed.is_empty() { Sound::PutBack } else { Sound::Failed });
         if failed.len() < all {
             let back = count_clips((all - failed.len()) as u32);
             self.message = Some(Message::new(format!("{back} put back")));

@@ -288,6 +288,18 @@ Set the capture target to **Auto-Detect Active Game Window** first (see B1).
   3. Turn it on again and save. Then quit from the tray.
   - **Expect:** the light goes off.
 
+- [ ] **C16. The sounds**
+  1. In Settings > **Sound** > **App Sounds**, click each style, then the play button of a few sounds.
+  - **Expect:** you hear each one, and the three styles sound different.
+  2. Drag the **Volume** slider, click the crossed-out speaker, then the full speaker.
+  - **Expect:** a sample at the new volume when you let go, 0% without a sound, then 100% and a loud one.
+  3. Click **Turn All Off**, turn on **Bookmark Added** only, and save. In a game, press F10, then F7.
+  - **Expect:** a sound for the bookmark, none for the screenshot.
+  4. Click **Turn All On** and save. In a game, press F8, F9, F9 and F7.
+  - **Expect:** a sound for each: clip saved, recording started, recording stopped then saved, screenshot.
+  5. Open the clip with **Game Audio** on **Only the Game**.
+  - **Expect:** Metal TV's sounds aren't in it.
+
 ## D. Editing
 
 - [ ] **D1. Simple trim**

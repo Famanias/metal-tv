@@ -6,6 +6,7 @@ Thumbs.db
 *.mp4
 *.mkv
 *.wav
+!/crates/metal-core/assets/sounds/*.wav
 *.tmp
 .orca-pipeline/
 

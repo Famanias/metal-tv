@@ -6,7 +6,8 @@ use metal_core::games::GameDetector;
 use metal_core::hotkeys::HotkeyAction;
 use metal_core::ipc::{IpcRequest, IpcResponse};
 use metal_core::models::{CaptureStatus, DriveActivity, DriveStatus, EncoderKind};
-use metal_daemon::engine::{recover_recordings, spawn_toast, Engine, SaveJob};
+use metal_core::sounds::{self, Sound};
+use metal_daemon::engine::{recover_recordings, notify, Engine, SaveJob};
 use metal_daemon::hud::Hud;
 use metal_daemon::ipc_server::run_ipc_server;
 use metal_daemon::recorder::find_unfinished_recordings;
@@ -275,11 +276,11 @@ fn main() {
                                 None => "Marked for your next clip".to_string(),
                             };
                             tracing::info!("{detail}");
-                            spawn_toast(&st.config, "Bookmark Added", &detail, key, false);
+                            notify(&st.config, Sound::Bookmark, "Bookmark Added", &detail, key);
                         }
                         Err(e) => {
                             tracing::info!("Bookmark not added: {e}");
-                            spawn_toast(&st.config, "Nothing to Bookmark", &e, key, true);
+                            notify(&st.config, Sound::Failed, "Nothing to Bookmark", &e, key);
                         }
                     }
                 }
@@ -290,7 +291,7 @@ fn main() {
                     Err(e) => {
                         tracing::error!("Screenshot not saved: {e}");
                         let key = &st.config.screenshot_hotkey;
-                        spawn_toast(&st.config, "Screenshot Not Saved", &e, key, true);
+                        notify(&st.config, Sound::Failed, "Screenshot Not Saved", &e, key);
                     }
                 },
                 DaemonEvent::Hotkey(HotkeyAction::SaveGif) => {
@@ -303,7 +304,7 @@ fn main() {
                         Err(e) => {
                             tracing::error!("GIF not saved: {e}");
                             let key = &st.config.gif_hotkey;
-                            spawn_toast(&st.config, "GIF Not Saved", &e, key, true);
+                            notify(&st.config, Sound::Failed, "GIF Not Saved", &e, key);
                         }
                     }
                 }
@@ -314,12 +315,15 @@ fn main() {
                     if st.is_saving() {
                         continue;
                     }
+                    if let DaemonEvent::VoiceClip = ev {
+                        sounds::play(&st.config.sounds, Sound::VoiceHeard);
+                    }
                     match st.begin_save(None) {
                         Ok(job) => save_in_background(job, &ev_tx_jobs),
                         Err(e) => {
                             tracing::error!("Clip not saved: {e}");
                             let key = &st.config.clip_hotkey;
-                            spawn_toast(&st.config, "Clip Not Saved", &e, key, true);
+                            notify(&st.config, Sound::Failed, "Clip Not Saved", &e, key);
                         }
                     }
                 }
@@ -330,19 +334,19 @@ fn main() {
                     } else if let Err(e) = st.start_recording(None) {
                         tracing::error!("Recording didn't start: {e}");
                         let key = &st.config.record_hotkey;
-                        spawn_toast(&st.config, "Recording Didn't Start", &e, key, true);
+                        notify(&st.config, Sound::Failed, "Recording Didn't Start", &e, key);
                     }
                 }
                 DaemonEvent::Hotkey(HotkeyAction::ToggleWebcam) => {
                     let on = st.webcam.toggle_pause();
-                    let (title, detail) = match on {
-                        Some(true) => ("Webcam On", "Your webcam is recorded again"),
-                        Some(false) => ("Webcam Off", "Your webcam isn't recorded"),
-                        None => ("Webcam Is Off", "Turn it on in Settings first"),
+                    let (sound, title, detail) = match on {
+                        Some(true) => (Sound::WebcamOn, "Webcam On", "Your webcam is recorded again"),
+                        Some(false) => (Sound::WebcamOff, "Webcam Off", "Your webcam isn't recorded"),
+                        None => (Sound::Failed, "Webcam Is Off", "Turn it on in Settings first"),
                     };
                     tracing::info!("{title}");
                     let key = &st.config.webcam_hotkey;
-                    spawn_toast(&st.config, title, detail, key, on.is_none());
+                    notify(&st.config, sound, title, detail, key);
                 }
                 DaemonEvent::SaveFinished { replay, error } => {
                     st.finish_save(replay, error);

@@ -2,10 +2,12 @@
 
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, Theme};
 use metal_core::config::AppConfig;
+use metal_core::sounds::{Sound, SoundSettings, SoundStyle};
 use metal_ui::app::{ActiveRoute, MetalApp};
 use metal_ui::theme::{apply_theme, BG_CONTROL};
 use metal_ui::views::library::SORT_MENU;
 use metal_ui::views::settings::SettingsSection;
+use std::sync::Mutex;
 use tempfile::{tempdir, TempDir};
 
 struct Page {
@@ -213,4 +215,96 @@ fn the_sort_menu_of_a_single_clip_stays_in_the_window() {
     page.frame(vec![]);
     let last = page.find("By game").expect("the last choice is cut off");
     assert!(last.y < 720.0, "{last:?}");
+}
+
+fn wheel(page: &mut Page, by: f32) {
+    let (unit, modifiers) = (egui::MouseWheelUnit::Point, Modifiers::NONE);
+    let delta = egui::vec2(0.0, by);
+    page.frame(vec![Event::PointerMoved(screen().center()), Event::MouseWheel { unit, delta, modifiers }]);
+}
+
+/// Scrolls down until `text` is in the middle half of the window.
+fn scroll_to(page: &mut Page, text: &str) -> Pos2 {
+    for _ in 0..400 {
+        let at = page.find(text);
+        match at.filter(|at| (180.0..540.0).contains(&at.y)) {
+            // Scrolling goes on for a few frames.
+            Some(_) if page.find(text) == at => return at.unwrap(),
+            Some(_) => {}
+            None => wheel(page, -40.0),
+        }
+    }
+    panic!("{text} isn't on the page");
+}
+
+#[test]
+fn the_sounds_can_be_picked_turned_down_and_turned_off_one_by_one() {
+    static PLAYED: Mutex<Vec<(SoundSettings, Sound)>> = Mutex::new(Vec::new());
+    let mut page = Page::open(SettingsSection::AudioTracks);
+    page.app.jobs.desktop.play = |settings, sound| PLAYED.lock().unwrap().push((settings.clone(), sound));
+    let played = || std::mem::take(&mut *PLAYED.lock().unwrap());
+    let with = |style, volume, off: &[Sound]| SoundSettings { style, volume, off: off.to_vec() };
+
+    scroll_to(&mut page, "Arcade");
+    for (name, style) in [("Arcade", SoundStyle::Arcade), ("Soft", SoundStyle::Soft)] {
+        page.click_text(name);
+        assert_eq!(page.app.config.sounds.style, style);
+        assert_eq!(played(), [(with(style, 85, &[]), Sound::Saved)]);
+    }
+
+    // From the right: how loud, the full button, the slider, the mute button.
+    let percent = page.find("85%").expect("no volume");
+    let at = |left: f32| percent - egui::vec2(left, 0.0);
+    page.click(at(48.0));
+    assert_eq!((page.app.config.sounds.volume, played().len()), (100, 1));
+    let button = |pos, pressed| {
+        let (button, modifiers) = (PointerButton::Primary, Modifiers::NONE);
+        Event::PointerButton { pos, button, pressed, modifiers }
+    };
+    page.frame(vec![Event::PointerMoved(at(90.0))]);
+    page.frame(vec![button(at(90.0), true)]);
+    page.frame(vec![Event::PointerMoved(at(190.0))]);
+    assert_eq!(played(), [], "not while it's dragged");
+    page.frame(vec![button(at(190.0), false)]);
+    let volume = page.app.config.sounds.volume;
+    assert!((5..60).contains(&volume), "{volume}");
+    assert_eq!(played(), [(with(SoundStyle::Soft, volume, &[]), Sound::Saved)]);
+    // A click on the slider.
+    page.click(at(110.0));
+    assert!(page.app.config.sounds.volume > volume);
+    assert_eq!(played().len(), 1);
+    page.click(at(276.0));
+    assert_eq!((page.app.config.sounds.volume, played().len()), (0, 0));
+    page.click(at(48.0));
+    played();
+
+    // Only one of them on.
+    page.click_text("Turn All Off");
+    assert_eq!(page.app.config.sounds.off.len(), 20);
+    let row = scroll_to(&mut page, "Bookmark Added");
+    let right = page.find("Turn All Off").unwrap().x;
+    let switch = egui::pos2(right + 20.0, row.y);
+    page.click(switch);
+    let off = page.app.config.sounds.off.clone();
+    assert!(off.len() == 19 && !off.contains(&Sound::Bookmark), "{off:?}");
+    let all = with(SoundStyle::Soft, 100, &[]);
+    assert_eq!(played(), [(all.clone(), Sound::Bookmark)]);
+    page.click(switch);
+    assert_eq!((page.app.config.sounds.off.len(), played().len()), (20, 0));
+    // One that's off can still be listened to here.
+    page.click(switch - egui::vec2(42.0, 0.0));
+    assert_eq!(played(), [(all, Sound::Bookmark)]);
+    assert_eq!(page.app.config.sounds.off.len(), 20);
+    page.click(switch);
+    played();
+
+    page.click_text("Save Settings");
+    assert_eq!(page.saved().sounds, with(SoundStyle::Soft, 100, &off));
+    assert_eq!(played(), [(with(SoundStyle::Soft, 100, &off), Sound::SettingsSaved)]);
+    for _ in 0..200 {
+        wheel(&mut page, 40.0);
+    }
+    scroll_to(&mut page, "Arcade");
+    page.click_text("Off");
+    assert!(page.find("Turn All Off").is_none() && page.find("85%").is_none());
 }

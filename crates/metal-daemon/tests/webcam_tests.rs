@@ -1,5 +1,6 @@
 //! Draws a pretend webcam onto a pretend screen, so no real camera is ever opened.
 
+use metal_core::sounds::{SoundSettings, SoundStyle};
 use metal_core::config::AppConfig;
 use metal_core::models::{CaptureStatus, EncoderKind, ResolutionPreset, WebcamStatus};
 use metal_core::traits::CaptureBackend;
@@ -79,7 +80,7 @@ impl CaptureBackend for Screen {
 }
 
 fn webcam(change: impl FnOnce(&mut AppConfig)) -> (Arc<Webcam>, Arc<Desk>, AppConfig) {
-    let mut config = AppConfig { webcam_enabled: true, toast_enabled: false, ..AppConfig::default() };
+    let mut config = AppConfig { webcam_enabled: true, toast_enabled: false, sounds: SoundSettings { style: SoundStyle::Off, ..Default::default() }, ..AppConfig::default() };
     change(&mut config);
     let desk = Arc::new(Desk::default());
     let seen = Arc::clone(&desk);

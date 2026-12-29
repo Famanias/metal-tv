@@ -3,6 +3,7 @@ use crate::brand::{APPDATA_DIR_NAME, SAVE_DIR_NAME};
 use crate::webcam::WebcamSpot;
 use crate::models::{CaptureSource, EncoderKind, ResolutionPreset};
 use crate::share::ShareConfig;
+use crate::sounds::SoundSettings;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -136,6 +137,7 @@ pub struct AppConfig {
     pub auto_capture_games: bool,
     pub toast_enabled: bool,
     pub toast_corner: ToastCorner,
+    pub sounds: SoundSettings,
     pub storage_cap_gb: Option<u32>,
     pub custom_game_exes: HashMap<String, String>,
     pub launch_on_startup: bool,
@@ -198,6 +200,7 @@ impl Default for AppConfig {
             auto_capture_games: true,
             toast_enabled: true,
             toast_corner: ToastCorner::TopRight,
+            sounds: SoundSettings::default(),
             storage_cap_gb: Some(50),
             custom_game_exes: HashMap::new(),
             launch_on_startup: false,

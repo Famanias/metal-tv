@@ -1,6 +1,7 @@
 //! Speaks to the voice command with Windows' own computer voices. Everything is in memory: no
 //! microphone and no speakers.
 
+use metal_core::sounds::{SoundSettings, SoundStyle};
 use metal_core::config::AppConfig;
 use metal_core::models::{CaptureStatus, EncoderKind, ResolutionPreset, TrackKind};
 use metal_core::traits::{AudioBackend, CaptureBackend};
@@ -80,6 +81,7 @@ fn config(change: impl FnOnce(&mut AppConfig)) -> AppConfig {
     let mut config = AppConfig {
         voice_clip: true,
         toast_enabled: false,
+        sounds: SoundSettings { style: SoundStyle::Off, ..Default::default() },
         ..AppConfig::default()
     };
     change(&mut config);

@@ -1,5 +1,6 @@
-use crate::engine::spawn_toast;
+use crate::engine::notify;
 use metal_core::config::AppConfig;
+use metal_core::sounds::Sound;
 pub use metal_core::library::SCREENSHOTS_DIR;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -31,11 +32,11 @@ impl Screenshot {
                     "{}×{} • {}",
                     self.frame.width, self.frame.height, self.game
                 );
-                spawn_toast(&self.config, "Screenshot Saved", &detail, key, false);
+                notify(&self.config, Sound::Screenshot, "Screenshot Saved", &detail, key);
             }
             Err(e) => {
                 tracing::error!("Screenshot not saved: {e}");
-                spawn_toast(&self.config, "Screenshot Not Saved", e, key, true);
+                notify(&self.config, Sound::Failed, "Screenshot Not Saved", e, key);
             }
         }
         result.map(|()| self.dest)

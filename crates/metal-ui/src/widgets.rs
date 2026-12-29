@@ -11,6 +11,7 @@ use egui::{
     Response, RichText, Sense, Shape, Stroke, StrokeKind, TextureHandle, Ui, UiBuilder, WidgetInfo,
     WidgetType,
 };
+use std::ops::RangeInclusive;
 use std::sync::Arc;
 
 pub const CONTROL_H: f32 = 30.0;
@@ -510,6 +511,20 @@ pub fn form_row<R>(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui) -> R) -> 
     paint_text_left(ui, name, row.left(), row.center().y);
     ui.allocate_rect(row.with_max_y(used.bottom().max(row.bottom())), Sense::hover());
     result
+}
+
+/// A white slider for a settings row.
+pub fn slider<T: egui::emath::Numeric>(ui: &mut Ui, value: &mut T, range: RangeInclusive<T>, width: f32) -> Response {
+    ui.spacing_mut().slider_width = width;
+    ui.visuals_mut().selection.bg_fill = TEXT_PRIMARY;
+    let slider = ui.add(egui::Slider::new(value, range.clone()).show_value(false).trailing_fill(true));
+    // egui fills the knob with the rail colour; cover it, as the viewer does.
+    let rail = slider.rect.x_range().shrink(slider.rect.height() / 2.5);
+    let (min, max) = (range.start().to_f64() as f32, range.end().to_f64() as f32);
+    let x = egui::remap_clamp(value.to_f64() as f32, min..=max, rail);
+    let r = if slider.has_focus() || slider.hovered() { 8.5 } else { 7.5 };
+    ui.painter().circle_filled(pos2(x, slider.rect.center().y), r, TEXT_PRIMARY);
+    slider
 }
 
 /// A settings row whose only control is a switch.

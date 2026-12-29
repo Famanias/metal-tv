@@ -16,6 +16,7 @@ use metal_core::library::FsLibraryStore;
 use metal_core::models::{AudioTrack, ClipMetadata, EncoderKind, ExportRequest, TrackKind};
 use metal_core::sanitize::resolve_unique_path;
 use metal_core::share::ShareConfig;
+use metal_core::sounds::{self, Sound, SoundSettings};
 use metal_core::traits::LibraryStore;
 use metal_ffmpeg::animation::{render_edit_animation, AnimationFormat};
 use metal_ffmpeg::discovery::discover_ffmpeg;
@@ -55,6 +56,7 @@ pub struct ExportJob {
     pub then: Then,
     /// Where to announce an upload, or `None` to stay quiet.
     pub toast: Option<ToastCorner>,
+    pub sounds: SoundSettings,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -133,6 +135,7 @@ pub struct Desktop {
     pub show_file: fn(&Path) -> Result<(), String>,
     /// Corner, title, subtitle, key to press next, whether it failed.
     pub toast: fn(ToastCorner, &str, &str, &str, bool),
+    pub play: fn(&SoundSettings, Sound),
 }
 
 impl Default for Desktop {
@@ -145,6 +148,7 @@ impl Default for Desktop {
             recycle,
             show_file: reveal_in_explorer,
             toast: show_toast,
+            play: sounds::play,
         }
     }
 }
@@ -319,6 +323,19 @@ impl JobQueue {
                 JobState::Failed(why) => (self.desktop.toast)(corner, "Upload failed", why, "", true),
                 _ => {}
             }
+        }
+        // Several in a row only say once that they're done.
+        let more = self.lock().jobs.iter().any(|j| j.state == JobState::Waiting);
+        let sound = match (&state, &work.then) {
+            (JobState::Failed(_), _) => Some(Sound::Failed),
+            (JobState::Done { .. }, _) if more => None,
+            (JobState::Done { .. }, Then::Share(_)) => Some(Sound::Uploaded),
+            (JobState::Done { .. }, Then::Import) => Some(Sound::Imported),
+            (JobState::Done { .. }, _) => Some(Sound::Finished),
+            _ => None,
+        };
+        if let Some(sound) = sound {
+            (self.desktop.play)(&work.sounds, sound);
         }
         self.with_job(id, |job| {
             job.state = state;

@@ -27,6 +27,7 @@ use metal_core::models::{
     ResolutionPreset, SessionEvent, TrackKind, VoiceStatus,
 };
 use metal_core::traits::AudioBackend;
+use metal_core::sounds::{self, Sound};
 use metal_core::sanitize::{build_clip_filename, resolve_unique_path, sanitize_filename_segment};
 use metal_core::traits::LibraryStore;
 use metal_ffmpeg::animation::{animate_last, AnimationFormat, MAX_ANIMATION_SECS};
@@ -122,6 +123,8 @@ pub struct Engine {
     /// `cloud.json`, which says what the storage limit has to leave alone.
     pub cloud_state: Option<PathBuf>,
     replay: Option<Replay>,
+    /// The game that a sound said is being captured, so starting over doesn't say it again.
+    announced: Option<String>,
     recording: Option<Recording>,
     retry_at: Option<Instant>,
     saving: bool,
@@ -203,11 +206,11 @@ impl SaveJob {
                 );
                 let secs = clip.duration_secs as u64;
                 let detail = format!("{}:{:02} • {}", secs / 60, secs % 60, clip.game);
-                spawn_toast(&config, saved, &detail, hotkey, false);
+                notify(&config, Sound::Saved, saved, &detail, hotkey);
             }
             Err(e) => {
                 tracing::error!("{what} not saved: {e}");
-                spawn_toast(&config, &format!("{what} Not Saved"), e, hotkey, true);
+                notify(&config, Sound::Failed, &format!("{what} Not Saved"), e, hotkey);
             }
         }
         result
@@ -316,11 +319,11 @@ impl GifJob {
         match &result {
             Ok(()) => {
                 tracing::info!("GIF saved: {}", self.dest.display());
-                spawn_toast(&self.config, "GIF Saved", "In your exports folder", key, false);
+                notify(&self.config, Sound::GifSaved, "GIF Saved", "In your exports folder", key);
             }
             Err(e) => {
                 tracing::error!("GIF not saved: {e}");
-                spawn_toast(&self.config, "GIF Not Saved", e, key, true);
+                notify(&self.config, Sound::Failed, "GIF Not Saved", e, key);
             }
         }
         result.map(|()| self.dest)
@@ -399,6 +402,7 @@ impl Engine {
             voice_pid: Arc::default(),
             foreground_elevated: None,
             last_elevated_game: None,
+            announced: None,
             resolve,
             open,
             is_hwnd_elevated: Box::new(is_window_elevated),
@@ -752,6 +756,7 @@ impl Engine {
                 }
                 self.status.active_source_label = None;
                 self.status.waiting_for = Some(app);
+                self.announced = None;
                 self.sync_state();
                 return;
             }
@@ -770,6 +775,10 @@ impl Engine {
             Ok(capture) => {
                 capture.session.start_replay(self.config.buffer_seconds);
                 capture.replaying.store(true, Ordering::Relaxed);
+                if source.game.is_some() && source.game != self.announced {
+                    sounds::play(&self.config.sounds, Sound::GameFound);
+                }
+                self.announced.clone_from(&source.game);
                 self.replay = Some(Replay {
                     capture,
                     source,
@@ -956,6 +965,7 @@ impl Engine {
         let file = (capture.session.record_to(&raw))
             .map_err(|e| format!("Couldn't create {}: {e}", raw.display()))?;
         tracing::info!("Recording {} to {}", source.label, dest.display());
+        sounds::play(&self.config.sounds, Sound::RecordingStarted);
         let path = dest.to_string_lossy().into_owned();
         self.recording = Some(Recording {
             capture,
@@ -972,6 +982,7 @@ impl Engine {
     pub fn end_recording(&mut self) -> Option<SaveJob> {
         let ffmpeg = self.ffmpeg.clone()?;
         let rec = self.recording.take()?;
+        sounds::play(&self.config.sounds, Sound::RecordingStopped);
         self.sync_state();
         Some(SaveJob {
             source: SaveSource::Recording {
@@ -1096,8 +1107,9 @@ pub fn toast_exe() -> Option<PathBuf> {
     Some(exe)
 }
 
-/// Shows the corner notification, unless it's turned off.
-pub fn spawn_toast(config: &AppConfig, title: &str, subtitle: &str, hotkey: &str, failed: bool) {
+/// Plays the sound and shows the corner notification, unless they're turned off.
+pub fn notify(config: &AppConfig, sound: Sound, title: &str, subtitle: &str, hotkey: &str) {
+    sounds::play(&config.sounds, sound);
     if !config.toast_enabled {
         return;
     }
@@ -1116,7 +1128,7 @@ pub fn spawn_toast(config: &AppConfig, title: &str, subtitle: &str, hotkey: &str
             "--corner",
             config.toast_corner.as_str(),
         ])
-        .args(failed.then_some("--failed"))
+        .args((sound == Sound::Failed).then_some("--failed"))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())

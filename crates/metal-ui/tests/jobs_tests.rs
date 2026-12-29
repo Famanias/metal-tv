@@ -47,6 +47,7 @@ fn fake_desktop() -> Desktop {
         toast: |_: ToastCorner, title, subtitle, _, failed| {
             OUTSIDE.lock().unwrap().push(format!("toast {title}|{subtitle}|{failed}"));
         },
+        play: |_, sound| OUTSIDE.lock().unwrap().push(format!("sound {sound:?}")),
     }
 }
 
@@ -272,6 +273,7 @@ fn an_interrupted_upload_is_tried_again_with_the_same_export() {
     let JobState::Done { link: Some(link), .. } = &job.state else { panic!("{job:?}") };
     assert_eq!(link, "https://clips.example/42");
     assert!(happened("text https://clips.example/42") && happened("toast Link copied|Upload me|false"));
+    assert!(happened("sound Failed") && happened("sound Uploaded"));
     assert_eq!(s.exports(), exports, "not exported twice");
     let sent = server.join().unwrap().pop().unwrap();
     assert_eq!(sent, std::fs::read(&exports[0]).unwrap(), "the export is what was uploaded");
