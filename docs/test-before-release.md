@@ -131,14 +131,14 @@ Use clips you can miss for tests that delete or rename.
 
 - [ ] **B2. Close with the X**
   1. Click the X at the top right.
-  - **Expect:** "Shut down Metal TV?" with **Cancel** and **Confirm**.
+  - **Expect:** "Shut down Metal TV?" with **Cancel** and **Shut Down**.
   2. Click **Cancel**.
   - **Expect:** nothing changes.
-  3. Click the X again, then **Confirm**. Open Task Manager.
+  3. Click the X again, then **Shut Down**. Open Task Manager.
   - **Expect:** the window and tray icon are gone, and `metal-ui.exe` and `metal-daemon.exe` aren't running.
 
 - [ ] **B3. Close during a recording**
-  1. Press F9, wait 30 seconds, click the X, then **Confirm**.
+  1. Press F9, wait 30 seconds, click the X, then **Shut Down**.
   - **Expect:** the question says your recording is stopped and saved first.
   2. Open Metal TV again.
   - **Expect:** the recording is in the library and plays to the end.
@@ -255,7 +255,7 @@ Set the capture target to **Auto-Detect Active Game Window** first (see B1).
   - **Expect:** in the clip, the webcam goes from the old place to the new one. The part from before you moved it is still there.
 
 - [ ] **C11. Webcam hotkey**
-  1. In Settings > **Hotkeys**, enter a key at **Turn Webcam Off / On**, such as F6, and click **Save Settings**.
+  1. In Settings > **Hotkeys**, click the field at **Turn Webcam Off / On**, press F6, and click **Save Settings**.
   2. In the game, press it, wait 10 seconds, and press it again. Wait 10 seconds and press F8.
   - **Expect:** the camera's light and the webcam icon go off and on again. In the clip, you're gone for those 10 seconds and the game goes on.
 
@@ -282,7 +282,7 @@ Set the capture target to **Auto-Detect Active Game Window** first (see B1).
   - **Expect:** the light and the webcam icon go off within a few seconds.
   2. Start the game again, turn **Record Webcam** off, and click **Save Settings**.
   - **Expect:** the light goes off, and new clips don't show you.
-  3. Turn it on again and save. Then click the X and **Confirm**.
+  3. Turn it on again and save. Then click the X and **Shut Down**.
   - **Expect:** the light goes off.
 
 ## D. Editing
@@ -319,7 +319,7 @@ Set the capture target to **Auto-Detect Active Game Window** first (see B1).
 
 - [ ] **D6. Everything is remembered**
   1. Open a clip. Under **Sound**, mute the microphone and turn the game down. Drag a trim handle, and type something at "Add a note".
-  2. Straight away click the X, then **Confirm**.
+  2. Straight away click the X, then **Shut Down**.
   3. Open Metal TV and the same clip.
   - **Expect:** mute, volume, trim and note are as you left them.
 
@@ -352,7 +352,7 @@ Set the capture target to **Auto-Detect Active Game Window** first (see B1).
   - **Expect:** the window is maximized again, the clip is still open, and **Restore** gives the size from step 1.
   4. Do step 3 on a second screen, if you have one, also with another display scaling.
   - **Expect:** full screen opens on the screen the window is on.
-  5. Go into full screen, press Alt+F4, click **Confirm**, and open Metal TV again.
+  5. Go into full screen, press Alt+F4, click **Shut Down**, and open Metal TV again.
   - **Expect:** a normal window, not full screen.
 
 - [ ] **D11. Save a picture**
@@ -469,7 +469,7 @@ Do I1 first; the others need it. Use a Google account you can sign in to on your
   - **Expect:** it goes on by itself where it was.
   2. During the upload, click the X.
   - **Expect:** the question says how many clips are still to upload, and that it goes on next time.
-  3. Click **Confirm**, restart the PC, and open Metal TV.
+  3. Click **Shut Down**, restart the PC, and open Metal TV.
   - **Expect:** it goes on where it was. In the end the clip is on Drive once, not twice.
 
 - [ ] **I6. Changed details**

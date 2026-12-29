@@ -17,7 +17,7 @@ use crate::widgets::{
     paint_text_left, poster_label, Button, ButtonKind, CONTROL_H,
 };
 use egui::{
-    popup_below_widget, vec2, Color32, CornerRadius, CursorIcon, Event, FontId, Id, Key, Margin, Modifiers,
+    popup_above_or_below_widget, vec2, AboveOrBelow, Color32, CornerRadius, CursorIcon, Event, FontId, Id, Key, Margin, Modifiers,
     PointerButton, PopupCloseBehavior, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, TextureHandle, Ui,
     WidgetInfo, WidgetType,
 };
@@ -314,7 +314,11 @@ fn icon_menu<T: Copy + PartialEq>(
     if button.clicked() {
         ui.memory_mut(|m| m.toggle_popup(menu));
     }
-    popup_below_widget(ui, menu, &button, PopupCloseBehavior::CloseOnClick, |ui| {
+    // With only one clip, or in a small window, the filters are at the very bottom.
+    let height = options.len() as f32 * 40.0 + 16.0;
+    let fits = button.rect.bottom() + height < ui.ctx().screen_rect().bottom();
+    let side = if fits { AboveOrBelow::Below } else { AboveOrBelow::Above };
+    popup_above_or_below_widget(ui, menu, &button, side, PopupCloseBehavior::CloseOnClick, |ui| {
         ui.set_width(160.0);
         for (option, text) in options {
             if ui.selectable_label(picked == option, *text).clicked() {
@@ -789,6 +793,11 @@ fn tags_text(clip: &ClipMetadata) -> String {
     clip.tags.iter().map(|t| format!("#{t}")).collect::<Vec<_>>().join("  ")
 }
 
+/// Nothing until the clip's length is known.
+fn length(clip: &ClipMetadata) -> String {
+    if clip.duration_secs > 0.0 { format_duration(clip.duration_secs) } else { String::new() }
+}
+
 fn when(clip: &ClipMetadata) -> String {
     format_when(clip.created_at, chrono::Local::now())
 }
@@ -813,7 +822,7 @@ fn clip_card(
     let inner = rect.shrink2(vec2(12.0, 11.0 + 2.0 * t));
     let duration = details_line([
         kind_name(clip).unwrap_or_default().to_owned(),
-        format_duration(clip.duration_secs),
+        length(clip),
     ]);
     let duration = fit_text(ui, &duration, FontId::proportional(12.5), TEXT_PRIMARY, inner.width() * 0.6);
     let title_w = inner.width() - duration.size().x - 14.0;
@@ -905,7 +914,7 @@ fn clip_row(
     }
     let when_w = if rect.width() < 760.0 { 118.0 } else { 150.0 };
     for (text, col_w, color) in [
-        (format_duration(clip.duration_secs), 64.0, TEXT_PRIMARY),
+        (length(clip), 64.0, TEXT_PRIMARY),
         (format_bytes(clip.size_bytes), 84.0, TEXT_SECONDARY),
         (when(clip), when_w, TEXT_SECONDARY),
     ] {
@@ -987,7 +996,7 @@ fn show_hero(
     let meta = details_line([
         kind_name(clip).unwrap_or_default().to_owned(),
         clip.game.clone(),
-        format_duration(clip.duration_secs),
+        length(clip),
         when(clip),
         tags_text(clip),
     ]);

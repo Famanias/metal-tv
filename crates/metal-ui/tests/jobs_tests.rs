@@ -293,10 +293,10 @@ fn the_x_asks_before_shutting_down() {
     };
     s.click(x);
     assert!(s.app.ask_quit);
-    press(&mut s, 795.0); // "Cancel"
+    press(&mut s, 690.0); // "Cancel"
     assert!(!closes(s.frame(vec![], false)) && !closes(s.frame(vec![], false)));
     s.click(x);
-    press(&mut s, 715.0); // "Confirm"
+    press(&mut s, 780.0); // "Shut Down"
     assert!(closes(s.frame(vec![], false)));
 }
 
@@ -310,10 +310,10 @@ fn closing_while_a_job_runs_asks_first() {
     s.app.export_current_clip(Then::Keep);
     assert!(cancels_close(&s.frame(vec![], true)));
     assert!(s.app.ask_quit && s.app.jobs.busy());
-    // "Quit Anyway", left of "Keep Running".
+    // "Quit Anyway", right of "Keep Running".
     for y in [400.0, 410.0, 420.0, 430.0] {
         if s.app.ask_quit {
-            s.click(Pos2::new(660.0, y));
+            s.click(Pos2::new(780.0, y));
         }
     }
     assert!(!s.app.ask_quit, "the button wasn't where it was expected");

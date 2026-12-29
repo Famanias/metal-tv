@@ -3,7 +3,7 @@ use crate::audio_player::TrackMixer;
 use crate::big_picture::BigPicture;
 use crate::drive::DriveLink;
 use crate::hover::{play_clip, HoverPreview};
-use crate::ipc_client::{shut_down_recorder, BackgroundDaemonClient, DaemonIpcClient};
+use crate::ipc_client::{shut_down_recorder, start_recorder, BackgroundDaemonClient, DaemonIpcClient};
 use crate::jobs::{Desktop, ExportJob, JobQueue, JobState, Then};
 use crate::mic_test::{MicTestPhase, MicTester};
 use crate::player::ClipPlayer;
@@ -11,12 +11,13 @@ use crate::save_frame::save_frame;
 use crate::share::check_setup;
 use crate::share::secrets::{Secret, SecretStore};
 use crate::startup::{is_hidden, set_launch_on_startup, WindowMemory};
-use crate::theme::{load_script_fonts, poster, BG_CANVAS, TEXT_PRIMARY};
+use crate::theme::{format_bytes, load_script_fonts, poster, BG_CANVAS, TEXT_PRIMARY};
 use crate::tray::{TrayCommand, TrayHandle};
 use crate::views::add_clip_modal::{show_add_clip_modal, AddClipAction};
 use crate::views::album_modal::{show_album_modal, AddingToAlbum, AlbumAction};
 use crate::views::delete_modal::{show_delete_modal, DeleteModalAction};
 use crate::views::details::{add_tag, known_spelling, note_id, ClipEdit, DetailsAction};
+use crate::views::drive_card::count_clips;
 use crate::views::elevation_bar::{show_elevation_bar, ElevationBarAction};
 use crate::views::empty_state::{show_empty_state, EmptyStateAction};
 use crate::views::full_screen::{FullScreen, FIRST_CLIP, LAST_CLIP};
@@ -107,7 +108,10 @@ struct MadeThumbnail {
 }
 
 pub struct MetalApp {
+    /// As shown on the settings page, where changes wait for its button.
     pub config: AppConfig,
+    /// The settings without the changes that are still waiting.
+    saved_config: AppConfig,
     pub config_path: PathBuf,
     pub store: FsLibraryStore,
     pub ipc: BackgroundDaemonClient,
@@ -215,6 +219,8 @@ fn tell_copies_apart(clips: &mut [ClipMetadata]) {
     }
 }
 
+const UNSAVED_SETTINGS: &str = "Your changes in Settings aren't saved yet";
+
 impl MetalApp {
     pub fn new(clips_dir_override: Option<PathBuf>) -> Self {
         let isolated = clips_dir_override.is_some();
@@ -231,6 +237,7 @@ impl MetalApp {
         if let Some(dir) = clips_dir_override {
             config.clips_dir = dir;
         }
+        let saved_config = config.clone();
         let store = FsLibraryStore::new(config.clips_dir.clone());
         let tray = if isolated {
             TrayHandle::disabled()
@@ -240,6 +247,7 @@ impl MetalApp {
 
         let mut app = Self {
             config,
+            saved_config,
             config_path,
             store,
             ipc: if isolated {
@@ -985,7 +993,7 @@ impl MetalApp {
         if self.ask_quit {
             let recording = self.status.state == metal_core::models::CaptureState::Recording;
             let to_upload = if self.daemon_online { self.status.drive.left } else { 0 };
-            match show_quit_modal(ctx, busy, recording, to_upload) {
+            match show_quit_modal(ctx, busy, recording, to_upload, self.has_unsaved_settings()) {
                 QuitModalAction::KeepRunning => self.ask_quit = false,
                 QuitModalAction::QuitAnyway => {
                     self.ask_quit = false;
@@ -1119,10 +1127,10 @@ impl MetalApp {
         match res {
             Ok(Some(path)) => {
                 self.settings_ui.folder_draft = None;
-                self.change_setting(|c| c.clips_dir.clone_from(&path));
+                let saved = self.change_setting(|c| c.clips_dir.clone_from(&path));
                 self.reload_library();
                 self.settings_ui.feedback_message =
-                    Some(format!("Storage folder updated: {}", path.display()));
+                    saved.then(|| format!("Storage folder updated: {}", path.display()));
             }
             Ok(None) => {
                 self.settings_ui.feedback_message = None;
@@ -1135,16 +1143,33 @@ impl MetalApp {
 
     /// Changes one setting straight away. Others that are being changed on the settings page aren't
     /// saved along: that's what its button is for.
-    fn change_setting(&mut self, change: impl Fn(&mut AppConfig)) {
+    /// Returns whether it could be saved.
+    fn change_setting(&mut self, change: impl Fn(&mut AppConfig)) -> bool {
         change(&mut self.config);
+        change(&mut self.saved_config);
         let saved = AppConfig::load_or_default(&self.config_path).ok();
         let mut config =
-            saved.filter(|_| self.config_path.exists()).unwrap_or_else(|| self.config.clone());
+            saved.filter(|_| self.config_path.exists()).unwrap_or_else(|| self.saved_config.clone());
         change(&mut config);
-        if let Err(e) = config.save_atomic(&self.config_path) {
+        let saved = config.save_atomic(&self.config_path);
+        if let Err(e) = &saved {
             self.notice = Some(format!("The change couldn't be saved: {e}"));
         }
         self.ipc.send_async(IpcRequest::UpdateConfig { config: Box::new(config) });
+        saved.is_ok()
+    }
+
+    /// Something on the settings page still waits for its button.
+    pub fn has_unsaved_settings(&self) -> bool {
+        let folder = self.settings_ui.folder_draft.as_ref();
+        self.config != self.saved_config
+            || !self.settings_ui.secret_draft.0.is_empty()
+            || folder.is_some_and(|f| *f != self.config.clips_dir.to_string_lossy())
+    }
+
+    /// Takes back the reminder once there's nothing left to save.
+    fn settings_are_settled(&mut self) {
+        self.notice = self.notice.take().filter(|n| n != UNSAVED_SETTINGS);
     }
 
     fn poll_daemon(&mut self, ctx: &egui::Context) {
@@ -1319,7 +1344,15 @@ impl MetalApp {
             TitlebarAction::Capture(source) => {
                 self.change_setting(|c| c.capture_source = source.clone());
             }
+            TitlebarAction::StartRecorder => {
+                if self.ipc.is_enabled() {
+                    std::thread::spawn(start_recorder);
+                }
+            }
             TitlebarAction::BackToLibrary => {
+                if self.route == ActiveRoute::Settings && self.has_unsaved_settings() {
+                    self.notice = Some(UNSAVED_SETTINGS.into());
+                }
                 self.player = None;
                 self.route = ActiveRoute::Library;
                 self.show_prep_share = false;
@@ -1476,7 +1509,10 @@ impl MetalApp {
             ElevationBarAction::None => {}
         }
 
-        let update = if full { UpdateBarAction::None } else { show_update_bar(ctx, &self.updates, blocker) };
+        // The page about updates has the same button.
+        let has_button = self.route == ActiveRoute::Settings
+            && self.settings_ui.active_section == SettingsSection::Updates;
+        let update = if full || has_button { UpdateBarAction::None } else { show_update_bar(ctx, &self.updates, blocker) };
         match update {
             UpdateBarAction::Install => self.updates.begin_install(),
             UpdateBarAction::Later => self.updates.dismissed = true,
@@ -1701,6 +1737,9 @@ impl MetalApp {
                             && self.settings_ui.active_section == SettingsSection::CaptureVideo
                     });
                     let scene = scene.and_then(|path| get_or_load_thumbnail(ctx, &mut self.thumbs, path).cloned());
+                    self.settings_ui.unsaved = self.has_unsaved_settings();
+                    let count = count_clips(self.clips.len() as u32);
+                    self.settings_ui.usage = format!("{count}, {}", format_bytes(self.used_bytes));
                     match show_settings(
                         ui,
                         &mut self.config,
@@ -1729,6 +1768,9 @@ impl MetalApp {
                                 .config
                                 .save_atomic(&self.config_path)
                                 .map_err(|e| e.to_string());
+                            if save_res.is_ok() {
+                                self.saved_config = self.config.clone();
+                            }
                             // Tests and QA runs have a config of their own and leave Windows alone.
                             if save_res.is_ok() && self.config_path == default_config_path() {
                                 save_res = set_launch_on_startup(self.config.launch_on_startup);
@@ -1738,6 +1780,7 @@ impl MetalApp {
                             });
                             self.reload_library();
                             let secret = std::mem::take(&mut self.settings_ui.secret_draft);
+                            self.settings_are_settled();
                             let secret = Secret(secret.0.trim().to_owned());
                             let service = self.config.share.service;
                             let secret_res = if secret.0.is_empty() || service == ShareService::Off {
@@ -1755,6 +1798,14 @@ impl MetalApp {
                                     None => "Settings saved and synced.".to_string(),
                                 },
                             });
+                        }
+                        SettingsAction::Discard => {
+                            self.config = self.saved_config.clone();
+                            self.settings_ui.secret_draft = Secret::default();
+                            self.settings_ui.folder_draft = None;
+                            self.settings_ui.feedback_message = None;
+                            self.settings_are_settled();
+                            self.refresh_share();
                         }
                         SettingsAction::RemoveShareSecret => {
                             let removed = self.secrets.delete(self.config.share.service);
@@ -1963,7 +2014,9 @@ impl MetalApp {
                     self.show_storage_modal = false;
                     // The recorder has to hear of it too: it's the one that deletes clips.
                     let cap = self.config.storage_cap_gb;
-                    self.change_setting(|c| c.storage_cap_gb = cap);
+                    if cap != self.saved_config.storage_cap_gb {
+                        self.change_setting(|c| c.storage_cap_gb = cap);
+                    }
                 }
                 StorageModalAction::EnforceCapNow => {
                     if let Some(gb) = self.config.storage_cap_gb {

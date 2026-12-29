@@ -120,6 +120,8 @@ fn install_fonts(ctx: &egui::Context, scripts: [bool; SCRIPT_FONTS.len()]) {
 }
 
 pub fn apply_theme(ctx: &egui::Context) {
+    // There's only this look, whatever Windows itself is set to.
+    ctx.set_theme(egui::Theme::Dark);
     install_fonts(ctx, Default::default());
     let mut style: Style = (*ctx.style()).clone();
     let mut v = Visuals::dark();
@@ -176,7 +178,7 @@ pub fn apply_theme(ctx: &egui::Context) {
     style.interaction.selectable_labels = false;
     style.spacing.window_margin = Margin::same(16);
 
-    ctx.set_style(style);
+    ctx.set_style_of(egui::Theme::Dark, style);
 }
 
 pub fn format_duration(secs: f64) -> String {

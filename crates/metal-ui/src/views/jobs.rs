@@ -9,7 +9,7 @@ use crate::theme::{
 };
 use crate::views::drive_card::count_clips;
 use crate::widgets::{
-    dialog_title, fit_text, modal, paint_text_left, primary_button, secondary_button, Button, ButtonKind,
+    dialog_title, fit_text, modal, paint_text_left, secondary_button, Button, ButtonKind,
 };
 use metal_core::brand::APP_NAME;
 use metal_core::library::SCREENSHOTS_DIR;
@@ -158,6 +158,7 @@ pub fn show_quit_modal(
     job_running: bool,
     recording: bool,
     to_upload: u32,
+    unsaved_settings: bool,
 ) -> QuitModalAction {
     let ask = format!("Shut down {APP_NAME}?");
     let (title, text, stay, quit) = if job_running {
@@ -165,10 +166,10 @@ pub fn show_quit_modal(
         ("Still working", text, "Keep Running", "Quit Anyway")
     } else if recording {
         let text = "Your recording is stopped and saved first. The hotkeys won't work until you open it again.";
-        (ask.as_str(), text, "Cancel", "Confirm")
+        (ask.as_str(), text, "Cancel", "Shut Down")
     } else {
         let text = "Recording and hotkeys stop until you open it again.";
-        (ask.as_str(), text, "Cancel", "Confirm")
+        (ask.as_str(), text, "Cancel", "Shut Down")
     };
     let (action, dismissed) = modal(ctx, "quit_modal", 380.0, |ui| {
         let mut action = QuitModalAction::None;
@@ -181,13 +182,16 @@ pub fn show_quit_modal(
             );
             ui.label(RichText::new(left).color(TEXT_SECONDARY));
         }
+        if unsaved_settings {
+            ui.label(RichText::new("Your changes in Settings aren't saved and will be lost.").color(ACCENT_AMBER));
+        }
         ui.add_space(14.0);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if primary_button(ui, stay).clicked() {
-                action = QuitModalAction::KeepRunning;
-            }
             if ui.add(Button::new(ButtonKind::Danger, quit)).clicked() {
                 action = QuitModalAction::QuitAnyway;
+            }
+            if secondary_button(ui, stay).clicked() {
+                action = QuitModalAction::KeepRunning;
             }
         });
         action
