@@ -97,7 +97,7 @@ impl EncodedVideo for Prepared {
         let Some(frame) = self.frames.pop_front() else {
             return Ok(None);
         };
-        std::thread::sleep(Duration::from_millis(10));
+        std::thread::sleep(Duration::from_millis(33));
         self.encoding.push_back(frame);
         self.count += 1;
         Ok(Some(matches!(self.count, 40 | 41)))
@@ -133,15 +133,19 @@ fn encoded_video_is_packed_with_every_frame_and_the_right_times() {
     let raw = recording_work_path(&dest);
     let video = Prepared { frames, encoding: VecDeque::new(), count: 0 };
     let session = CaptureSession::start_encoded(&paths, Box::new(video), quiet()).unwrap();
+    session.start_replay(30);
     let file = session.record_to(&raw).unwrap();
     // FFmpeg can take longer to start than a screenshot waits.
     let shot = (0..15).find_map(|_| session.latest_frame()).expect("a screenshot");
     assert_eq!((shot.width, shot.height, shot.bgra.len()), (320, 180, 320 * 180 * 4));
     let deadline = Instant::now() + Duration::from_secs(20);
+    let mut fragments = 0;
     while !session.source_closed() && Instant::now() < deadline {
+        fragments = session.fragment_count();
         std::thread::sleep(Duration::from_millis(20));
     }
     assert!(session.source_closed());
+    assert!(fragments >= 2, "a replay has to fill up while the video goes on: {fragments}");
     assert!(session.latest_frame().is_none(), "nobody answers anymore");
     session.finish();
     let (counts, written) = file.close();
@@ -279,7 +283,7 @@ fn frames_encoded_on_the_card_look_right() {
     let dir = tempdir().unwrap();
     for (resolution, size, with_webcam) in [
         (ResolutionPreset::Native, (1280, 720), false),
-        (ResolutionPreset::P1080, (2560, 1440), true),
+        (ResolutionPreset::P720, (1920, 1080), true),
     ] {
         let mut window = TestWindow::open(size, quarters(size));
         let Some(video) = open_gpu(&window, resolution, webcam(with_webcam)) else {
@@ -296,9 +300,10 @@ fn frames_encoded_on_the_card_look_right() {
         assert_eq!((shot.width, shot.height), (size.0 as u32, size.1 as u32));
         let rgb: Vec<u8> = shot.bgra.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0]]).collect();
         let (w, h) = (size.0 as usize, size.1 as usize);
-        let spots = [((1, 1), RED), ((3, 1), GREEN), ((1, 3), BLUE), ((3, 3), GREY)];
+        // In eighths. The webcam covers the corner of the grey part.
+        let spots = [((1, 1), RED), ((5, 1), GREEN), ((1, 5), BLUE), ((5, 5), GREY)];
         for ((x, y), colour) in spots {
-            assert_colour(&rgb, w, (x * w / 4, y * h / 4), colour);
+            assert_colour(&rgb, w, (x * w / 8, y * h / 8), colour);
         }
         assert!(!rgb.chunks_exact(3).any(|p| p == [255, 0, 255]), "the webcam is in a screenshot");
         assert!(session.fragment_count() >= 2, "{} fragments", session.fragment_count());
@@ -323,7 +328,7 @@ fn frames_encoded_on_the_card_look_right() {
         assert!(counts.written >= 200, "{counts}");
         let rgb = picture(&paths, &dest);
         for ((x, y), colour) in spots {
-            assert_colour(&rgb, width, (x * width / 4, y * height / 4), colour);
+            assert_colour(&rgb, width, (x * width / 8, y * height / 8), colour);
         }
         let pink = rgb
             .chunks_exact(3)

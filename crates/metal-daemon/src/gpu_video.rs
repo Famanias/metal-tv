@@ -293,6 +293,8 @@ struct H264Encoder {
     wanted: u32,
     drained: bool,
     ready: VecDeque<Vec<u8>>,
+    /// Time of the last finished frame.
+    last_time: i64,
     /// H.264 that belongs in front of the first frame, if the encoder keeps it separate.
     header: Vec<u8>,
     mf: MediaFoundation,
@@ -349,6 +351,7 @@ impl H264Encoder {
                 wanted: 0,
                 drained: false,
                 ready: VecDeque::new(),
+                last_time: -1,
                 header: Vec::new(),
                 mf,
             };
@@ -364,11 +367,12 @@ impl H264Encoder {
             transform.ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, this._manager.as_raw() as usize)?;
 
             let codec: ICodecAPI = transform.cast()?;
-            // Each second starts a fragment, and frames have to come out in their order.
+            // Each second starts a fragment.
             codec.SetValue(&CODECAPI_AVEncMPVGOPSize, &VARIANT::from(fps))?;
-            codec.SetValue(&CODECAPI_AVEncMPVDefaultBPictureCount, &VARIANT::from(0u32))?;
             let peak = eAVEncCommonRateControlMode_PeakConstrainedVBR.0 as u32;
             for (setting, value) in [
+                // NVIDIA's encoder refuses this one, but makes none anyway. `take_output` checks.
+                (&CODECAPI_AVEncMPVDefaultBPictureCount, VARIANT::from(0u32)),
                 (&CODECAPI_AVEncCommonRateControlMode, VARIANT::from(peak)),
                 (&CODECAPI_AVEncCommonMeanBitRate, VARIANT::from(bits)),
                 (&CODECAPI_AVEncCommonMaxBitRate, VARIANT::from(bits)),
@@ -461,7 +465,13 @@ impl H264Encoder {
                 }
                 result => result?,
             }
-            let buffer = sample.ok_or_else(Error::empty)?.ConvertToContiguousBuffer()?;
+            let sample = sample.ok_or_else(Error::empty)?;
+            let time = sample.GetSampleTime()?;
+            if time <= self.last_time {
+                return Err(Error::new(E_FAIL, "the encoder changes the order of the frames"));
+            }
+            self.last_time = time;
+            let buffer = sample.ConvertToContiguousBuffer()?;
             let (mut data, mut len) = (std::ptr::null_mut(), 0);
             buffer.Lock(&mut data, None, Some(&mut len))?;
             let h264 = std::slice::from_raw_parts(data, len as usize);

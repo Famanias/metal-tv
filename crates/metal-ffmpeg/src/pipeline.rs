@@ -38,6 +38,9 @@ pub fn build_capture_args(cfg: &CapturePipelineConfig) -> Vec<String> {
         "64".into(),
     ]);
     if cfg.encoded {
+        // Plain H.264 has no times, so they're counted from the frames. That has to happen here:
+        // without times, FFmpeg holds back the sound, and with it every fragment, until the end.
+        args.extend(["-bsf:v".into(), format!("setts=ts=N/{}/TB", cfg.fps)]);
         args.extend(["-f".into(), "h264".into(), "-framerate".into()]);
     } else {
         args.extend(["-f".into(), "rawvideo".into(), "-pix_fmt".into(), "bgra".into()]);
@@ -91,14 +94,13 @@ pub fn build_capture_args(cfg: &CapturePipelineConfig) -> Vec<String> {
     }
 
     if cfg.encoded {
-        // Plain H.264 has no times, so they're counted from the frames. The colours are noted
-        // because players guess otherwise, not all of them right.
+        // The colours are noted because players guess otherwise, not all of them right.
         args.extend(["-c:v".into(), "copy".into(), "-bsf:v".into()]);
-        args.push(format!(
-            "setts=ts=N/{}/TB,h264_metadata=colour_primaries=1:transfer_characteristics=1:\
-             matrix_coefficients=1:video_full_range_flag=0",
-            cfg.fps
-        ));
+        args.push(
+            "h264_metadata=colour_primaries=1:transfer_characteristics=1:\
+             matrix_coefficients=1:video_full_range_flag=0"
+                .into(),
+        );
     } else {
         encode_args(cfg, &mut args);
     }
