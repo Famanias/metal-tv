@@ -7,7 +7,7 @@ use metal_core::config::AppConfig;
 use metal_core::voice_match::{self, VoicePrint};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
+use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 use windows::core::{implement, w, Error, Interface, Result, GUID, HRESULT, HSTRING, PCWSTR};
@@ -397,16 +397,19 @@ impl VoiceClip {
     }
 
     /// Passes on sound from the microphone. Never waits: this is called by the thread recording it.
-    pub fn hear(&self, samples: &[f32], channels: usize) {
+    /// False if the sound was dropped because the listener is behind.
+    pub fn hear(&self, samples: &[f32], channels: usize) -> bool {
         let Ok(listener) = self.listener.try_lock() else {
-            return;
+            return false;
         };
-        if let Some(listener) = listener.as_ref() {
-            let _ = listener.sound.try_send(AudioChunk {
-                samples: samples.to_vec(),
-                channels,
-            });
-        }
+        let Some(listener) = listener.as_ref() else {
+            return true;
+        };
+        let samples = samples.to_vec();
+        !matches!(
+            listener.sound.try_send(AudioChunk { samples, channels }),
+            Err(TrySendError::Full(_))
+        )
     }
 }
 
