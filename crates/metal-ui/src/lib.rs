@@ -5,6 +5,7 @@ pub mod big_picture;
 pub mod drag_out;
 pub mod drive;
 pub mod editing;
+pub mod game_art;
 pub mod hover;
 pub mod icons;
 pub mod ipc_client;

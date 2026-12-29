@@ -1,4 +1,5 @@
 use crate::drive::DriveLink;
+use crate::game_art::GameArt;
 use crate::icons::{icon_button, VectorIcon};
 use crate::mic_test::{
     MicTestPhase, MicTestSnapshot, CLIP_THRESHOLD_DB, FLOOR_DB, HEARD_THRESHOLD_DB,
@@ -8,8 +9,9 @@ use crate::theme::{
     format_bytes, mono, ACCENT_AMBER, BG_CANVAS, BG_CONTROL, STATUS_DANGER, STATUS_LIVE, TEXT_FAINT, TEXT_MUTED,
     TEXT_ON_PICTURE, TEXT_PRIMARY, TEXT_SECONDARY,
 };
+use crate::views::auto_clips::{show_auto_clips, AutoClipsPage};
 use crate::views::drive_card::show_drive_card;
-use crate::views::ingame_settings::{show_auto_clip_card, show_hotkeys_card, show_hud_card, show_mic_card};
+use crate::views::ingame_settings::{show_hotkeys_card, show_hud_card, show_mic_card};
 use crate::views::share_settings::show_share_card;
 use crate::views::sound_settings::show_sounds_card;
 use crate::updates::{UpdateStatus, Updates};
@@ -33,6 +35,7 @@ use metal_core::models::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsSection {
     CaptureVideo,
+    AutoClips,
     AudioTracks,
     Hotkeys,
     Storage,
@@ -88,6 +91,7 @@ pub struct SettingsUiState {
     pub restarting_as_admin: bool,
     /// Why the last Administrator restart didn't go ahead.
     pub elevation_error: Option<String>,
+    pub auto_clips: AutoClipsPage,
 }
 
 impl Default for SettingsUiState {
@@ -108,6 +112,7 @@ impl Default for SettingsUiState {
             voice_taught: false,
             restarting_as_admin: false,
             elevation_error: None,
+            auto_clips: AutoClipsPage::default(),
         }
     }
 }
@@ -355,6 +360,7 @@ pub fn show_settings_rail(ui: &mut Ui, state: &mut SettingsUiState) -> Pos2 {
     ui.spacing_mut().item_spacing.y = (size * 0.12).round();
     for (section, label) in [
         (SettingsSection::CaptureVideo, "Capture"),
+        (SettingsSection::AutoClips, "Auto Clips"),
         (SettingsSection::AudioTracks, "Sound"),
         (SettingsSection::Hotkeys, "Hotkeys"),
         (SettingsSection::Storage, "Storage"),
@@ -399,6 +405,7 @@ pub fn show_settings(
     update_blocker: Option<&str>,
     drive: &DriveLink,
     scene: Option<&TextureHandle>,
+    game_art: &mut GameArt,
 ) -> SettingsAction {
     let mut action = SettingsAction::None;
     // Rows stop being readable when label and control drift apart on a wide window.
@@ -447,8 +454,6 @@ pub fn show_settings(
                     ui.add_space(CARD_GAP);
                     show_replay_video_card(ui, config);
                     ui.add_space(CARD_GAP);
-                    show_auto_clip_card(ui, config, status, daemon_online);
-                    ui.add_space(CARD_GAP);
                     show_webcam_card(ui, scene, config, state, status, daemon_online, &mut action);
                     ui.add_space(CARD_GAP);
                     card(ui, "STARTING & CLOSING", |ui| {
@@ -457,6 +462,9 @@ pub fn show_settings(
                         toggle_row(ui, "Quit With the X", &mut config.close_quits);
                         hint(ui, "Off, the X hides the window and Metal TV keeps running in the tray. Right-click its icon there to quit.");
                     });
+                }
+                SettingsSection::AutoClips => {
+                    show_auto_clips(ui, config, &mut state.auto_clips, game_art, status, daemon_online);
                 }
                 SettingsSection::AudioTracks => {
                     show_audio_tracks_card(ui, config, state, status, daemon_online, &mut action);

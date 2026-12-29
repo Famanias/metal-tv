@@ -34,6 +34,14 @@ Both were made and checked with the same single recording, at 720p, 1080p and 14
 
 As with Medal, the replay is the source, the clip is named after the event, and a recording only gets marks. Kills within 15 seconds of each other (25 in Counter-Strike 2 and Valorant) are one clip, which starts before the first and ends after the last.
 
+### What's saved
+
+Settings > Auto Clips has a switch for each game and a box for each multi-kill the game has a word for, and for League of Legends each kind of steal. The biggest kill of a fight decides: with only Triple Kill ticked, a fight that ends in a quadra kill isn't saved. The biggest box of a game stands for anything above it too. Settings from 0.4.7, which had one smallest multi-kill for all games, become the same boxes in every game.
+
+A game that's turned off isn't asked, isn't looked at, and doesn't keep the file in its settings folder.
+
+The pictures in that list are read from the player's PC: Steam's covers in `appcache\librarycache`, and the icons Riot's installer keeps in `ProgramData\Riot Games\Metadata`. Metal TV ships and downloads none, because [Riot's rules](https://www.riotgames.com/en/legal) don't allow its logos and art in other apps. Neither folder is documented, so a game without a picture shows its initials.
+
 ## Could come next
 
 - **Rocket League** has an official [Stats API](https://www.rocketleague.com/developer/stats-api) on this PC, with goals and saves. Its page doesn't say which player is you, so that has to be tried in the game.

@@ -254,7 +254,7 @@ fn main() {
     let game_events = GameEvents::new(move |event| {
         let _ = game_tx.send(DaemonEvent::Game(event));
     });
-    game_events.configure(config.auto_clip.enabled);
+    game_events.configure(&config.auto_clip);
     let (sighting, sight_tx) = (Arc::clone(&state.lock().unwrap().sighting), ev_tx.clone());
     std::thread::spawn(move || {
         watch_screen(&sighting, &|event| {
@@ -501,7 +501,7 @@ fn main() {
                 st.webcam.configure(&st.config);
                 listen_for_command(&st, &ev_tx_ipc);
                 hud.sync(&st.config);
-                game_events.configure(st.config.auto_clip.enabled);
+                game_events.configure(&st.config.auto_clip);
                 uploads.tell(News::Settings(Box::new(st.config.clone())));
                 posts.configure(&st.config);
 

@@ -1,4 +1,5 @@
 pub mod add_clip_modal;
+pub mod auto_clips;
 pub mod blur;
 pub mod album_modal;
 pub mod album_strip;

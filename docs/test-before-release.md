@@ -187,7 +187,7 @@ Set the capture target to **Auto-Detect Active Game Window** first (see B1).
   - **Expect:** the trim now runs from 20 seconds before it to 10 seconds after it, or to the end of the clip.
 
 - [ ] **C2b. Automatic clips**
-  1. In Settings, on the page with **Replay Length**, turn on **Save My Best Kills by Themselves**, pick **Every Kill**, and save. Then start Counter-Strike 2 (or restart it if it was open) and play a match against bots.
+  1. In Settings > **Auto Clips**, turn on **Save My Best Kills by Themselves**, open each game you have, tick **Kill** (**KO** in Marvel Rivals) so that it says **Every Kill** or **Every KO**, and save. Then start Counter-Strike 2 (or restart it if it was open) and play a match against bots.
   - **Expect:** about 15 seconds after a kill, "Kill Saved" or "Double Kill Saved" shows in the game. Kills close together give one clip.
   2. Die, and watch a teammate get a kill.
   - **Expect:** no clip.
@@ -196,7 +196,11 @@ Set the capture target to **Auto-Detect Active Game Window** first (see B1).
   4. Do step 1 in League of Legends (Practice Tool) and in Dota 2 (with `-gamestateintegration` in its launch options), if you have them.
   5. Do step 1 in Valorant and in Marvel Rivals. Get two kills soon after each other, let a teammate get one, and die once.
   - **Expect:** one clip, named after your kills only: "Double Kill" in Valorant, "Double" in Marvel Rivals. The frame rate is the same as with automatic clips off.
-  6. Turn it off and save.
+  6. Look at the games in the list.
+  - **Expect:** the covers of the Steam games in your library, and the icons of Valorant and League of Legends if they're installed. Other games show their initials.
+  7. In one game, untick **Kill** and **Double Kill**, and save. Get a double kill, then a triple kill.
+  - **Expect:** a clip of the triple kill only.
+  8. Turn off Counter-Strike 2 only, and save.
   - **Expect:** `gamestate_integration_metaltv.cfg` is gone from `game\csgo\cfg` in the Counter-Strike folder.
 
 - [ ] **C3. Separate sound**
