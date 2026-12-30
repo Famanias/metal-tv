@@ -475,7 +475,11 @@ class DriveStore(
         }
 
         suspend fun refresh(byHand: Boolean) {
-            if (!refreshing.tryLock()) return
+            if (!refreshing.tryLock()) {
+                if (state.value.refreshing) return
+                // The one before has just ended, or it would show. What's asked for now is newer.
+                refreshing.lock()
+            }
             try {
                 if (!byHand && asked?.let { SystemClock.elapsedRealtime() - it < PAUSE } == true) return
                 show { it.copy(refreshing = true) }
