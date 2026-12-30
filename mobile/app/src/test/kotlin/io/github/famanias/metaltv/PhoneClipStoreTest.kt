@@ -104,16 +104,19 @@ class PhoneClipStoreTest {
         assertEquals(listOf("remove all"), drive.calls.filterNot { it.startsWith("upload") })
     }
 
-    @Test fun `an edit is kept here, and goes along to Drive`() {
-        drive.state.value = StoreState(Account.None())
+    @Test fun `only what changed here on its way goes to Drive after it`() {
         record("mine")
         val store = PhoneClipStore(context, drive)
-        val edit = sampleEdit().copy(trim = listOf(1.0, 5.0))
-        store.saveEdit(store.with("mine"), edit)
-        store.wait { state -> state.clips.any { it.details?.edit == edit } }
-        assertEquals(emptyList<String>(), drive.calls)
-        drive.state.value = StoreState(Account.Connected("player@example.com"), listOf(sampleClip(sampleDetails("mine", "Phone Clip", "Mobile Legends", 1))))
+        val clip = store.with("mine")
+        waitFor { "upload Phone Clip" in drive.calls }
+        val edit = sampleEdit(trim = listOf(1.0, 5.0))
+        store.saveEdit(clip, edit)
+        store.setFavorite(listOf(clip), true)
+        store.wait { state -> state.clips.any { it.id == "mine" && it.details?.edit == edit && it.favorite } }
+        // The PC was quicker than this phone, and renamed it.
+        drive.state.update { it.copy(clips = it.clips + sampleClip(sampleDetails("mine", "Renamed on the PC", "Mobile Legends", 1))) }
         waitFor { "cut mine" in drive.calls }
+        assertTrue("${drive.calls}", "edit mine: Renamed on the PC, [], , true" in drive.calls)
     }
 
     @Test fun `details change here, and deleting deletes`() {

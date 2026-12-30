@@ -44,6 +44,8 @@ class MovieTest {
         )
         assertThrows(CannotMake::class.java) { movie(first) }
         assertThrows(CannotMake::class.java) { movie(first, clip("b", null)) }
+        // The PC no longer knows which clip it was, and must not get a piece of this one instead.
+        assertThrows(CannotMake::class.java) { movie(clip("a", sampleEdit(parts = listOf(Part(null, 0.0, 2.0))))) }
     }
 
     @Test fun nothing_is_made_of_a_clip_with_unknown_edits() {

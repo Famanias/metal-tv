@@ -104,9 +104,7 @@ class EditPlayer(private val context: Context, private val sources: Map<String, 
     /** Also after [stop]. */
     fun start() {
         if (player != null) return
-        val new = CompositionPlayer.Builder(context).setMediaSourceFactory(OneSound(context))
-            .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(), true)
-            .build()
+        val new = previewPlayer(context, AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(), silenceOthers = true)
         new.addListener(this)
         player = new
         load(new, play = false)

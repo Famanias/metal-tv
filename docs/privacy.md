@@ -10,10 +10,10 @@ This is the privacy policy of Metal TV for Android and Metal TV for Windows, mad
 
 You can record games on your phone, with or without Google Drive. Recording only runs after you start it and Android asks if you agree. A notification shows as long as it runs, and you can stop it there.
 
-- **Your screen:** while it runs, the app keeps the last 15, 30 or 60 seconds, as you chose, in the phone's memory. Older pictures and sound are overwritten all the time. Only when you tap the Clip button is that part saved as a clip. When you stop, the rest is gone. A clip has everything that was on the screen, so also messages and notifications that came up.
+- **Your screen:** while it runs, the app keeps the last 15, 30 or 60 seconds, as you chose, in the phone's memory. Older pictures and sound are overwritten all the time. Only when you tap the Clip button, or Save Clip in the notification, is that part saved as a clip. When you stop, the rest is gone. A clip has everything that was on the screen, so also messages and notifications that came up.
 - **Sound:** the sound of the game and other media apps, if you allow it. Android uses its microphone permission for this too. The microphone itself is only recorded if you turn on **Record microphone**, which is off at first.
 - **Your installed games:** the app looks at which games are on your phone to list them with a Play button. This list isn't saved or sent anywhere.
-- **The Clip button:** it floats over other apps, if you allow it. It doesn't read what's in them.
+- **The Clip button:** it floats over other apps, if you allow it. It doesn't read what's in them. You can also record without it.
 
 Your recorded clips are saved in the app's private storage. While Google Drive is connected, they also upload to it by themselves, and Metal TV on your PC downloads them into its library. You can cancel an upload in the app.
 

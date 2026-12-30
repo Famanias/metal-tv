@@ -29,6 +29,8 @@ data class PhoneClip(
     val fps: Int,
     /** It was on Drive once, so it isn't sent again if it's deleted there. */
     val sent: Boolean = false,
+    /** What went to Drive with the video. What's different in [details] was changed here since then. */
+    val uploaded: ClipDetails? = null,
 )
 
 /** Stays free on the phone after saving a clip. */

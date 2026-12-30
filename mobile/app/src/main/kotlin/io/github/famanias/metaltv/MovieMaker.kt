@@ -6,6 +6,7 @@ import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.opengl.GLES20
+import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
@@ -39,6 +40,7 @@ import androidx.media3.extractor.SeekMap
 import androidx.media3.extractor.TrackOutput
 import androidx.media3.transformer.AudioEncoderSettings
 import androidx.media3.transformer.Composition
+import androidx.media3.transformer.CompositionPlayer
 import androidx.media3.transformer.DefaultDecoderFactory
 import androidx.media3.transformer.DefaultEncoderFactory
 import androidx.media3.transformer.EditedMediaItem
@@ -110,12 +112,22 @@ fun factsOf(context: Context, movie: Movie): Map<String, VideoFacts> = movie.pie
 }
 
 /**
- * [movie] for a CompositionPlayer, which shows the same thing that [makeVideo] makes. Give it
- * [OneSound] to read the videos. [short] is the shorter side: fewer pixels play more smoothly. All
+ * [movie] for a [previewPlayer], which shows the same thing that [makeVideo] makes. [short] is the shorter side: fewer pixels play more smoothly. All
  * frames stay in, because the player only ends once it has shown the last one it was given.
  */
 @UnstableApi
 fun previewOf(movie: Movie, facts: Map<String, VideoFacts>, short: Int) = compositionOf(movie, facts, short, null)
+
+/**
+ * The player for [previewOf]. Release it when the preview closes. The last setting is for a
+ * fault that stops it for good near the end of a piece: github.com/androidx/media/issues/3453. Media3
+ * plans to make it the default.
+ */
+@UnstableApi
+@androidx.annotation.OptIn(androidx.media3.common.util.ExperimentalApi::class)
+fun previewPlayer(context: Context, sound: AudioAttributes = AudioAttributes.DEFAULT, silenceOthers: Boolean = false): CompositionPlayer =
+    CompositionPlayer.Builder(context).setMediaSourceFactory(OneSound(context)).setPerStreamMediaProgressionEnabled(true)
+        .setAudioAttributes(sound, silenceOthers).build()
 
 /** The first piece decides the shape. Null for [fps] keeps every frame. */
 @UnstableApi

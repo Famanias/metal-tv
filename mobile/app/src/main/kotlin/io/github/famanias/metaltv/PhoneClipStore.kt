@@ -50,30 +50,35 @@ class PhoneClipStore(
             val now = arrived[id]
             if (clip.sent) continue
             if (now != null) {
-                if (!markSent(clip)) continue
-                // It may have been changed on its way, and an upload has no note, favorite, bookmarks or edit.
+                if (!keep(clip.copy(sent = true))) continue
+                // Only what was changed here on its way. The PC may have changed the rest by now.
+                val old = clip.uploaded ?: continue
                 val mine = clip.details
                 val theirs = now.details ?: continue
-                if (mine.title != theirs.title || mine.tags != theirs.tags || mine.note != theirs.note || mine.favorite != theirs.favorite) {
-                    drive.edit(now, mine.title, mine.tags, mine.note, mine.favorite)
-                }
-                mine.bookmarks.filter { it !in theirs.bookmarks }.forEach { drive.addBookmark(now, it.atMs, it.label) }
-                mine.edit?.takeIf { it != theirs.edit }?.let { drive.saveEdit(now, it) }
-            } else if (there.account is Account.Connected && id !in going) drive.upload(
-                NewVideo(
+                fun <T> newest(of: (ClipDetails) -> T) = if (of(mine) != of(old)) of(mine) else of(theirs)
+                val (title, tags, note) = Triple(newest { it.title }, newest { it.tags }, newest { it.note })
+                val favorite = newest { it.favorite }
+                if (title != theirs.title || tags != theirs.tags || note != theirs.note || favorite != theirs.favorite) drive.edit(now, title, tags, note, favorite)
+                mine.bookmarks.filter { it !in old.bookmarks && it !in theirs.bookmarks }.forEach { drive.addBookmark(now, it.atMs, it.label) }
+                mine.edit?.takeIf { it != old.edit && it != theirs.edit }?.let { drive.saveEdit(now, it) }
+            } else if (there.account is Account.Connected && id !in going) {
+                // An upload has none of these.
+                val uploaded = clip.details.copy(note = "", favorite = false, bookmarks = emptyList(), edit = Edit(emptyList(), emptyList(), emptyList(), null))
+                if (clip.uploaded != uploaded && !keep(clip.copy(uploaded = uploaded))) continue
+                drive.upload(NewVideo(
                     uri = Uri.fromFile(folder.video(id)).toString(), title = clip.details.title, game = clip.details.game, tags = clip.details.tags,
                     createdAt = clip.details.createdAt, durationSecs = clip.details.durationSecs, width = clip.details.width,
                     height = clip.details.height, fps = clip.fps, tracks = clip.details.tracks,
                     picture = folder.picture(id).takeIf { it.exists() }?.let { Uri.fromFile(it).toString() }, id = id,
-                ),
-            )
+                ))
+            }
         }
     }
 
     /** False if the phone is too full to remember it. Then it's tried again. */
-    private fun markSent(clip: PhoneClip): Boolean = try {
-        folder.write(clip.copy(sent = true))
-        here.value = here.value.let { it.copy(clips = it.clips + (clip.details.id to clip.copy(sent = true))) }
+    private fun keep(clip: PhoneClip): Boolean = try {
+        folder.write(clip)
+        here.value = here.value.let { it.copy(clips = it.clips + (clip.details.id to clip)) }
         true
     } catch (_: IOException) {
         false
@@ -83,7 +88,7 @@ class PhoneClipStore(
     override fun cancelUpload(id: String) {
         scope.launch {
             turn.withLock {
-                here.value.clips[id]?.let(::markSent)
+                here.value.clips[id]?.let { keep(it.copy(sent = true)) }
                 drive.cancelUpload(id)
             }
         }

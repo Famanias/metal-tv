@@ -265,6 +265,9 @@ class NewScreensTest {
         shot("09")
         tap("60 s"); tap("1080p"); tap("60 fps"); tap("Record microphone")
         assertEquals(RecordOptions(60, 1080, 60, true), state.options)
+        tap("Show Clip button")
+        assertEquals(RecordOptions(60, 1080, 60, true, button = false), state.options)
+        compose.onNodeWithText("Save clips from the recorder's notification.").assertIsDisplayed()
         compose.onAllNodesWithText("Play").onLast().performClick()
         tap("Start Recorder")
         state = state.copy(recording = Recording.On(state.games[0], 3), games = emptyList())
@@ -304,6 +307,8 @@ class NewScreensTest {
         val activity = compose.activity
         draw("10-button", ClipButtonView(activity))
         draw("10-saving", ClipButtonView(activity).apply { saving = true })
+        draw("10-hide", HideButtonView(activity))
+        draw("10-hide-near", HideButtonView(activity).apply { near = true })
         draw("10-saved", ClipMessageView(activity).apply { say("Clip saved • 30 s", true) })
         draw("10-problem", ClipMessageView(activity).apply { say("There isn't enough room on this phone.", false) })
     }
