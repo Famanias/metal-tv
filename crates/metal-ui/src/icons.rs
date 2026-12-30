@@ -60,6 +60,7 @@ pub enum VectorIcon {
     FullScreen,
     LeaveFullScreen,
     Camera,
+    Bookmark,
 }
 
 /// The app's icon.
@@ -392,6 +393,7 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: VectorIcon, color: 
             path(&[(3.0, 12.0), (15.0, 12.0)]);
             path(&[(10.5, 7.0), (15.5, 12.0), (10.5, 17.0)]);
         }
+        VectorIcon::Bookmark => closed(&[(6.0, 3.5), (18.0, 3.5), (18.0, 20.5), (12.0, 15.5), (6.0, 20.5)]),
         VectorIcon::Plus => {
             path(&[(12.0, 5.0), (12.0, 19.0)]);
             path(&[(5.0, 12.0), (19.0, 12.0)]);

@@ -126,6 +126,7 @@ impl ViewerState {
         }
         self.playhead_secs = (self.playhead_secs - first.start).max(0.0);
         self.edit.segments = vec![first];
+        self.editor.view = None;
         self.after_change();
     }
 
@@ -137,6 +138,7 @@ impl ViewerState {
         };
         (self.trim_start_secs, self.trim_end_secs) = (start, end);
         self.playhead_secs += start;
+        self.editor.view = None;
         self.change(|edit| edit.segments.clear());
     }
 

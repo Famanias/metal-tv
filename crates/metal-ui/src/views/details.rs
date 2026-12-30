@@ -27,6 +27,10 @@ pub enum ClipEdit {
     RemoveTag(String),
     Title(String),
     Note(String),
+    /// Bookmarks go by their time in the clip, in milliseconds.
+    AddBookmark(u64),
+    RenameBookmark(u64, String),
+    RemoveBookmark(u64),
 }
 
 const MAX_NOTE_LINES: f32 = 4.0;

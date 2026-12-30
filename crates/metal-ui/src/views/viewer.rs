@@ -10,11 +10,12 @@ use crate::player::ClipPlayer;
 use crate::views::blur::{blur_card, show_blur_overlay, BlurUi};
 use crate::views::details::{show_details, DetailsAction};
 use crate::views::editor::{
-    editor_height, marker_name, paint_frames, paint_playhead, paint_waveform, show_editor, show_markers, track_color, EditorUi,
-    Scale,
+    editor_height, paint_frames, paint_playhead, paint_waveform, scale_in_view, scrollbar, show_editor, track_color, EditorUi,
+    SCROLL_H,
 };
 use crate::views::full_screen::{play_look, show_full_screen, FullScreen, SAVE_PICTURE};
 use crate::views::library::get_or_load_thumbnail;
+use crate::views::moments::{moment_bar, name_dialog, show_markers, show_moments, MomentsUi, BAR_H};
 use crate::views::titlebar::TITLEBAR_H;
 use crate::views::viewer_keys::viewer_keys;
 use crate::widgets::{
@@ -69,6 +70,7 @@ pub struct ViewerState {
     pub edit_failed: bool,
     pub undo: Vec<EditList>,
     pub editor: EditorUi,
+    pub moments: MomentsUi,
     pub blur: BlurUi,
     /// The hidden parts and the moment the thumbnail was last made with. `None` asks for a new one.
     pub thumbnail_of: Option<(Vec<BlurBox>, Option<f64>)>,
@@ -121,6 +123,7 @@ impl ViewerState {
             edit_failed: false,
             undo: Vec::new(),
             editor: EditorUi::default(),
+            moments: MomentsUi::default(),
             blur: BlurUi::default(),
             thumbnail_of: Some((Vec::new(), None)),
             exported: None,
@@ -197,6 +200,8 @@ fn child(ui: &mut Ui, rect: Rect, layout: Layout) -> Ui {
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Places {
     video: Rect,
+    /// The row with Add bookmark.
+    bar: Rect,
     timeline: Rect,
     controls: Rect,
     /// The tools for hiding parts of the picture.
@@ -222,7 +227,8 @@ fn places(area: Rect, editing: Option<usize>, hiding: bool) -> Places {
         None if area.height() < 640.0 => TIMELINE_TOP + (FILM_H + WAVE_H) * 0.7,
         None => TIMELINE_TOP + FILM_H + WAVE_H,
     };
-    let rest = gap + timeline_h + TRANSPORT_H + tools_h;
+    let bar_gap = gap * 0.5;
+    let rest = bar_gap + BAR_H + timeline_h + TRANSPORT_H + tools_h;
     let video_h = (left.height() - rest).max(48.0);
     let video_w = (video_h * 16.0 / 9.0).min(left.width()).round();
     let video_size = vec2(video_w, (video_w * 9.0 / 16.0).round());
@@ -237,10 +243,11 @@ fn places(area: Rect, editing: Option<usize>, hiding: bool) -> Places {
         Pos2::new(left.center().x, left.top() + (spare - taller) * 0.5 + video_size.y * 0.5),
         video_size,
     );
-    let timeline = row(video.bottom() + gap, timeline_h + taller);
+    let bar = row(video.bottom() + bar_gap, BAR_H);
+    let timeline = row(bar.bottom(), timeline_h + taller);
     let controls = row(timeline.bottom(), TRANSPORT_H);
     let tools = row(controls.bottom() + gap, BLUR_H);
-    Places { video, timeline, controls, tools, column: column.with_max_y(controls.bottom().max(column.bottom())) }
+    Places { video, bar, timeline, controls, tools, column: column.with_max_y(controls.bottom().max(column.bottom())) }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -268,6 +275,7 @@ pub fn show_viewer(
     } else {
         show_page(ui, clip, state, encoder, exporting, mixer, player, thumbs, presets, &mut action)
     };
+    name_dialog(ctx, state);
     if before != (state.trim_start_secs, state.trim_end_secs, state.tracks.clone()) {
         // An older export no longer sounds the same, or isn't the same stretch.
         state.exported = None;
@@ -293,7 +301,7 @@ fn show_page(
     let area = ui.max_rect();
     ui.allocate_rect(area, Sense::hover());
     let editing = state.is_editing().then_some(state.tracks.len());
-    let Places { video, timeline, controls, tools, column } = places(area, editing, state.blur.open);
+    let Places { video, bar, timeline, controls, tools, column } = places(area, editing, state.blur.open);
 
     // Video
     ui.painter().rect_filled(video, 0.0, Color32::BLACK);
@@ -309,6 +317,7 @@ fn show_page(
     paint_said(ui, video, state);
     let about = show_column(ui, column, clip, state, encoder, exporting, mixer, player, action);
     control_row(ui, controls, clip, state, action);
+    moment_bar(ui, bar, clip, state);
 
     if keys_are_free(ui.ctx()) && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z)) {
         state.undo();
@@ -452,53 +461,6 @@ fn show_column(
     shown.inner
 }
 
-/// The marked moments of the clip, to jump to.
-fn show_moments(
-    ui: &mut Ui,
-    clip: &ClipMetadata,
-    state: &mut ViewerState,
-    player: &mut ClipPlayer,
-    picture_h: f32,
-    action: &mut ViewerAction,
-) {
-    let markers = state.markers(clip);
-    if markers.is_empty() {
-        hint(ui, "Press your bookmark key while you play, and the moment is listed here.");
-        return;
-    }
-    let current = current_moment(&markers.iter().map(|m| m.0).collect::<Vec<_>>(), state.playhead_secs);
-    ui.spacing_mut().item_spacing.y = 6.0;
-    for (i, (at, moment, event)) in markers.into_iter().enumerate() {
-        let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), picture_h), Sense::click());
-        let name = marker_name(event);
-        let time = format!("{}:{:02}", at as u64 / 60, at as u64 % 60);
-        resp.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Go to {name} at {time}"))
-        });
-        if resp.hovered() {
-            ui.painter().rect_filled(row, 0.0, BG_HOVER);
-        }
-        paint_focus(ui, &resp, row);
-        let picture = Rect::from_min_size(row.min, vec2((picture_h * 16.0 / 9.0).round(), picture_h));
-        let part = Segment::new(&clip.file_path, moment, moment + 0.2);
-        paint_frames(ui, player, Scale { area: picture, start: 0.0, secs: 0.2 }, 0.0, &part);
-        let color = if current == Some(i) { ACCENT_AMBER } else { TEXT_SECONDARY };
-        let left = picture.right() + 12.0;
-        let text = fit_text(ui, &format!("{time}   {name}"), FontId::proportional(13.0), color, row.right() - left);
-        paint_text_left(ui, text, left, row.center().y);
-        if resp.clicked() {
-            state.playhead_secs = at;
-            *action = ViewerAction::Seek(at);
-        }
-    }
-}
-
-/// The last of these moments that has been reached.
-fn current_moment(moments: &[f64], playhead: f64) -> Option<usize> {
-    let reached = moments.iter().enumerate().filter(|(_, at)| **at <= playhead + 0.05);
-    reached.max_by(|a, b| a.1.total_cmp(b.1)).map(|(i, _)| i)
-}
-
 /// Under the video: playing at the left, changing the clip at the right.
 fn control_row(ui: &mut Ui, row: Rect, clip: &ClipMetadata, state: &mut ViewerState, action: &mut ViewerAction) {
     let roomy = row.width() > 760.0;
@@ -567,7 +529,7 @@ fn transport(ui: &mut Ui, clip: &ClipMetadata, state: &mut ViewerState, roomy: b
 }
 
 /// An icon with a word when there's room for it. The word is what it does, `tip` says it in full.
-fn tool(ui: &mut Ui, icon: VectorIcon, text: &str, tip: &str, color: Color32, roomy: bool) -> egui::Response {
+pub fn tool(ui: &mut Ui, icon: VectorIcon, text: &str, tip: &str, color: Color32, roomy: bool) -> egui::Response {
     if !roomy {
         return ghost_icon_button(ui, icon, 30.0, color, BG_HOVER, tip);
     }
@@ -642,9 +604,10 @@ fn show_timeline(
         ui.id().with("trim_timeline"),
         Sense::click_and_drag(),
     );
-    let x_of = |secs: f64| strip.left() + (secs / total).clamp(0.0, 1.0) as f32 * strip.width();
-    let secs_at =
-        |x: f32| f64::from(((x - strip.left()) / strip.width().max(1.0)).clamp(0.0, 1.0)) * total;
+    let scale = scale_in_view(ui, strip.expand2(vec2(HANDLE_W, 4.0)), film, state, total);
+    let x_of = |secs: f64| scale.x(secs);
+    // On a zoomed timeline, a handle may be out of view.
+    let in_view = |x: f32| (strip.left() - 0.5..=strip.right() + 0.5).contains(&x);
 
     // The middle of each handle. It's outside the kept stretch, but never off the strip.
     let start_x = |x: f32| (x - HANDLE_W * 0.5).max(strip.left() + HANDLE_W * 0.5);
@@ -652,10 +615,9 @@ fn show_timeline(
 
     // Input first, so what's painted below is never a frame behind the pointer.
     let near = |x: f32| {
-        let (from_in, from_out) = (
-            (x - start_x(x_of(state.trim_start_secs))).abs(),
-            (x - end_x(x_of(state.trim_end_secs))).abs(),
-        );
+        let (in_x, out_x) = (x_of(state.trim_start_secs), x_of(state.trim_end_secs));
+        let from_in = if in_view(in_x) { (x - start_x(in_x)).abs() } else { f32::INFINITY };
+        let from_out = if in_view(out_x) { (x - end_x(out_x)).abs() } else { f32::INFINITY };
         if from_in.min(from_out) > 12.0 {
             TimelineDrag::Playhead
         } else if from_in <= from_out {
@@ -671,7 +633,7 @@ fn show_timeline(
     let hover_target = resp.hover_pos().map(|p| near(p.x));
     if (resp.dragged() || resp.clicked()) && strip.width() > 1.0 {
         if let Some(pos) = resp.interact_pointer_pos() {
-            let secs = secs_at(pos.x);
+            let secs = scale.secs(pos.x).min(total);
             let target = if resp.clicked() {
                 TimelineDrag::Playhead
             } else {
@@ -695,7 +657,6 @@ fn show_timeline(
         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
     }
 
-    let scale = Scale { area: film, start: 0.0, secs: total };
     let whole = Segment::new(&clip.file_path, 0.0, total);
     paint_frames(ui, player, scale, 0.0, &whole);
     let sound = strip.with_min_y(film.bottom());
@@ -708,9 +669,13 @@ fn show_timeline(
     let (in_x, out_x) = (x_of(state.trim_start_secs), x_of(state.trim_end_secs));
     let p = ui.painter();
     let shade = Color32::from_rgba_unmultiplied(0x0A, 0x0A, 0x0B, 191);
-    p.rect_filled(strip.with_max_x(in_x), 0.0, shade);
-    p.rect_filled(strip.with_min_x(out_x), 0.0, shade);
+    let on_strip = |x: f32| x.clamp(strip.left(), strip.right());
+    p.rect_filled(strip.with_max_x(on_strip(in_x)), 0.0, shade);
+    p.rect_filled(strip.with_min_x(on_strip(out_x)), 0.0, shade);
     for (x, edge) in [(start_x(in_x), in_x), (end_x(out_x), out_x)] {
+        if !in_view(edge) {
+            continue;
+        }
         let grip = Rect::from_center_size(Pos2::new(x, film.center().y), vec2(HANDLE_W, film.height()));
         p.rect_filled(grip, 3.0, ACCENT_AMBER);
         for dx in [-1.5, 1.5] {
@@ -722,13 +687,18 @@ fn show_timeline(
     }
 
     let playhead = x_of(state.playhead_secs);
-    show_markers(ui, scale, film.bottom() - 4.0, clip, state, action);
-    paint_playhead(ui, playhead, strip.top(), strip.bottom());
+    if in_view(playhead) {
+        paint_playhead(ui, playhead, strip.top(), strip.bottom());
+    }
+    let on_moment = show_markers(ui, scale, film.bottom(), clip, state, action);
+    // In the space above the controls.
+    let rail = Rect::from_min_size(strip.left_bottom() + vec2(0.0, 1.0), vec2(strip.width(), SCROLL_H));
+    scrollbar(ui, rail, state, total);
 
     // Time under the pointer. Hovering never moves the playhead.
     state.hover_secs = None;
-    if let Some(pos) = resp.hover_pos() {
-        let secs = secs_at(pos.x);
+    if let Some(pos) = resp.hover_pos().filter(|_| !on_moment) {
+        let secs = scale.secs(pos.x).min(total);
         state.hover_secs = Some(secs);
         let x = x_of(secs);
         let text = format_timestamp_precise(secs);
@@ -953,20 +923,12 @@ mod tests {
                     assert!((p.video.right() - p.timeline.right()).abs() < 1.0, "{w}x{h}: {p:?}");
                 }
                 // Nothing under the title bar, on something else or outside the window.
-                assert!(p.video.top() >= TITLEBAR_H && p.video.bottom() <= p.timeline.top());
+                assert!(p.video.top() >= TITLEBAR_H && p.video.bottom() <= p.bar.top());
+                assert!(p.bar.bottom() <= p.timeline.top() + 0.5);
                 assert!(p.timeline.bottom() <= p.controls.top() + 0.5 && p.controls.right() < p.column.left());
                 let last = if hiding { p.tools } else { p.controls };
                 assert!(last.bottom() <= h && p.column.right() < w, "{w}x{h}: {p:?}");
             }
         }
-    }
-
-    #[test]
-    fn the_current_moment_is_the_last_one_reached() {
-        let moments = [42.0, 12.0, 65.0];
-        assert_eq!(current_moment(&moments, 3.0), None);
-        assert_eq!(current_moment(&moments, 12.0), Some(1));
-        assert_eq!(current_moment(&moments, 50.0), Some(0));
-        assert_eq!(current_moment(&moments, 80.0), Some(2));
     }
 }

@@ -33,6 +33,7 @@ pub const SHORTCUTS: [Group; 3] = [
             ("F", "Full screen, like a double-click"),
             ("Esc", "Leave full screen"),
             ("P", "Save this moment as a picture"),
+            ("B", "Add a bookmark"),
         ],
     ),
     (
@@ -43,7 +44,7 @@ pub const SHORTCUTS: [Group; 3] = [
             ("S", "Split here, after clicking Split"),
             ("Delete", "Delete the selected part or box"),
             ("Ctrl + Z", "Undo"),
-            ("Ctrl + wheel", "Zoom the timeline of a split clip"),
+            ("Ctrl + wheel", "Zoom the timeline"),
         ],
     ),
 ];
