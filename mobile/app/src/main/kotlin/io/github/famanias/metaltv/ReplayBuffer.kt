@@ -19,8 +19,11 @@ class ReplayBuffer(bytes: Int, private val maxSamples: Int, private val keepUs: 
     // Samples are counted from the start of the recording. What one has is at its number modulo [maxSamples].
     private var first = 0L
     private var next = 0L
-    /** The newest whole picture. It stays while nothing moves on the screen, however old it gets. */
-    private var lastKey = -1L
+
+    /** The whole pictures, oldest first, as a ring of its own. */
+    private val keys = LongArray(maxSamples)
+    private var firstKey = 0L
+    private var nextKey = 0L
 
     /** From here on nothing may be overwritten, because it's being saved. */
     private var pinned = Long.MAX_VALUE
@@ -53,7 +56,11 @@ class ReplayBuffer(bytes: Int, private val maxSamples: Int, private val keepUs: 
         if (length == 0) return false
         val picture = track == 0
         if (picture && broken && !key) return false
-        while (first < lastKey && first < pinned && time[slot(first)] < timeUs - keepUs) first++
+        val old = timeUs - keepUs
+        // While nothing moves, an old picture is still what's on the screen. So it goes when the next whole one is old too.
+        while (nextKey - firstKey > 1 && time[slot(keys[slot(firstKey + 1)])] <= old) firstKey++
+        val needed = if (firstKey < nextKey) keys[slot(firstKey)] else next
+        while (first < needed && first < pinned && time[slot(first)] < old) first++
         var place = room(length)
         while (place < 0 && first < next && first < pinned) {
             first++
@@ -64,7 +71,8 @@ class ReplayBuffer(bytes: Int, private val maxSamples: Int, private val keepUs: 
             return false
         }
         if (picture) broken = false
-        if (picture && key) lastKey = next
+        while (firstKey < nextKey && keys[slot(firstKey)] < first) firstKey++
+        if (picture && key) keys[slot(nextKey++)] = next
         data.limit(place + length).position(place)
         data.put(from)
         data.clear()
@@ -132,6 +140,7 @@ class ReplayBuffer(bytes: Int, private val maxSamples: Int, private val keepUs: 
     fun clear() {
         while (pinned != Long.MAX_VALUE) (this as Object).wait()
         first = next
+        firstKey = nextKey
         broken = true
     }
 

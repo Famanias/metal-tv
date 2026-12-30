@@ -301,7 +301,6 @@ class RecorderService : Service() {
 
     override fun onConfigurationChanged(to: Configuration) {
         super.onConfigurationChanged(to)
-        button?.place()
         // The listener may hear of a turn before this service has the new size.
         if (Build.VERSION.SDK_INT < 34) running?.run { handler.post { showDisplay() } }
     }
