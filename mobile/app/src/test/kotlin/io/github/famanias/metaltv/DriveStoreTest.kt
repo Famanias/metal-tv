@@ -94,6 +94,8 @@ private class PretendDrive {
             "picture":${picture?.let { "\"$it\"" }}}""".toByteArray())
     }
 
+    fun handle(x: HttpExchange) = answer(x)
+
     private fun answer(x: HttpExchange) {
         val query = x.requestURI.query.orEmpty()
         asked += Asked("${x.requestURI.path}?$query", x.requestHeaders.getFirst("Authorization"), x.requestHeaders.getFirst("Range"))
@@ -349,6 +351,155 @@ class DriveStoreTest {
         drive.put("video-b", "clip", "b", ByteArray(5), by = "phone")
         drive.details("b", "From the phone", null)
         assertEquals("From the phone", signedIn().clip("b").details!!.title)
+    }
+
+    private fun changes() = drive.files.filterValues { it.kind == "change" }.map { metalJson.decodeFromString<Change>(it.value.bytes.decodeToString()) }.sortedBy { it.at }
+
+    @Test fun a_change_shows_at_once_and_stays_until_the_pc_has_made_it() {
+        drive.clip("a", "Old")
+        val store = signedIn()
+        store.edit(store.clip("a"), "New", listOf("best"), "Note", true)
+        store.addBookmark(store.clip("a"), 1500, "Here")
+        assertEquals(listOf("New", "Note", true), store.clip("a").details!!.run { listOf(title, note, favorite) })
+        assertEquals(setOf("a"), store.state.value.waiting)
+        wait("both changes on Drive") { changes().size == 2 }
+        val (first, second) = changes()
+        assertEquals(listOf("a") to "New", first.clips to first.title)
+        assertEquals(listOf(Bookmark(1500, "Here")), second.bookmarks)
+        assertTrue("the newest wins on the PC", first.at < second.at)
+        val sent = drive.files.filterValues { it.kind == "change" }
+        assertEquals(listOf("phone", "phone"), sent.values.map { it.by })
+        assertEquals(listOf("a", "a"), sent.values.map { it.clip })
+
+        // The PC is still off.
+        store.again()
+        assertEquals("New", store.clip("a").details!!.title)
+        assertEquals("sent once", 2, changes().size)
+
+        // Now it isn't. It writes the title in its own way, to tell the two apart.
+        drive.details("a", "New from the PC", "picture-a")
+        sent.keys.forEach(drive.files::remove)
+        store.again()
+        assertEquals("New from the PC", store.clip("a").details!!.title)
+        assertEquals(emptySet<String>(), store.state.value.waiting)
+    }
+
+    @Test fun without_internet_a_change_waits_on_the_phone() {
+        drive.clip("a")
+        val store = signedIn()
+        var online = false
+        drive.instead = { x -> if (!online) x.send(503, "{}"); !online }
+        store.setFavorite(store.state.value.clips, true)
+        store.setFavorite(store.state.value.clips, true)
+        assertTrue(store.clip("a").favorite)
+
+        // The app is closed and opened again.
+        val later = open()
+        wait("the kept list") { later.state.value.account is Account.Connected }
+        assertTrue(later.clip("a").favorite)
+        assertEquals(setOf("a"), later.state.value.waiting)
+        online = true
+        later.again()
+        assertEquals(listOf(true), changes().map { it.favorite })
+        assertTrue(later.clip("a").favorite)
+    }
+
+    @Test fun a_lost_answer_never_makes_a_second_change() {
+        drive.clip("a")
+        val store = signedIn()
+        var lost = false
+        drive.instead = { x ->
+            // It arrives, but the phone never hears of it.
+            if (!lost && "uploadType=multipart" in x.requestURI.query.orEmpty()) {
+                lost = true
+                drive.instead = { false }
+                val quiet = object : HttpExchange() {
+                    override fun getRequestHeaders() = x.requestHeaders
+                    override fun getResponseHeaders() = x.responseHeaders
+                    override fun getRequestURI() = x.requestURI
+                    override fun getRequestMethod() = x.requestMethod
+                    override fun getHttpContext() = x.httpContext
+                    override fun close() {}
+                    override fun getRequestBody() = x.requestBody
+                    override fun getResponseBody() = java.io.ByteArrayOutputStream()
+                    override fun sendResponseHeaders(status: Int, size: Long) {}
+                    override fun getRemoteAddress() = x.remoteAddress
+                    override fun getResponseCode() = 0
+                    override fun getLocalAddress() = x.localAddress
+                    override fun getProtocol() = x.protocol
+                    override fun getAttribute(name: String) = x.getAttribute(name)
+                    override fun setAttribute(name: String, value: Any?) = x.setAttribute(name, value)
+                    override fun setStreams(i: java.io.InputStream?, o: java.io.OutputStream?) {}
+                    override fun getPrincipal() = x.principal
+                }
+                drive.handle(quiet)
+                x.send(503, "{}")
+                true
+            } else false
+        }
+        store.setFavorite(listOf(store.clip("a")), true)
+        wait("the change") { changes().isNotEmpty() }
+        store.again()
+        assertEquals(1, changes().size)
+    }
+
+    @Test fun a_deleted_clip_goes_to_the_trash_and_the_pc_is_told_first() {
+        drive.clip("a")
+        drive.clip("b")
+        val store = signedIn()
+        store.download(store.clip("a"))
+        store.end("a")
+        val file = store.video(store.clip("a"))!!
+        store.delete(listOf(store.clip("a")), alsoFromPc = true)
+        assertEquals(listOf("b"), store.state.value.clips.map { it.id })
+        wait("the trash") { drive.trash.keys == setOf("video-a", "details-a", "picture-a") }
+        assertEquals(DeleteFrom.DriveAndPc, changes().single().delete)
+        val order = drive.asked.map { it.what }
+        assertTrue(order.indexOfFirst { "multipart" in it } < order.indexOfFirst { it.startsWith("/drive/v3/files/video-a?fields") })
+        wait("the download to go") { !file.exists() }
+        store.again()
+        assertEquals(listOf("b"), store.state.value.clips.map { it.id })
+        assertNull(store.state.value.downloads["a"])
+    }
+
+    @Test fun an_album_can_be_filled_and_renamed_in_one_go() {
+        drive.clip("a")
+        drive.clip("b")
+        val store = signedIn()
+        store.addToAlbum(store.state.value.clips, "#Best  of")
+        assertEquals(listOf("Best of"), albumsOf(store.state.value.clips))
+        store.removeFromAlbum(listOf(store.clip("b")), "best OF")
+        store.renameAlbum("Best of", "Clutches")
+        assertEquals(listOf(emptyList(), listOf("Clutches")), store.state.value.clips.map { it.tags })
+        wait("three changes") { changes().size == 3 }
+        val renamed = changes().last()
+        assertEquals("Best of", renamed.renamedAlbum)
+        assertEquals(listOf("a") to listOf("Clutches"), renamed.clips to renamed.addTags)
+        // More than one clip, so none is named on the file.
+        assertTrue(drive.files.values.any { it.kind == "change" && it.clip == "" })
+    }
+
+    @Test fun a_change_from_before_the_app_was_installed_again_shows_too() {
+        drive.clip("a", "Old")
+        drive.put("c", "change", "a", """{"version":1,"at":"2026-12-30T09:00:00Z","clips":["a"],"title":"New"}""".toByteArray(), by = "phone")
+        drive.put("d", "change", "a", """{"version":9,"at":"2026-12-30T09:00:01Z","clips":["a"],"title":"Newer"}""".toByteArray(), by = "phone")
+        val store = signedIn()
+        assertEquals("New", store.clip("a").details!!.title)
+        assertEquals(setOf("a"), store.state.value.waiting)
+    }
+
+    @Test fun clips_without_details_can_only_be_deleted() {
+        drive.put("video-c", "clip", "c", ByteArray(5))
+        val store = signedIn()
+        val clip = store.clip("c")
+        store.edit(clip, "New", listOf("x"), "", true)
+        store.setFavorite(listOf(clip), true)
+        store.addToAlbum(listOf(clip), "x")
+        store.addBookmark(clip, 5)
+        assertEquals(emptySet<String>(), store.state.value.waiting)
+        store.delete(listOf(clip), alsoFromPc = false)
+        wait("the trash") { "video-c" in drive.trash.keys }
+        assertEquals(DeleteFrom.Drive, changes().single().delete)
     }
 
     @Test fun the_newest_of_two_counts() {

@@ -44,6 +44,7 @@ fn the_recorder_requests_nothing_while_drive_and_discord_are_off() {
         connect: google_drive(&config_path),
         busy: Box::new(|_| None),
         check_every: Duration::ZERO,
+        recycle: |_| Err(std::io::Error::other("not in this test")),
     });
     for news in [News::SignIn, News::Upload(clip.file_path), News::Settings(Box::new(config))] {
         uploader.tell(news);

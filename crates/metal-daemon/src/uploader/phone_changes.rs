@@ -2,7 +2,7 @@
 //! the change is in the library and the clip's details on Drive say the same.
 
 use super::{at_normal_priority, Outcome, Queue};
-use chrono::{Duration, Utc};
+use chrono::{DateTime, Duration, Utc};
 use metal_cloud::details::{ClipDetails, DETAILS_VERSION};
 use metal_cloud::drive::{DriveError, FileKind, PhoneFile};
 use metal_core::changes::{DeleteFrom, PhoneChange, CHANGE_VERSION};
@@ -16,8 +16,8 @@ use std::path::{Path, PathBuf};
 /// Moves a file to the Recycle Bin. Replaced in tests.
 pub type Recycle = fn(&Path) -> std::io::Result<PathBuf>;
 
-/// Far more than a change with every clip in it takes.
-const LARGEST: u64 = 4 * 1024 * 1024;
+/// Far more than a change with every clip in it takes, and still small enough to be read.
+const LARGEST: u64 = 900 * 1024;
 /// How long a change waits for a clip that nobody here knows. It may be on another PC.
 const WAITS_FOR_DAYS: i64 = 180;
 const ERROR_SHARING_VIOLATION: i32 = 32;
@@ -26,10 +26,15 @@ const ERROR_SHARING_VIOLATION: i32 = 32;
 pub(super) type Changes = HashMap<String, Option<PhoneChange>>;
 
 impl Queue {
-    /// Makes the changes in `files`. Returns the files that can go once the details on Drive are up
+    /// Makes the changes in `phone_files`. Returns the files that can go once the details on Drive are up
     /// to date. Doing it again after an error is safe.
-    pub(super) fn apply_changes(&mut self, files: &[PhoneFile]) -> Outcome<Vec<String>> {
-        let files: Vec<&PhoneFile> = files.iter().filter(|f| f.property("metal") == "change").collect();
+    pub(super) fn apply_changes(&mut self) -> Outcome<Vec<String>> {
+        // Without the library, every clip would seem to be gone.
+        if !self.library_there || self.watch.busy().is_some() {
+            return Ok(Vec::new());
+        }
+        let files: Vec<PhoneFile> =
+            self.phone_files.iter().filter(|f| f.property("metal") == "change").cloned().collect();
         self.changes.retain(|id, _| files.iter().any(|f| f.id == *id));
         for file in &files {
             if self.changes.contains_key(&file.id) {
@@ -41,7 +46,7 @@ impl Queue {
                     json => json?,
                 }
             };
-            let change = PhoneChange::read(&json, file.created).filter(|c| c.version <= CHANGE_VERSION);
+            let change = PhoneChange::read(&json, created(file)).filter(|c| c.version <= CHANGE_VERSION);
             if change.is_none() {
                 let id = &file.id;
                 at_normal_priority(|| tracing::warn!("A change from the phone can't be used: {id}"));
@@ -49,8 +54,8 @@ impl Queue {
             self.changes.insert(file.id.clone(), change);
         }
         let mut changes: Vec<(&PhoneFile, PhoneChange)> =
-            files.iter().filter_map(|f| Some((*f, self.changes.get(&f.id)?.clone()?))).collect();
-        changes.sort_by_key(|(file, change)| (change.at, file.created));
+            files.iter().filter_map(|f| Some((f, self.changes.get(&f.id)?.clone()?))).collect();
+        changes.sort_by_key(|(file, change)| (change.at, created(file)));
         if changes.is_empty() {
             return Ok(Vec::new());
         }
@@ -75,7 +80,7 @@ impl Queue {
             for id in named {
                 let is_here = here.iter().any(|c| c.id == *id);
                 let Some(known) = self.entry_of(id).cloned() else {
-                    done &= is_here || file.created < Utc::now() - Duration::days(WAITS_FOR_DAYS);
+                    done &= is_here || created(file) < Utc::now() - Duration::days(WAITS_FOR_DAYS);
                     continue;
                 };
                 if change.delete.is_some() {
@@ -111,11 +116,9 @@ impl Queue {
     /// Takes changes off Drive that are done.
     pub(super) fn drop_changes(&mut self, used: Vec<String>) -> Outcome {
         for id in used {
-            match self.drive()?.delete(&id) {
-                Ok(()) | Err(DriveError::Gone) => {}
-                Err(e) => return Err(e),
-            }
+            self.drive()?.delete(&id)?;
             self.changes.remove(&id);
+            self.phone_files.retain(|file| file.id != id);
         }
         Ok(())
     }
@@ -182,6 +185,10 @@ impl Queue {
             done => done,
         }
     }
+}
+
+fn created(file: &PhoneFile) -> DateTime<Utc> {
+    file.created.parse().unwrap_or_else(|_| Utc::now())
 }
 
 #[derive(Default)]

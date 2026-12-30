@@ -8,7 +8,7 @@ use crate::recorder::remux_command;
 use crate::targets::enumerate_windows;
 use chrono::{DateTime, Utc};
 use metal_cloud::details::{current_picture, ClipDetails};
-use metal_cloud::drive::{md5_of, About, Drive, DriveError, FileKind, GoogleDrive, NewFile};
+use metal_cloud::drive::{md5_of, About, Drive, DriveError, FileKind, GoogleDrive, NewFile, PhoneFile};
 use metal_cloud::secrets::{SecretKind, SecretStore};
 use metal_cloud::state::{AccountState, CloudClip, CloudState};
 use metal_core::config::AppConfig;
@@ -40,6 +40,9 @@ use windows::Win32::UI::Shell::{
     SHQueryUserNotificationState, QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
 };
 
+mod phone_changes;
+pub use phone_changes::Recycle;
+
 /// Left free on Drive. A full account also stops getting email.
 pub const RESERVE: u64 = 2 * 1024 * 1024 * 1024;
 /// Left free on this PC when a clip has to be copied first.
@@ -51,6 +54,8 @@ const RETRY_LONGEST: Duration = Duration::from_secs(30 * 60);
 const FOLDER_FOR: Duration = Duration::from_secs(10 * 60);
 /// Older uploads looked at each time there's nothing to do, to notice ones deleted on Drive.
 const CHECKS_AT_ONCE: usize = 10;
+/// How often to look for files from the phone.
+const PHONE_EVERY: Duration = Duration::from_secs(60);
 const A_LONG_TIME: Duration = Duration::from_secs(3600);
 /// How often to ask how full Drive is while there's nothing to upload.
 const STORAGE_EVERY: Duration = Duration::from_secs(30 * 60);
@@ -70,6 +75,7 @@ pub struct Setup {
     pub busy: Busy,
     /// How often `busy` is asked, also during an upload.
     pub check_every: Duration,
+    pub recycle: Recycle,
 }
 
 pub enum News {
@@ -299,7 +305,14 @@ pub struct Queue {
     read: HashMap<PathBuf, Found>,
     /// One per clip ID.
     clips: Vec<Found>,
+    /// The clips folder could be read at the last scan.
+    library_there: bool,
     asked: Vec<PathBuf>,
+    /// What the phone left on Drive, as of the last look.
+    phone_files: Vec<PhoneFile>,
+    phone_at: Instant,
+    changes: phone_changes::Changes,
+    recycle: Recycle,
     /// The files each clip's details and picture were last sent from, or found to be the same.
     sent: HashMap<String, Stamp>,
     /// Uploads looked at on Drive since the start.
@@ -411,7 +424,12 @@ impl Queue {
             scan_at: now,
             read: HashMap::new(),
             clips: Vec::new(),
+            library_there: false,
             asked: Vec::new(),
+            phone_files: Vec::new(),
+            phone_at: now,
+            changes: HashMap::new(),
+            recycle: setup.recycle,
             sent: HashMap::new(),
             checked: HashSet::new(),
             storage_at: now,
@@ -557,6 +575,9 @@ impl Queue {
             self.scan()?;
         }
 
+        self.look_at_phone_files()?;
+        let used = self.apply_changes()?;
+
         for found in self.clips.clone() {
             if self.shared.interrupted() {
                 return Ok(Duration::ZERO);
@@ -573,6 +594,8 @@ impl Queue {
             }
             self.sent.insert(found.clip.id.clone(), found.stamp);
         }
+        // The phone shows its own change until the file is gone, so that comes after the details.
+        self.drop_changes(used)?;
 
         let until_scan = self.scan_at.saturating_duration_since(self.now);
         let mut waiting: Vec<Found> =
@@ -739,6 +762,9 @@ impl Queue {
 
     fn disconnected(&mut self) -> Outcome {
         self.asked.clear();
+        self.phone_files.clear();
+        self.phone_at = self.now;
+        self.changes.clear();
         self.clips.clear();
         self.sent.clear();
         self.checked.clear();
@@ -766,6 +792,8 @@ impl Queue {
             state.current = Some(about.account);
             self.sent.clear();
             self.checked.clear();
+            self.phone_files.clear();
+            self.phone_at = self.now;
         }
         state.stopped = false;
         self.folder_until = None;
@@ -801,6 +829,21 @@ impl Queue {
         }
     }
 
+    /// Now and then, but not during a game.
+    fn look_at_phone_files(&mut self) -> Outcome {
+        if self.now < self.phone_at || self.watch.busy().is_some() {
+            return Ok(());
+        }
+        self.phone_at = self.now + PHONE_EVERY;
+        match self.drive()?.phone_files() {
+            Ok(files) => self.phone_files = files,
+            Err(DriveError::SignedOut) => return Err(DriveError::SignedOut),
+            // Nothing the user is waiting for here. It's tried again in a minute.
+            Err(_) => {}
+        }
+        Ok(())
+    }
+
     /// Looks through the library for new, changed and moved clips.
     fn scan(&mut self) -> Outcome {
         self.scan_at = self.now + SCAN_EVERY;
@@ -808,9 +851,9 @@ impl Queue {
         if self.known {
             self.add_asked()?;
         }
-        let Ok(files) = walk(&self.watch.clips_dir) else {
-            return Ok(());
-        };
+        let files = walk(&self.watch.clips_dir);
+        self.library_there = files.is_ok();
+        let Ok(files) = files else { return Ok(()) };
         let mut read = HashMap::with_capacity(files.len());
         for (path, stamp) in &files {
             let kept = self.read.remove(path).filter(|f| f.stamp.details == stamp.details);

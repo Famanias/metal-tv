@@ -410,6 +410,7 @@ fn main() {
         connect: google_drive(&cfg_path),
         busy: Box::new(move |detector| playing_or_recording(&is_recording, detector)),
         check_every: std::time::Duration::from_secs(5),
+        recycle: metal_core::recycle::recycle,
     });
     let (uploads, posts) = (&uploader, &poster);
     let mut drive = DriveStatus::default();

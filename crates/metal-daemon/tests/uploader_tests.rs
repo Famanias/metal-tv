@@ -3,6 +3,7 @@
 use chrono::{Duration as Age, Utc};
 use metal_cloud::drive::{About, Drive, DriveError, FileKind, NewFile, PhoneFile, RemoteFile};
 use metal_cloud::state::{CloudClip, CloudState};
+use metal_core::changes::{DeleteFrom, PhoneBookmark, PhoneChange};
 use metal_core::config::AppConfig;
 use metal_core::edit::{BlurBox, BlurStyle, EditList};
 use metal_core::library::FsLibraryStore;
@@ -174,7 +175,8 @@ impl Drive for Pretend {
 
     fn read_small(&self, id: &str) -> Result<Vec<u8>, DriveError> {
         let world = self.call("read", id)?;
-        world.phone.get(id).map(|(_, contents)| contents.clone()).ok_or(DriveError::Gone)
+        let ours = world.files.get(id).filter(|f| !f.trashed).map(|f| f.contents.clone());
+        world.phone.get(id).map(|(_, contents)| contents.clone()).or(ours).ok_or(DriveError::Gone)
     }
 
     fn download(&self, id: &str, path: &Path, on_progress: &mut dyn FnMut(u64) -> bool) -> Result<(), DriveError> {
@@ -226,6 +228,14 @@ struct Rig {
     now: Instant,
 }
 
+fn pretend_bin(file: &Path) -> std::io::Result<PathBuf> {
+    if file.file_name().unwrap().to_string_lossy().starts_with("refused") {
+        return Err(std::io::Error::other("Windows can't put it in the Recycle Bin"));
+    }
+    let bin = file.with_extension(format!("{}.binned", file.extension().unwrap().to_string_lossy()));
+    std::fs::rename(file, &bin).map(|()| bin)
+}
+
 fn setup(dir: &Path, drive: &Arc<Pretend>, connected: &Arc<Mutex<bool>>) -> Setup {
     let (shared, connected, world) = (Arc::clone(drive), Arc::clone(connected), Arc::clone(drive));
     Setup {
@@ -235,6 +245,7 @@ fn setup(dir: &Path, drive: &Arc<Pretend>, connected: &Arc<Mutex<bool>>) -> Setu
         connect: Box::new(move || Ok(connected.lock().unwrap().then(|| Arc::clone(&shared) as SharedDrive))),
         busy: Box::new(move |_| world.world.lock().unwrap().busy.clone()),
         check_every: Duration::ZERO,
+        recycle: pretend_bin,
     }
 }
 
@@ -339,6 +350,29 @@ impl Rig {
         let world = self.world();
         let mut found = world.files.values().filter(|f| f.file.kind == FileKind::Details && f.file.clip_id == clip);
         serde_json::from_slice(&found.next().unwrap().contents).unwrap()
+    }
+}
+
+impl Rig {
+    /// The phone leaves a change on Drive.
+    fn phone(&self, id: &str, change: &PhoneChange) {
+        let contents = serde_json::to_vec(change).unwrap();
+        let file = PhoneFile {
+            id: id.into(),
+            properties: [("metal", "change"), ("by", "phone")].map(|(k, v)| (k.into(), v.into())).into(),
+            created: (Utc::now() + Age::minutes(1)).to_rfc3339(),
+            size: contents.len() as u64,
+            md5: md5(&contents),
+        };
+        self.world().phone.insert(id.into(), (file, contents));
+    }
+
+    fn has(&self, id: &str) -> bool {
+        self.world().phone.contains_key(id)
+    }
+
+    fn trash(&self, clip: &str) {
+        self.world().files.values_mut().filter(|f| f.file.clip_id == clip).for_each(|f| f.trashed = true);
     }
 }
 
@@ -989,4 +1023,155 @@ fn details_from_an_older_version_are_sent_again_once_and_alone() {
     rig.restart();
     rig.run();
     assert_eq!(rig.sent(), [""; 0]);
+}
+
+/// A change from the phone, a few seconds after everything that was done here.
+fn change(clips: &[&str]) -> PhoneChange {
+    let clips = clips.iter().map(|c| (*c).to_string()).collect();
+    PhoneChange { version: 1, at: Utc::now() + Age::seconds(5), clips, ..PhoneChange::default() }
+}
+
+#[test]
+fn a_change_from_the_phone_arrives_in_the_library_and_on_drive() {
+    let mut rig = Rig::new();
+    let path = rig.add("clip", |c| c.tags = vec!["ranked".into()]);
+    rig.after(60);
+    let library = rig.status().library;
+    rig.calls();
+
+    rig.phone("change-1", &PhoneChange {
+        title: Some("Last alive".into()),
+        add_tags: vec!["Best".into()],
+        bookmarks: vec![PhoneBookmark { at_ms: 1500, label: "Here".into() }],
+        ..change(&["clip"])
+    });
+    rig.world().busy = Some("until Some Game closes".into());
+    rig.after(60);
+    assert!(rig.has("change-1"), "not while the user plays");
+    assert_eq!(rig.details("clip")["title"], "clip");
+
+    rig.world().busy = None;
+    rig.after(60);
+    let saved = FsLibraryStore::saved_details(&path).unwrap();
+    assert_eq!((saved.title.as_str(), saved.tags.len(), saved.events.len()), ("Last alive", 2, 1));
+    let details = rig.details("clip");
+    assert_eq!(details["title"], "Last alive");
+    assert_eq!(details["events"][0]["label"], "Here");
+    assert_eq!(details["bookmarks"], details["events"]);
+    assert!(!rig.has("change-1"));
+    assert!(rig.status().library > library, "the app reads the library again");
+    let calls = rig.calls();
+    let place = |what: &str| calls.iter().position(|c| c.starts_with(what)).unwrap();
+    assert!(place("details clip") < place("delete change-1"), "or the phone would show the old title: {calls:?}");
+}
+
+#[test]
+fn a_change_stays_on_drive_until_the_details_are_there_too() {
+    let mut rig = Rig::new();
+    rig.add("clip", |_| {});
+    rig.after(60);
+    rig.phone("change-1", &PhoneChange { favorite: Some(true), ..change(&["clip"]) });
+    rig.world().fail = vec![("details", DriveError::Later("No connection.".into()))];
+    rig.after(60);
+    assert!(rig.has("change-1"));
+    rig.after(60);
+    assert!(!rig.has("change-1"));
+    assert_eq!(rig.details("clip")["favorite"], true);
+}
+
+#[test]
+fn a_clip_deleted_on_the_phone_only_leaves_this_pc_if_the_user_said_so() {
+    let mut rig = Rig::new();
+    let keep = rig.add("keep", |_| {});
+    let bin = rig.add("bin", |_| {});
+    let refused = rig.add("refused", |c| c.title = "refused".into());
+    rig.after(60);
+    for clip in ["keep", "bin", "refused"] {
+        rig.trash(clip);
+    }
+    rig.phone("change-1", &PhoneChange { delete: Some(DeleteFrom::Drive), ..change(&["keep"]) });
+    rig.phone("change-2", &PhoneChange { delete: Some(DeleteFrom::DriveAndPc), ..change(&["bin", "refused", "../other"]) });
+    rig.calls();
+    rig.after(60);
+    assert!(keep.exists() && !bin.exists() && refused.exists());
+    assert!(bin.with_extension("mp4.binned").exists());
+    assert!(!rig.has("change-1"));
+    assert!(rig.has("change-2"), "one of its clips may be on another PC");
+    assert!(rig.clip_state("keep").removed && rig.clip_state("bin").removed);
+    let problem = rig.status().phone_problem.unwrap();
+    assert!(problem.starts_with("“refused” was deleted on your phone, but it's still on this PC."), "{problem}");
+    rig.after(60);
+    assert_eq!(rig.sent(), [""; 0], "nothing goes back to Drive");
+}
+
+#[test]
+fn an_album_gets_its_new_name_on_every_clip() {
+    let mut rig = Rig::new();
+    let best = |c: &mut ClipMetadata| c.tags = vec!["best".into()];
+    let on_drive = rig.add("clip", best);
+    let old = rig.add("old", |c| {
+        best(c);
+        c.created_at -= Age::hours(1);
+    });
+    rig.after(60);
+    rig.phone("change-1", &PhoneChange {
+        renamed_album: Some("Best".into()),
+        remove_tags: vec!["Best".into()],
+        add_tags: vec!["Clutches".into()],
+        ..change(&["clip"])
+    });
+    rig.after(60);
+    for path in [on_drive, old] {
+        assert_eq!(FsLibraryStore::saved_details(&path).unwrap().tags, ["Clutches"]);
+    }
+    assert!(!rig.has("change-1"));
+}
+
+#[test]
+fn a_clip_that_is_only_on_drive_can_still_be_changed() {
+    let mut rig = Rig::new();
+    let path = rig.add("clip", |c| c.note = "Kept".into());
+    rig.after(60);
+    std::fs::remove_file(FsLibraryStore::sidecar_path_for(&path)).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    rig.phone("change-1", &PhoneChange { title: Some("Ace".into()), ..change(&["clip"]) });
+    rig.after(60);
+    let details = rig.details("clip");
+    assert_eq!((details["title"].as_str(), details["note"].as_str()), (Some("Ace"), Some("Kept")));
+    assert!(!rig.has("change-1"));
+
+    // The drive with the library is unplugged. That doesn't mean the clips are gone.
+    rig.phone("change-2", &PhoneChange { title: Some("Two".into()), ..change(&["clip"]) });
+    std::fs::rename(rig.dir.path().join("clips"), rig.dir.path().join("unplugged")).unwrap();
+    rig.after(60);
+    assert!(rig.has("change-2"));
+}
+
+#[test]
+fn a_change_that_cannot_be_used_is_left_alone() {
+    let mut rig = Rig::new();
+    let path = rig.add("clip", |_| {});
+    rig.after(60);
+    rig.phone("newer", &PhoneChange { version: 99, title: Some("No".into()), ..change(&["clip"]) });
+    rig.phone("unknown", &PhoneChange { title: Some("No".into()), ..change(&["from-another-pc"]) });
+    rig.after(60);
+    rig.calls();
+    rig.after(60);
+    assert!(rig.has("newer") && rig.has("unknown"));
+    assert!(!rig.calls().iter().any(|c| c.starts_with("read")), "each is read once");
+    assert_eq!(FsLibraryStore::saved_details(&path).unwrap().title, "clip");
+}
+
+#[test]
+fn a_change_reaches_details_on_drive_also_when_only_videos_upload() {
+    let mut rig = Rig::new();
+    let path = rig.add("clip", |_| {});
+    rig.after(60);
+    let config = AppConfig { clips_dir: rig.dir.path().join("clips"), drive_videos_only: true, ..AppConfig::default() };
+    rig.uploader.tell(News::Settings(Box::new(config)));
+    rig.phone("change-1", &PhoneChange { title: Some("Ace".into()), ..change(&["clip"]) });
+    rig.after(60);
+    assert_eq!(FsLibraryStore::saved_details(&path).unwrap().title, "Ace");
+    assert_eq!(rig.details("clip")["title"], "Ace");
+    assert!(!rig.has("change-1"));
 }

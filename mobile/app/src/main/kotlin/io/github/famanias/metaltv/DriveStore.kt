@@ -418,14 +418,14 @@ class DriveStore(
             var folder: String? = null
             while (true) {
                 val next = kept.changes.find { !it.sent } ?: break
-                val id = next.fileId ?: api.newId()
+                val id = next.fileId ?: api.newIds(1).first()
                 val named = next.copy(fileId = id)
                 fun replace(old: KeptChange, new: KeptChange) = commit { it.copy(changes = it.changes.map { c -> if (c == old) new else c }) }
                 if (next != named) replace(next, named)
                 val parent = folder ?: api.folder().also { folder = it }
                 val change = next.change
                 val about = mapOf("metal" to "change", "by" to "phone") + (change.clips.singleOrNull()?.let { mapOf("clip" to it) } ?: emptyMap())
-                api.putSmall(NewFile(id, "change ${change.at}.json", parent, "application/json", about), metalJson.encodeToString(change).encodeToByteArray())
+                api.putSmall(NewFile(id, "change ${change.at}.json", "application/json", about, parent), metalJson.encodeToString(change).encodeToByteArray())
                 // After the file, or the PC could miss that its own copy was to go too.
                 if (change.delete != null) change.clips.forEach(::trash)
                 replace(named, named.copy(sent = true))
@@ -438,9 +438,7 @@ class DriveStore(
             val old = kept.clips.find { it.clip.id == clip }
             val parts = listOf("clip", "details", "picture")
             val found = api.list(clip).filter { it.appProperties["metal"] in parts }.sortedBy { parts.indexOf(it.appProperties["metal"]) }.map { it.id }
-            for (id in (listOfNotNull(old?.clip?.videoId) + found).distinct()) {
-                try { api.trash(id) } catch (e: DriveError) { if (e.status != 404) throw e }
-            }
+            (listOfNotNull(old?.clip?.videoId) + found).distinct().forEach(api::trash)
         }
 
         /**
@@ -453,21 +451,26 @@ class DriveStore(
             return sent.mapNotNull { it.fileId }.filter { it !in there && api.file(it) == null }.toSet()
         }
 
+        /** IDs of changes that this version can't read. They're left for the PC. */
+        private val unreadable = mutableSetOf<String>()
+
         /** Changes made before the app was installed again, or on another phone. */
         private fun others(files: List<RemoteFile>): List<KeptChange> {
             val known = kept.changes.map { it.fileId }.toSet()
-            return files.filter { it.appProperties["metal"] == "change" && it.id !in known }.mapNotNull {
+            val new = files.filter { it.appProperties["metal"] == "change" && it.id !in known && it.id !in unreadable }
+            return new.mapNotNull { file ->
                 try {
-                    val change = metalJson.decodeFromString<Change>(api.read(it.id).decodeToString())
+                    val change = metalJson.decodeFromString<Change>(api.read(file.id).decodeToString())
                     Instant.parse(change.at)
-                    KeptChange(change, it.id, sent = true).takeIf { change.version <= CHANGE_VERSION }
+                    if (change.version <= CHANGE_VERSION) return@mapNotNull KeptChange(change, file.id, sent = true)
                 } catch (_: IllegalArgumentException) {
-                    null
                 } catch (_: java.time.DateTimeException) {
-                    null
                 } catch (e: DriveError) {
-                    if (e.status == 404) null else throw e
+                    // The PC was quicker.
+                    if (e.status == 404) return@mapNotNull null else throw e
                 }
+                unreadable += file.id
+                null
             }
         }
 
