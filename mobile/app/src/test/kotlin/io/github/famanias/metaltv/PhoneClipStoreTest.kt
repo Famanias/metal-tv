@@ -2,8 +2,13 @@ package io.github.famanias.metaltv
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
@@ -133,7 +138,10 @@ class PhoneClipStoreTest {
         store.addBookmark(clip, 500)
         store.wait { state -> state.clips.any { it.details?.bookmarks == listOf(Bookmark(500), Bookmark(900, "b")) } }
         // Also after a restart.
-        assertEquals("Savage", PhoneClipStore(context, drive).with("mine").heading)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        assertEquals("Savage", PhoneClipStore(context, drive, scope).with("mine").heading)
+        // Two at once never happens in the app, and this one could still write what's deleted below.
+        runBlocking { scope.coroutineContext.job.cancelAndJoin() }
 
         store.delete(listOf(store.with("mine")), alsoFromPc = false)
         store.wait { state -> state.clips.none { it.id == "mine" } }
