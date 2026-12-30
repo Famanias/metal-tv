@@ -62,7 +62,7 @@ class ClipSharer(
         { movie, quality, to, most, onProgress -> makeVideo(context, movie, quality, to, most, onProgress) },
     private val post: (URL, File, String, (Float) -> Unit) -> Unit = { to, video, title, onProgress -> postToDiscord(to, video, title, onProgress = onProgress) },
 ) {
-    var state by mutableStateOf(ShareState(qualities = listOf(Quality(), Quality(720)), available = ShareTo.entries.filterTo(mutableSetOf()) { it !in APPS || appFor(it) != null }))
+    var state by mutableStateOf(ShareState(qualities = listOf(Quality(), Quality(1080, 60), Quality(720)), available = ShareTo.entries.filterTo(mutableSetOf()) { it !in APPS || appFor(it) != null }))
         private set
     private var job: Job? = null
     private val folder = File(context.noBackupFilesDir, "drive")

@@ -37,7 +37,7 @@ private val Volume.heard: Float get() = if (muted || gain < 0.005f) 0f else gain
 fun clipsIn(clip: Clip, all: List<Clip>): List<Clip> {
     val parts = clip.details?.edit?.parts.orEmpty()
     if (parts.isEmpty()) return listOf(clip)
-    return parts.map { it.clip ?: clip.id }.distinct().map { id ->
+    return parts.map { it.clip ?: throw CannotMake("This clip has a part from another clip that was deleted. Cut it again with Metal TV on your PC.") }.distinct().map { id ->
         if (id == clip.id) clip
         else all.find { it.id == id } ?: throw CannotMake("This clip has a part from another clip that isn't on Google Drive. Upload that one from Metal TV on your PC too.")
     }
