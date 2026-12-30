@@ -117,6 +117,19 @@ fun Header(title: String, onBack: (() -> Unit)? = null, start: @Composable () ->
         HorizontalDivider(color = Metal.Border)
     }
 
+/** [Header] with a cross instead of an arrow, for what's put together and then finished. */
+@Composable
+fun CloseHeader(title: String, onClose: () -> Unit) = Column {
+    Row(
+        Modifier.fillMaxWidth().height(60.dp).padding(horizontal = 4.dp),
+        Arrangement.spacedBy(4.dp), Alignment.CenterVertically,
+    ) {
+        IconTap(R.drawable.ic_close, "Close", onTap = onClose)
+        Text(title, Modifier.weight(1f).semantics { heading() }, style = Metal.Heading, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+    HorizontalDivider(color = Metal.Border)
+}
+
 /** A panel under a small grey heading. */
 @Composable
 fun Section(title: String, content: @Composable ColumnScope.() -> Unit) =
