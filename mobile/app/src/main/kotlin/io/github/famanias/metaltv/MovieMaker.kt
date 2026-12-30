@@ -110,18 +110,23 @@ fun factsOf(context: Context, movie: Movie): Map<String, VideoFacts> = movie.pie
 }
 
 /**
- * [movie] for a Media3 player or for making a file. Both need [OneSound] to read the videos. The
- * first piece decides the shape. A CompositionPlayer shows the same thing that [makeVideo] makes.
+ * [movie] for a CompositionPlayer, which shows the same thing that [makeVideo] makes. Give it
+ * [OneSound] to read the videos. [short] is the shorter side: fewer pixels play more smoothly. All
+ * frames stay in, because the player only ends once it has shown the last one it was given.
  */
 @UnstableApi
+fun previewOf(movie: Movie, facts: Map<String, VideoFacts>, short: Int) = compositionOf(movie, facts, short, null)
+
+/** The first piece decides the shape. Null for [fps] keeps every frame. */
+@UnstableApi
 @androidx.annotation.OptIn(androidx.media3.common.util.ExperimentalApi::class)
-fun compositionOf(movie: Movie, facts: Map<String, VideoFacts>, quality: Quality): Composition {
+private fun compositionOf(movie: Movie, facts: Map<String, VideoFacts>, short: Int, fps: Int?): Composition {
     // More than the file has would make the clocks of picture and sound differ.
     val pieces = movie.pieces.map { it.copy(startMs = it.startMs.coerceAtLeast(0), endMs = minOf(it.endMs, facts.getValue(it.video).durationMs)) }
         .filter { it.endMs > it.startMs }
     if (pieces.isEmpty()) throw CannotMake("Nothing is left of this clip after the cuts.")
     val first = facts.getValue(pieces[0].video)
-    val (width, height) = sizeFor(first.width, first.height, movie.crop, quality.short)
+    val (width, height) = sizeFor(first.width, first.height, movie.crop, short)
 
     fun item(piece: Piece, sound: Int?) = EditedMediaItem.Builder(
         MediaItem.Builder().setUri(piece.video).setTag(Wanted(sound)).setClippingConfiguration(
@@ -134,7 +139,7 @@ fun compositionOf(movie: Movie, facts: Map<String, VideoFacts>, quality: Quality
         val fact = facts.getValue(piece.video)
         val effects = buildList<Effect> {
             // First, on the video's own picture, so nothing made from it can show what's hidden.
-            add(Cover(piece.hidden, movie.areas, quality.fps))
+            add(Cover(piece.hidden, movie.areas, fps))
             if (movie.crop != CropTo.Original) {
                 val (w, h) = shown(movie.crop, fact.width.toFloat() / fact.height)
                 val left = -1 + 2 * (1 - w) * movie.cropAt
@@ -172,7 +177,7 @@ private fun loudness(gain: Float) = ChannelMixingAudioProcessor().apply {
 private data class Wanted(val sound: Int?)
 
 /**
- * Reads the one sound track that [compositionOf] asks for and none of the others: Media3 itself would
+ * Reads the one sound track that [makeVideo] or [previewOf] asks for and none of the others: Media3 itself would
  * pick one, and what's muted must never even be read.
  */
 @UnstableApi
@@ -209,12 +214,12 @@ private class OneSoundReader(reader: Extractor, private val sound: Int?) : Forwa
 
 /** Paints solid boxes over the picture, and leaves out frames above [fps]. */
 @UnstableApi
-private class Cover(private val always: List<HiddenBox>, private val areas: List<EditArea>, private val fps: Int) : GlEffect {
+private class Cover(private val always: List<HiddenBox>, private val areas: List<EditArea>, private val fps: Int?) : GlEffect {
     override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram = CoverProgram(always, areas, fps, useHdr)
 }
 
 @UnstableApi
-private class CoverProgram(private val always: List<HiddenBox>, private val areas: List<EditArea>, private val fps: Int, useHdr: Boolean) :
+private class CoverProgram(private val always: List<HiddenBox>, private val areas: List<EditArea>, private val fps: Int?, useHdr: Boolean) :
     BaseGlShaderProgram(useHdr, 1) {
     private val copy = try {
         GlProgram(COPY_VERTEX, COPY_FRAGMENT).apply {
@@ -235,6 +240,7 @@ private class CoverProgram(private val always: List<HiddenBox>, private val area
     }
 
     override fun queueInputFrame(provider: GlObjectsProvider, input: GlTextureInfo, timeUs: Long) {
+        if (fps == null) return super.queueInputFrame(provider, input, timeUs)
         if (firstUs == C.TIME_UNSET) firstUs = timeUs
         // A quarter of a frame early still counts, so uneven frame times don't drop the wrong ones.
         val slot = floor((timeUs - firstUs) * fps / 1_000_000.0 + 0.25).toLong()
@@ -255,7 +261,7 @@ private class CoverProgram(private val always: List<HiddenBox>, private val area
         GlUtil.checkGlError()
         val ms = presentationTimeUs / 1000
         // One frame more on both sides: rather too long than a frame too short.
-        val margin = 1000L / fps + 1
+        val margin = 1000L / (fps ?: 30) + 1
         for (box in always + areas.filter { ms >= it.fromMs - margin && ms <= it.toMs + margin }.map { it.box }) paint(box)
     } catch (e: GlUtil.GlException) {
         throw VideoFrameProcessingException(e, presentationTimeUs)
@@ -338,7 +344,7 @@ suspend fun makeVideo(
         for (attempt in 1..3) {
             val bitrate = bitrateFor(quality.short, quality.fps, movie.lengthMs, aim) ?: throw CannotMake(TOO_LONG)
             val chosen = if (aim == null) quality else Quality(minOf(quality.short, shortFor(bitrate)), if (bitrate < 1_500_000) minOf(quality.fps, 30) else quality.fps)
-            withContext(Dispatchers.Main) { make(context, compositionOf(movie, facts, chosen), bitrate, to, onProgress) }
+            withContext(Dispatchers.Main) { make(context, compositionOf(movie, facts, chosen.short, chosen.fps), bitrate, to, onProgress) }
             val size = to.length()
             if (maxBytes == null || size <= maxBytes) {
                 made = true
