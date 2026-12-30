@@ -1,8 +1,11 @@
-//! Uploads clips to the user's own Google Drive, on a thread of its own.
+//! Uploads clips to the user's own Google Drive, and gets the phone's from there, on a thread of its
+//! own.
 //!
 //! The recorder must never wait for that thread, which runs in Windows' background mode and can be
 //! starved by a game. So it shares no lock with it: news goes one way through a channel, and the
 //! status is only ever read with `try_lock`.
+
+mod arrivals;
 
 use crate::recorder::remux_command;
 use crate::targets::enumerate_windows;
@@ -15,6 +18,7 @@ use metal_core::config::AppConfig;
 use metal_core::games::GameDetector;
 use metal_core::library::FsLibraryStore;
 use metal_core::models::{ClipMetadata, DriveActivity, DriveStatus};
+use metal_ffmpeg::discovery::FfmpegPaths;
 use metal_ffmpeg::job_object::JobObject;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
@@ -54,8 +58,6 @@ const RETRY_LONGEST: Duration = Duration::from_secs(30 * 60);
 const FOLDER_FOR: Duration = Duration::from_secs(10 * 60);
 /// Older uploads looked at each time there's nothing to do, to notice ones deleted on Drive.
 const CHECKS_AT_ONCE: usize = 10;
-/// How often to look for files from the phone.
-const PHONE_EVERY: Duration = Duration::from_secs(60);
 const A_LONG_TIME: Duration = Duration::from_secs(3600);
 /// How often to ask how full Drive is while there's nothing to upload.
 const STORAGE_EVERY: Duration = Duration::from_secs(30 * 60);
@@ -70,7 +72,7 @@ pub struct Setup {
     /// `cloud.json`. Copies made for uploading go in a folder beside it.
     pub state_path: PathBuf,
     pub config: AppConfig,
-    pub ffmpeg: Option<PathBuf>,
+    pub ffmpeg: Option<FfmpegPaths>,
     pub connect: Connect,
     pub busy: Busy,
     /// How often `busy` is asked, also during an upload.
@@ -282,7 +284,7 @@ pub struct Queue {
     shared: Arc<Shared>,
     inbox: Receiver<News>,
     connect: Connect,
-    ffmpeg: Option<PathBuf>,
+    ffmpeg: Option<FfmpegPaths>,
     state_path: PathBuf,
     /// No details files or pictures. Those already on Drive stay as they are.
     videos_only: bool,
@@ -308,9 +310,6 @@ pub struct Queue {
     /// The clips folder could be read at the last scan.
     library_there: bool,
     asked: Vec<PathBuf>,
-    /// What the phone left on Drive, as of the last look.
-    phone_files: Vec<PhoneFile>,
-    phone_at: Instant,
     changes: phone_changes::Changes,
     recycle: Recycle,
     /// The files each clip's details and picture were last sent from, or found to be the same.
@@ -329,6 +328,13 @@ pub struct Queue {
     /// Clips whose copy came out different.
     different: HashSet<String>,
     why_failed: HashMap<String, String>,
+
+    /// What the phone made and this PC hasn't dealt with, as Drive last said it.
+    phone_files: Vec<PhoneFile>,
+    /// When to ask for that again.
+    phone_at: Instant,
+    /// When to try a video of the phone's again that couldn't be brought in, by its ID on Drive.
+    phone_later: HashMap<String, Instant>,
 }
 
 type Outcome<T = ()> = Result<T, DriveError>;
@@ -426,8 +432,6 @@ impl Queue {
             clips: Vec::new(),
             library_there: false,
             asked: Vec::new(),
-            phone_files: Vec::new(),
-            phone_at: now,
             changes: HashMap::new(),
             recycle: setup.recycle,
             sent: HashMap::new(),
@@ -439,6 +443,9 @@ impl Queue {
             tries: HashMap::new(),
             different: HashSet::new(),
             why_failed: HashMap::new(),
+            phone_files: Vec::new(),
+            phone_at: now,
+            phone_later: HashMap::new(),
         };
         (queue, uploader)
     }
@@ -575,7 +582,7 @@ impl Queue {
             self.scan()?;
         }
 
-        self.look_at_phone_files()?;
+        self.look_at_phone()?;
         let used = self.apply_changes()?;
 
         for found in self.clips.clone() {
@@ -596,6 +603,10 @@ impl Queue {
         }
         // The phone shows its own change until the file is gone, so that comes after the details.
         self.drop_changes(used)?;
+
+        if self.bring_in()? {
+            return Ok(Duration::ZERO);
+        }
 
         let until_scan = self.scan_at.saturating_duration_since(self.now);
         let mut waiting: Vec<Found> =
@@ -792,10 +803,11 @@ impl Queue {
             state.current = Some(about.account);
             self.sent.clear();
             self.checked.clear();
-            self.phone_files.clear();
-            self.phone_at = self.now;
         }
         state.stopped = false;
+        self.phone_files.clear();
+        self.phone_later.clear();
+        self.phone_at = self.now;
         self.folder_until = None;
         self.known = true;
         self.save()
@@ -827,21 +839,6 @@ impl Queue {
             // Nothing the user is waiting for.
             Err(_) => Ok(()),
         }
-    }
-
-    /// Now and then, but not during a game.
-    fn look_at_phone_files(&mut self) -> Outcome {
-        if self.now < self.phone_at || self.watch.busy().is_some() {
-            return Ok(());
-        }
-        self.phone_at = self.now + PHONE_EVERY;
-        match self.drive()?.phone_files() {
-            Ok(files) => self.phone_files = files,
-            Err(DriveError::SignedOut) => return Err(DriveError::SignedOut),
-            // Nothing the user is waiting for here. It's tried again in a minute.
-            Err(_) => {}
-        }
-        Ok(())
     }
 
     /// Looks through the library for new, changed and moved clips.
@@ -1273,7 +1270,7 @@ impl Queue {
         let part = copy.with_extension("part");
         // Opened here because FFmpeg wouldn't let the user rename or delete it meanwhile.
         let input = File::open(video).map_err(|e| unreadable(video, &e))?;
-        let mut command = remux_command(&ffmpeg, Path::new("pipe:0"), &part);
+        let mut command = remux_command(&ffmpeg.ffmpeg, Path::new("pipe:0"), &part);
         command.stdin(Stdio::from(input));
         let job = JobObject::new().map_err(|e| DriveError::Later(e.to_string()))?;
         let mut child = job.spawn_hidden(&mut command).map_err(|e| DriveError::Later(e.to_string()))?;

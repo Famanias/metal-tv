@@ -437,7 +437,7 @@ class DriveStore(
         private fun trash(clip: String) {
             val old = kept.clips.find { it.clip.id == clip }
             val parts = listOf("clip", "details", "picture")
-            val found = api.list(clip).filter { it.appProperties["metal"] in parts }.sortedBy { parts.indexOf(it.appProperties["metal"]) }.map { it.id }
+            val found = api.list(clip).filter { it.appProperties["clip"] == clip && it.appProperties["metal"] in parts }.sortedBy { parts.indexOf(it.appProperties["metal"]) }.map { it.id }
             (listOfNotNull(old?.clip?.videoId) + found).distinct().forEach(api::trash)
         }
 

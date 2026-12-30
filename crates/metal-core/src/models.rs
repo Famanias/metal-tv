@@ -354,6 +354,11 @@ pub enum DriveActivity {
         #[serde(default)]
         clip: String,
     },
+    /// Getting a video that was added on the phone.
+    Downloading {
+        title: String,
+        percent: u8,
+    },
     /// Goes on by itself. Completes "Waiting …", such as "until your game closes".
     Waiting {
         why: String,
@@ -380,8 +385,8 @@ pub struct DriveStatus {
     pub used_bytes: Option<u64>,
     /// `None` if the account has no limit.
     pub limit_bytes: Option<u64>,
-    /// Goes up whenever changes from the phone were made in the library.
-    pub library: u64,
+    /// Goes up whenever something from the phone came into the library or changed there.
+    pub arrived: u64,
     /// What couldn't be done that was asked for on the phone. A whole sentence.
     pub phone_problem: Option<String>,
 }

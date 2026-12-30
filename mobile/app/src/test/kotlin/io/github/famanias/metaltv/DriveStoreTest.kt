@@ -34,6 +34,7 @@ import java.io.File
 import java.io.IOException
 import java.io.InterruptedIOException
 import java.net.InetSocketAddress
+import java.net.URLDecoder
 import java.time.Duration
 import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
@@ -97,7 +98,7 @@ private class PretendDrive {
     fun handle(x: HttpExchange) = answer(x)
 
     private fun answer(x: HttpExchange) {
-        val query = x.requestURI.query.orEmpty()
+        val query = URLDecoder.decode(x.requestURI.rawQuery.orEmpty(), "UTF-8")
         asked += Asked("${x.requestURI.path}?$query", x.requestHeaders.getFirst("Authorization"), x.requestHeaders.getFirst("Range"))
         if (instead(x)) return
         if (x.requestURI.path == "/session") return session(x)

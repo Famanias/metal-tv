@@ -99,7 +99,7 @@ impl Queue {
         }
 
         if work.changed {
-            self.shared.change(|s| s.library += 1);
+            self.shared.change(|s| s.arrived += 1);
         }
         if let Some(why) = work.problem {
             self.shared.change(|s| s.phone_problem = Some(why));
