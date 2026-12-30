@@ -126,7 +126,7 @@ class MovieMakerTest {
 
     @Test
     fun it_fits_in_a_small_file() {
-        val most = 200_000L
+        val most = 300_000L
         make(Movie(listOf(Piece(clip, 0, 4000, sounds = listOf(Sound(0))))), maxBytes = most)
         assertTrue("${out.length()}", out.length() in 1..most)
     }

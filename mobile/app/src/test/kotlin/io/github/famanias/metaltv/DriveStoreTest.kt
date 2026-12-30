@@ -720,7 +720,8 @@ class DriveStoreTest {
             false
         }
         store.refresh()
-        wait("a break") { drive.unfinished?.third?.size == 2_097_152 && store.state.value.uploads.single().state is UploadState.Waiting }
+        // The second piece may have been on its way as a whole already.
+        wait("a break") { drive.unfinished?.third?.size in setOf(2_097_152, 4_194_304) && store.state.value.uploads.single().state is UploadState.Waiting }
         drive.instead = { false }
         wifi(true)
 

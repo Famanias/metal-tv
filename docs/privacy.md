@@ -6,21 +6,28 @@ This is the privacy policy of Metal TV for Android and Metal TV for Windows, mad
 
 ## Metal TV for Android
 
-You sign in with Google so the app can show the clips that Metal TV on your PC uploaded to your Google Drive. The app only asks for access to files that Metal TV made. It can't see anything else in your Drive.
+You sign in with Google so the app can show the clips that Metal TV on your PC uploaded to your Google Drive, and add new ones. The app only asks for access to files that Metal TV made. It can't see anything else in your Drive.
 
 **What it uses, and why**
 
 - **Your clips on Google Drive:** the videos, preview pictures and details such as title, game, tags, notes, bookmarks and edits. It uses these to show, play, download and share your clips.
+- **Videos you import:** the app only sees the ones you pick. It uploads them to your Google Drive with a preview picture and the title, game and tags you enter. Metal TV on your PC then downloads them into its library.
 - **Your Google account's email address and ID:** to show which account is connected and to keep accounts apart.
 - **How full your Google Drive is:** to show it in Settings.
 
 **What it keeps on your phone**
 
-The list of your clips, their details and previews, the videos you download, your account's email address and ID, how full your Drive is, and your Wi-Fi setting. These are in the app's private storage, which other apps can't open, and they aren't part of your phone's backups. Google Play services handles the sign-in. The app never sees your password.
+The list of your clips, their details and previews, the videos you download, your account's email address and ID, how full your Drive is, your Wi-Fi setting, uploads that aren't finished, videos made for sharing (deleted after about a day), and your Discord webhook address if you enter one. These are in the app's private storage, which other apps can't open, and they aren't part of your phone's backups. Google Play services handles the sign-in. The app never sees your password.
 
 **Where it sends data**
 
-Only to Google, over encrypted connections, to sign you in and to read your clips. If you share a clip, the app you choose gets that video, and that app's own privacy policy applies.
+Only over encrypted connections, and only to:
+
+- **Google**, to sign you in, to read your clips, and to upload the videos you import and the links you make.
+- **Discord**, if you post a clip there. It gets the video and the clip's title.
+- **The app you share a clip with.** It gets that video, and its own privacy policy applies.
+
+When you share a clip, the app makes a new video without the parts you hid, muted or cut off. **Copy link** uploads that video to your Google Drive and lets anyone who has the link watch it. Google may show your Google account's name with it. **Turn off link** deletes that video from Drive.
 
 ## Metal TV for Windows
 
@@ -50,7 +57,7 @@ We have none of your data, so there's nothing for us to keep or delete. You deci
 - **On your PC:** delete clips in the library. Uninstalling the app leaves your clips and settings, so delete those folders yourself if you don't want them.
 - **On Google Drive:** delete the **Metal TV** folder. Deleting a clip or disconnecting in Metal TV doesn't delete it from Drive.
 - **Access to your Google account:** remove Metal TV at [myaccount.google.com/connections](https://myaccount.google.com/connections). This signs out both your PC and your phone.
-- **What you shared:** delete it where you shared it.
+- **What you shared:** delete it where you shared it. For a link from your phone, open **Share** on the clip and tap **Turn off link**.
 
 ## Changes
 
