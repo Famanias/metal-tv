@@ -18,6 +18,8 @@ data class Clip(
     val uploadedAt: String,
     val details: ClipDetails? = null,
     val noDetails: NoDetails? = null,
+    /** Recorded on this phone and not on Drive, so this is the only copy. */
+    val onlyHere: Boolean = false,
 ) {
     val createdAt: Instant get() = Instant.parse(details?.createdAt ?: uploadedAt)
     val game: String get() = details?.game.orEmpty()

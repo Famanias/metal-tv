@@ -34,6 +34,8 @@ data class ClipDetails(
     /** Drive ID of the preview. Null while there's none that is safe to show. */
     val picture: String?,
     val kind: Kind = Kind.Clip,
+    /** Bookmarks, kills and steals, sorted by time. An older Metal TV only sends [bookmarks]. */
+    val moments: List<Moment> = emptyList(),
 ) {
     init {
         Instant.parse(createdAt) // or it can't be sorted

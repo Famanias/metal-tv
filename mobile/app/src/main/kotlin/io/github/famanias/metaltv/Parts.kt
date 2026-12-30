@@ -68,7 +68,7 @@ fun PrivacyLink() {
     ) { Text("Privacy policy", style = Metal.Small.copy(textDecoration = TextDecoration.Underline)) }
 }
 
-/** [main] is the solid amber one: at most one on a screen. */
+/** [main] is the solid amber one: at most one on a screen. [danger] is red, for what can't be undone. */
 @Composable
 fun MetalButton(
     text: String,
@@ -76,6 +76,7 @@ fun MetalButton(
     @DrawableRes icon: Int? = null,
     main: Boolean = false,
     enabled: Boolean = true,
+    danger: Boolean = false,
     onTap: () -> Unit,
 ) {
     val color = if (main) Metal.Canvas else Metal.Text
@@ -84,8 +85,8 @@ fun MetalButton(
             .alpha(if (enabled) 1f else 0.5f)
             .heightIn(min = 48.dp)
             .clip(Rounded)
-            .background(if (main) Metal.Amber else Metal.Control)
-            .border(1.dp, if (main) Metal.Amber else Metal.BorderStrong, Rounded)
+            .background(if (danger) Metal.Danger else if (main) Metal.Amber else Metal.Control)
+            .border(1.dp, if (danger) Metal.Danger else if (main) Metal.Amber else Metal.BorderStrong, Rounded)
             .clickable(enabled, role = Role.Button, onClick = onTap)
             .padding(horizontal = 16.dp, vertical = 8.dp),
         Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),

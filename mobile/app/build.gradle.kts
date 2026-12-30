@@ -58,6 +58,7 @@ android {
         }
     }
     buildFeatures.compose = true
+    buildFeatures.buildConfig = true
     testOptions.unitTests.isIncludeAndroidResources = true
     testOptions.unitTests.all {
         it.systemProperty("maven.repo.local", File(gradle.gradleUserHomeDir, "robolectric").path)

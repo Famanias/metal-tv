@@ -152,13 +152,6 @@ private fun SettingRow(title: String, modifier: Modifier, end: @Composable () ->
     end()
 }
 
-/** Only the look: the whole row is what's tapped. */
-@Composable
-private fun Switch(on: Boolean) = Box(
-    Modifier.size(42.dp, 24.dp).background(if (on) Metal.Amber else Metal.Border, CircleShape).padding(3.dp),
-    if (on) Alignment.CenterEnd else Alignment.CenterStart,
-) { Box(Modifier.size(18.dp).background(if (on) Color.White else Metal.TextSecondary, CircleShape)) }
-
 /** `15 GB`, not `15.0 GB`. */
 private fun shortBytes(bytes: Long) = formatBytes(bytes).replace(".0 GB", " GB")
 

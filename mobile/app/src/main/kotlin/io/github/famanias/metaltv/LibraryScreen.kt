@@ -244,45 +244,6 @@ private fun FilterRow(filters: Filters, games: List<String>, albums: List<String
     }
 }
 
-/** 36 dp high, but it can be tapped in 48 dp: Compose sees to that. */
-private fun Modifier.chip(on: Boolean): Modifier {
-    val shape = RoundedCornerShape(Metal.Radius)
-    return clip(shape).background(if (on) Metal.AmberTint else Metal.Control).border(1.dp, if (on) Metal.Amber else Metal.BorderStrong, shape)
-}
-
-/** A drop-down list. Null is [all] of them. */
-@Composable
-private fun Choice(all: String, names: List<String>, chosen: String?, onChoose: (String?) -> Unit) = Box {
-    var open by remember { mutableStateOf(false) }
-    val color = if (chosen != null) Metal.Amber else Metal.Text
-    Row(
-        Modifier.chip(chosen != null).clickable(role = Role.DropdownList) { open = true }
-            .heightIn(min = 36.dp).padding(start = 13.dp, end = 9.dp),
-        Arrangement.spacedBy(5.dp), Alignment.CenterVertically,
-    ) {
-        Text(chosen ?: all, Modifier.weight(1f, fill = false), style = Metal.Body.copy(color = color), maxLines = 1, overflow = TextOverflow.Ellipsis)
-        MetalIcon(R.drawable.ic_chevron_down, null, if (chosen != null) color else Metal.TextSecondary)
-    }
-    DropdownMenu(
-        open, { open = false },
-        shape = RoundedCornerShape(Metal.Radius), containerColor = Metal.Control, border = BorderStroke(1.dp, Metal.BorderStrong),
-    ) {
-        for (name in listOf(null) + names) {
-            val on = name == chosen
-            DropdownMenuItem(
-                { Text(name ?: all, style = Metal.Body.copy(color = if (on) Metal.Amber else Metal.Text)) },
-                onClick = {
-                    open = false
-                    onChoose(name)
-                },
-                Modifier.semantics { selected = on },
-                trailingIcon = if (on) ({ MetalIcon(R.drawable.ic_check, null, Metal.Amber, 20.dp) }) else null,
-            )
-        }
-        if (names.isEmpty()) Text("Games and tags come from your PC.", Modifier.padding(horizontal = 12.dp, vertical = 8.dp), style = Metal.Small)
-    }
-}
-
 /** What's wrong, while the clips stay. */
 @Composable
 private fun Notice(state: StoreState, onConnect: () -> Unit) {
@@ -365,11 +326,3 @@ private fun ClipCard(clip: Clip, picture: File?, download: Download?, width: Int
         }
     }
 
-/** On a picture, so it has its own dark background. */
-@Composable
-private fun Pill(modifier: Modifier, amber: Boolean = false, content: @Composable () -> Unit) = Box(
-    modifier.padding(7.dp).clip(CircleShape)
-        .background(if (amber) Metal.AmberTint else Metal.Canvas.copy(alpha = 0.85f))
-        .border(1.dp, if (amber) Metal.Amber else Metal.Border, CircleShape)
-        .padding(horizontal = 8.dp, vertical = 3.dp),
-) { content() }
