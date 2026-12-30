@@ -61,6 +61,7 @@ data class NewFile(val id: String, val name: String, val type: String, val prope
     val id: String? = null, val name: String, val mimeType: String, val parents: List<String>? = null, val appProperties: Map<String, String>,
 )
 @Serializable private class Properties(val appProperties: Map<String, String>)
+@Serializable private class Permission(val role: String, val type: String, val allowFileDiscovery: Boolean)
 @Serializable private class Trash(val trashed: Boolean)
 @Serializable private class Ids(val ids: List<String>)
 @Serializable private class FilePage(val nextPageToken: String? = null, val files: List<RemoteFile>)
@@ -123,6 +124,12 @@ class DriveApi(
     fun links(clip: String): List<RemoteFile> {
         val query = encode("appProperties has { key='link' and value='$clip' } and trashed=false")
         return json("$files?q=$query&orderBy=createdTime desc&pageSize=100&fields=${encode("files($FILE)")}".replace(" ", "+"), FilePage.serializer()).files
+    }
+
+    /** Lets anyone who has the file's address watch it. */
+    fun openToAll(id: String) {
+        val anyone = googleJson.encodeToString(Permission("reader", "anyone", false)).encodeToByteArray()
+        change("POST", "$files/${encode(id)}/permissions?fields=id", JSON, anyone).close()
     }
 
     /** For files to make. */

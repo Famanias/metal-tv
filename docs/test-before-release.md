@@ -620,16 +620,26 @@ You need an Android phone (Android 8 or newer) and the Google account that's con
   - **Expect:** the clip's picture has that part covered.
   2. Open the clip, watch it from the start, and go in and out of full screen a few times.
   - **Expect:** a solid box covers that part all the time, also in the very first moment and while the phone turns.
-  3. Tap **Share**.
-  - **Expect:** **Can't share this clip here**, and why. Nothing is shared.
-  4. On your PC, mute a sound track in another clip, wait a minute, and tap **Share** on the phone.
-  - **Expect:** it can't be shared either.
+  3. On your PC, also mute the microphone of the clip, and wait a minute. On the phone, tap **Share**, then **Save to this phone**.
+  - **Expect:** it downloads, makes the video and says **Saved to your gallery.** In the gallery's video, the part is covered from the first to the last moment and the microphone can't be heard. The other sounds can.
 
 - [ ] **K5. Share**
-  1. Open a clip without edits and tap **Share**.
-  - **Expect:** it downloads if it has to, then Android's list of apps opens.
-  2. Choose an app and send it to yourself.
+
+  Use the clip from K4, and check in every place that the part is covered and the microphone silent.
+  1. Tap **Share**, then **More apps**, and send it to yourself.
   - **Expect:** the video arrives and plays with sound.
+  2. Tap **Share**, then **TikTok**. Do the same with **YouTube**. You don't have to post it. An app you don't have isn't in the list.
+  - **Expect:** the app opens with the video ready to post.
+  3. Tap **Discord**, enter something that isn't a webhook address, then the real one.
+  - **Expect:** the first is refused with how to find the right one. After the second, the clip is in the channel, and the next one is posted without asking.
+  4. Tap **Copy link**, and open the link in a private browser window, or on a device that isn't signed in.
+  - **Expect:** the video plays, perhaps after a few minutes. The clip isn't twice in the library on your phone or PC.
+  5. Tap **Turn off link**, and load the link again.
+  - **Expect:** it doesn't work anymore.
+  6. Tap **Copy link**, then hide something else on your PC, wait a minute, and tap **Copy link** again.
+  - **Expect:** the new link has it covered. The old one doesn't work.
+  7. Start sharing again and tap **Cancel**.
+  - **Expect:** it stops at once, and sharing works afterwards.
 
 - [ ] **K6. Download**
   1. Tap **Download** on a clip, and turn Wi-Fi off halfway.
@@ -656,6 +666,16 @@ You need an Android phone (Android 8 or newer) and the Google account that's con
   - **Expect:** every button can be read and reached.
   2. Fling through the whole library.
   - **Expect:** it doesn't stutter, and every picture belongs to its clip.
+
+- [ ] **K9. Import**
+  1. In the library, tap **+**, then **Import videos**, and pick two videos. One should be recorded upright.
+  - **Expect:** both are there with a picture, length and size.
+  2. Change a title, choose a game, add a tag, and tap **Import**. Close the app completely while they upload.
+  - **Expect:** they go on uploading. That can take a while, because Android decides when.
+  3. Wait until your PC has them. No game should run.
+  - **Expect:** both are in the library on your PC and on the phone, once each, with the title, game and tag. They play, and the upright one is upright.
+  4. Import another one with Wi-Fi off.
+  - **Expect:** it waits for Wi-Fi, and goes on by itself once it's back.
 
 ## L. Changing clips on the phone
 

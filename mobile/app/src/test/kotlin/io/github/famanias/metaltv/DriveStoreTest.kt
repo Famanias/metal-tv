@@ -1,5 +1,6 @@
 package io.github.famanias.metaltv
 
+import android.app.job.JobScheduler
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
@@ -44,7 +45,9 @@ import java.util.concurrent.Executors
 
 /** A Drive on this computer, with two files on a page. */
 internal class PretendDrive {
-    class Item(val kind: String, val clip: String, val bytes: ByteArray, val at: Instant, val by: String = "pc", val name: String = "x", val link: String = "")
+    class Item(val kind: String, val clip: String, val bytes: ByteArray, val at: Instant, val by: String = "pc", val name: String = "x", val more: Map<String, String> = emptyMap())
+    /** Files that anyone with the address can see. */
+    val public = CopyOnWriteArrayList<String>()
     class Asked(val what: String, val token: String?, val range: String?)
 
     val files = ConcurrentHashMap<String, Item>()
@@ -77,7 +80,7 @@ internal class PretendDrive {
     private fun make(about: JsonObject, bytes: ByteArray, id: String = about["id"]!!.jsonPrimitive.content) {
         clock = clock.plusSeconds(60)
         val properties = about["appProperties"]!!.jsonObject.mapValues { it.value.jsonPrimitive.content }
-        files[id] = Item(properties["metal"]!!, properties["clip"].orEmpty(), bytes, clock, properties["by"]!!, about["name"]!!.jsonPrimitive.content)
+        files[id] = Item(properties["metal"]!!, properties["clip"].orEmpty(), bytes, clock, properties["by"]!!, about["name"]!!.jsonPrimitive.content, properties - setOf("metal", "clip", "by"))
     }
 
     /** A whole clip, as the PC uploads it. */
@@ -105,6 +108,12 @@ internal class PretendDrive {
         if (x.requestHeaders.getFirst("Authorization") != "Bearer $token") return x.send(401, "{}")
         val id = x.requestURI.path.substringAfter("/files/", "")
         val file = files[id]
+        if (id.endsWith("/permissions")) {
+            val body = Json.parseToJsonElement(x.requestBody.readBytes().decodeToString()).jsonObject
+            assertEquals("reader anyone false", listOf("role", "type", "allowFileDiscovery").joinToString(" ") { body[it]!!.jsonPrimitive.content })
+            public += id.removeSuffix("/permissions")
+            return x.send(200, """{"id":"anyoneWithLink"}""")
+        }
         val method = x.requestHeaders.getFirst("X-HTTP-Method-Override") ?: x.requestMethod
         if (id == "generateIds") {
             val count = Regex("count=(\\d+)").find(query)!!.groupValues[1].toInt()
@@ -115,11 +124,11 @@ internal class PretendDrive {
             x.requestURI.path.endsWith("/about") -> x.send(200, """{"user":{"permissionId":"$account","emailAddress":"player@example.com"},
                 "storageQuota":{"limit":"15000","usage":"900"}}""")
             id.isEmpty() -> {
-                val link = Regex("key='link' and value='([^']+)'").find(query)?.groupValues?.get(1)
                 val clip = Regex("key='clip' and value='([^']+)'").find(query)?.groupValues?.get(1)
                 val folder = "value='folder'" in query
-                val all = files.keys.filter { (files[it]!!.kind == "folder") == folder && (clip == null || files[it]!!.clip == clip) }
-                    .filter { (files[it]!!.kind == "link") == (link != null) && (link == null || files[it]!!.link == link) }.sorted()
+                val link = Regex("key='link' and value='([^']+)'").find(query)?.groupValues?.get(1)
+                val all = if (link != null) files.keys.filter { files[it]!!.more["link"] == link }.sortedByDescending { files[it]!!.at }
+                else files.keys.filter { files[it]!!.kind != "link" }.filter { (files[it]!!.kind == "folder") == folder && (clip == null || files[it]!!.clip == clip) }.sorted()
                 val from = Regex("pageToken=(\\d+)").find(query)?.groupValues?.get(1)?.toInt() ?: 0
                 val next = if (from + 2 < all.size) "\"nextPageToken\":\"${from + 2}\"," else ""
                 x.send(200, "{$next\"files\":[${all.drop(from).take(2).joinToString { describe(it) }}]}")
@@ -165,6 +174,8 @@ internal class PretendDrive {
                 val change = json(body)
                 if (change["trashed"] != null) trash[id] = files.remove(id)!!
                 change["appProperties"]?.jsonObject?.get("by")?.let { files[id] = Item(file.kind, file.clip, file.bytes, file.at, it.jsonPrimitive.content, file.name) }
+                change["appProperties"]?.jsonObject?.minus("by")?.takeIf { it.isNotEmpty() }
+                    ?.let { new -> files[id] = Item(file.kind, file.clip, file.bytes, file.at, file.by, file.name, file.more + new.mapValues { it.value.jsonPrimitive.content }) }
                 x.send(200, "{}")
             }
         }
@@ -191,7 +202,7 @@ internal class PretendDrive {
 
     private fun describe(id: String) = files[id]!!.let {
         """{"id":"$id","name":"${it.name}","size":"${it.bytes.size}","md5Checksum":"${md5(it.bytes)}","createdTime":"${it.at}",
-            "modifiedTime":"${it.at}","trashed":false,"appProperties":{"metal":"${it.kind}","by":"${it.by}","clip":"${it.clip}"${if (it.link == "") "" else ",\"link\":\"${it.link}\""}}}"""
+            "modifiedTime":"${it.at}","trashed":false,"appProperties":{"metal":"${it.kind}","by":"${it.by}","clip":"${it.clip}"${it.more.entries.joinToString("") { (k, v) -> ",\"$k\":\"$v\"" }}}}"""
     }
 }
 
@@ -453,7 +464,7 @@ class DriveStoreTest {
         store.download(store.clip("a"))
         store.end("a")
         val file = store.video(store.clip("a"))!!
-        for (id in listOf("a", "b")) drive.files["link-$id"] = PretendDrive.Item("link", "", ByteArray(3), Instant.now(), "link", link = id)
+        for (id in listOf("a", "b")) drive.files["link-$id"] = PretendDrive.Item("link", "", ByteArray(3), Instant.now(), "link", more = mapOf("link" to id))
         store.delete(listOf(store.clip("a")), alsoFromPc = true)
         assertEquals(listOf("b"), store.state.value.clips.map { it.id })
         wait("the trash") { drive.trash.keys == setOf("video-a", "details-a", "picture-a") }
@@ -731,7 +742,7 @@ class DriveStoreTest {
         drive.clip("a", video = video)
         val store = signedIn()
         val clip = store.clip("a")
-        val wait = "Downloads wait for Wi-Fi. Connect to it, or turn off \"Download only on Wi-Fi\" in Settings."
+        val wait = "Downloads wait for Wi-Fi. Connect to it, or turn off \"Use only Wi-Fi\" in Settings."
         wifi(false)
         store.download(clip)
         assertEquals(wait, why(store.end("a")))
@@ -808,6 +819,151 @@ class DriveStoreTest {
         drive.stop()
         val offline = assertThrows(IOException::class.java) { runBlocking { store.latest(bare) } }
         assertEquals("There's no internet connection.", offline.message)
+    }
+
+    private fun video(name: String, bytes: ByteArray): NewVideo {
+        val file = File(context.filesDir, "$name.mp4").apply { writeBytes(bytes) }
+        return NewVideo(
+            Uri.fromFile(file).toString(), "Triple / $name", "Mobile Legends", listOf("ranked"), "2026-12-29T20:00:00Z", 38.0, 1600, 720,
+            tracks = listOf(Track("mix", 0)), id = name,
+        )
+    }
+    private fun DriveStore.waits(id: String, what: UploadState) =
+        try { wait("$what") { state.value.uploads.find { it.id == id }?.state == what } }
+        catch (e: AssertionError) { throw AssertionError("${e.message}, not ${state.value.uploads}") }
+
+    @Test fun uploads_a_video_once() {
+        val store = signedIn()
+        val bytes = ByteArray(3_000_000) { (it * 7).toByte() }
+        store.upload(video("p1", bytes))
+        wait("the clip") { store.state.value.clips.isNotEmpty() && store.state.value.uploads.isEmpty() }
+        val clip = store.clip("p1")
+        assertEquals("Triple / p1", clip.heading)
+        assertEquals("Triple _ p1.mp4", clip.fileName)
+        assertEquals(listOf("ranked"), clip.tags)
+        assertNull(notShareable(clip))
+        assertArrayEquals(bytes, drive.files[clip.videoId]!!.bytes)
+        assertTrue(drive.files.values.all { it.by == "phone" })
+        // The details are there first, because the PC starts as soon as it sees the video.
+        assertTrue(drive.files.values.single { it.kind == "details" }.at < drive.files[clip.videoId]!!.at)
+
+        // Again, also after the clip was taken over by the PC.
+        store.upload(video("p1", bytes))
+        store.again()
+        assertEquals(1, store.state.value.clips.size)
+        assertEquals(1, drive.files.values.count { it.kind == "clip" })
+        assertFalse(File(folder, "uploads.json").exists())
+        assertTrue(File(context.filesDir, "p1.mp4").exists())
+    }
+
+    @Test fun an_upload_waits_for_wifi_and_goes_on_after_a_restart() {
+        val store = signedIn()
+        wifi(false)
+        val bytes = ByteArray(5_000_000) { (it * 7).toByte() }
+        store.upload(video("p1", bytes))
+        store.waits("p1", UploadState.Waiting("Waiting for Wi-Fi"))
+        val job = context.getSystemService(JobScheduler::class.java).allPendingJobs.single()
+        assertTrue(job.isPersisted)
+        assertEquals(0, drive.files.size)
+
+        // Wi-Fi is there, and lost again in the second piece.
+        wifi(true)
+        drive.cutAt = null
+        drive.instead = { x ->
+            if (x.requestURI.path == "/session" && x.requestHeaders.getFirst("Content-Range").startsWith("bytes 2097152-")) wifi(false)
+            false
+        }
+        store.refresh()
+        // The second piece may have been on its way as a whole already.
+        wait("a break") { drive.unfinished?.third?.size in setOf(2_097_152, 4_194_304) && store.state.value.uploads.single().state is UploadState.Waiting }
+        drive.instead = { false }
+        wifi(true)
+
+        val next = open()
+        wait("the clip") { next.state.value.clips.any { it.id == "p1" } && next.state.value.uploads.isEmpty() }
+        assertArrayEquals(bytes, drive.files[next.clip("p1").videoId]!!.bytes)
+        assertEquals(1, drive.count("uploadType=resumable"))
+    }
+
+    @Test fun a_lost_answer_does_not_make_a_second_video() {
+        val store = signedIn()
+        // It arrives, but the phone doesn't hear it.
+        var lost = false
+        drive.instead = { x ->
+            if (!lost && x.requestURI.path.startsWith("/drive/v3/files/new-") && x.requestMethod == "GET") { lost = true; x.send(500, "{}"); true } else false
+        }
+        store.upload(video("p1", ByteArray(1000) { 5 }))
+        store.waits("p1", UploadState.Waiting("Waiting for Google Drive"))
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(31))
+        runBlocking { assertFalse(store.finishUploads()) }
+        assertEquals(1, drive.files.values.count { it.kind == "clip" })
+        assertEquals(listOf("p1"), store.state.value.clips.map { it.id })
+    }
+
+    @Test fun an_upload_that_needs_the_user_holds_up_no_other() {
+        val store = signedIn()
+        val gone = video("gone", ByteArray(10))
+        File(context.filesDir, "gone.mp4").delete()
+        store.upload(gone)
+        store.waits("gone", UploadState.Failed("This video isn't on this phone anymore, or Metal TV can't open it."))
+        store.upload(video("p1", ByteArray(10)))
+        wait("the other") { store.state.value.clips.any { it.id == "p1" } }
+
+        drive.instead = { x -> ("uploadType=resumable" in x.requestURI.query.orEmpty()).also { if (it) { x.requestBody.readBytes(); x.send(403, """{"reason":"storageQuotaExceeded"}""") } } }
+        store.upload(video("p2", ByteArray(10)))
+        store.waits("p2", UploadState.Failed("Google Drive is full. Make room there, then try again."))
+        assertEquals(setOf("p1"), store.state.value.clips.map { it.id }.toSet())
+        drive.instead = { false }
+        store.retryUpload("p2")
+        wait("the retry") { store.state.value.clips.any { it.id == "p2" } }
+
+        store.cancelUpload("gone")
+        wait("an empty list") { store.state.value.uploads.isEmpty() }
+    }
+
+    @Test fun a_canceled_upload_leaves_nothing() {
+        val store = signedIn()
+        val held = CountDownLatch(1)
+        drive.instead = { x -> if (x.requestURI.path == "/session") held.await(); false }
+        store.upload(video("p1", ByteArray(3_000_000)))
+        wait("the start") { drive.count("/session") > 0 }
+        store.cancelUpload("p1")
+        wait("canceling") { store.state.value.uploads.isEmpty() }
+        held.countDown()
+        wait("deleting") { drive.files.values.all { it.kind == "folder" } }
+        Thread.sleep(200)
+        assertTrue(drive.files.values.none { it.kind == "clip" })
+        assertEquals(emptyList<Clip>(), store.state.value.clips)
+    }
+
+    @Test fun a_link_is_public_replaced_and_turned_off() = runBlocking {
+        drive.clip("a", "What: a/clip?")
+        val store = signedIn()
+        val clip = store.clip("a")
+        val video = File(context.cacheDir, "made.mp4").apply { writeBytes(ByteArray(300_000) { it.toByte() }) }
+        assertNull(store.shareLink(clip))
+        val progress = CopyOnWriteArrayList<Float>()
+        val link = store.makeShareLink(clip, video, "one") { progress += it }
+        val id = drive.public.single()
+        assertEquals(ShareLink("https://drive.google.com/file/d/$id/view", "one"), link)
+        assertEquals(link, store.shareLink(clip))
+        assertEquals("What_ a_clip_.mp4", drive.files[id]!!.name)
+        assertEquals("link", drive.files[id]!!.by) // Neither the phone's list nor the PC asks for these.
+        assertEquals(1f, progress.last())
+
+        val new = store.makeShareLink(clip, video, "two") {}
+        assertEquals(new, store.shareLink(clip))
+        assertFalse(id in drive.files.keys)
+        store.removeShareLink(clip)
+        assertNull(store.shareLink(clip))
+        assertTrue(drive.files.keys.none { drive.files[it]!!.kind == "link" })
+
+        // Refused halfway: nothing stays behind that looks like a link.
+        drive.instead = { x -> ("/permissions" in x.requestURI.path).also { if (it) x.send(403, "{}") } }
+        val refused = try { store.makeShareLink(clip, video, "three") {}; null } catch (e: DriveError) { e.message }
+        assertEquals("This Google account isn't allowed to share a link with everyone.", refused)
+        assertTrue(drive.files.keys.none { drive.files[it]!!.kind == "link" })
+        assertEquals(listOf("a"), store.also { it.again() }.state.value.clips.map { it.id })
     }
 
     private fun play(store: DriveStore, uri: Uri, from: Long = 0): ByteArray {

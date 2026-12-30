@@ -34,6 +34,16 @@ class SampleStore(first: StoreState = StoreState(Account.Connected("player@examp
     override fun download(clip: Clip) { calls += "download ${clip.id}" }
     override fun cancelDownload(clip: Clip) { calls += "cancel ${clip.id}" }
     override fun removeDownload(clip: Clip) { calls += "remove ${clip.id}" }
+    override fun upload(video: NewVideo) { calls += "upload ${video.title}" }
+    override fun cancelUpload(id: String) { calls += "cancel upload $id" }
+    override fun retryUpload(id: String) { calls += "retry upload $id" }
+    var link: ShareLink? = null
+    override suspend fun shareLink(clip: Clip) = link
+    override suspend fun makeShareLink(clip: Clip, video: File, about: String, onProgress: (Float) -> Unit): ShareLink {
+        calls += "link ${video.readText()}"
+        return ShareLink("https://drive.google.com/file/d/new/view", about).also { link = it }
+    }
+    override suspend fun removeShareLink(clip: Clip) { calls += "no link"; link = null }
     override fun removeAllDownloads() { calls += "remove all" }
     override fun video(clip: Clip): File? =
         if (state.value.downloads[clip.id] is Download.Done) File(context.filesDir, "${clip.id}.mp4") else null
