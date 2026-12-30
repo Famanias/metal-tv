@@ -223,8 +223,17 @@ pub fn ask_local_game(url: &Url) -> Result<Reply, SendError> {
     if !url.is_local() {
         return Err(SendError::Failed("Only games on this PC can be asked".into()));
     }
-    transfer_with("GET", url, &[], None, &mut |_| true, true)
+    transfer_with("GET", url, &[], None, &mut |_| true, true, None)
 }
+
+/// Gets a file of any size. `save` is handed its contents piece by piece, but only if the server
+/// answered with them (200 or 206): any other answer is in the reply, as usual.
+pub fn receive(url: &Url, headers: &[(&str, String)], save: &mut Save) -> Result<Reply, SendError> {
+    transfer_with("GET", url, headers, None, &mut |_| true, false, Some(save))
+}
+
+/// Gets the status, and the next piece of the answer. An error ends the transfer.
+pub type Save<'a> = dyn FnMut(u16, &[u8]) -> Result<(), SendError> + 'a;
 
 struct Content<'a> {
     before: &'a [u8],
@@ -246,7 +255,7 @@ fn transfer(
     body: Option<Content>,
     on_progress: &mut dyn FnMut(u64) -> bool,
 ) -> Result<Reply, SendError> {
-    transfer_with(method, url, headers, body, on_progress, false)
+    transfer_with(method, url, headers, body, on_progress, false, None)
 }
 
 /// `local_game` accepts any certificate and doesn't wait long. Only for `ask_local_game`.
@@ -257,6 +266,7 @@ fn transfer_with(
     mut body: Option<Content>,
     on_progress: &mut dyn FnMut(u64) -> bool,
     local_game: bool,
+    mut save: Option<&mut Save>,
 ) -> Result<Reply, SendError> {
     if headers.iter().any(|(_, v)| !v.bytes().all(|b| b.is_ascii_graphic() || b == b' ')) {
         return Err(SendError::Failed("The key or token has a character that isn't allowed".into()));
@@ -389,6 +399,10 @@ fn transfer_with(
             WinHttpReadData(request.0, to, CHUNK as u32, &mut got).map_err(failed)?;
             if got == 0 {
                 break;
+            }
+            if let (Some(save), 200 | 206) = (&mut save, status) {
+                save(status, &chunk[..got as usize])?;
+                continue;
             }
             reply.extend_from_slice(&chunk[..got as usize]);
             if reply.len() > MAX_REPLY {
