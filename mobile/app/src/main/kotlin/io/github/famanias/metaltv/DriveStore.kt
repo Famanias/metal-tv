@@ -280,6 +280,17 @@ class DriveStore(
         }
     }
 
+    // Not built yet, so Feature.Manage isn't ready.
+    override fun edit(clip: Clip, title: String, tags: List<String>, note: String, favorite: Boolean) {}
+    override fun setFavorite(clips: List<Clip>, on: Boolean) {}
+    override fun addToAlbum(clips: List<Clip>, album: String) {}
+    override fun removeFromAlbum(clips: List<Clip>, album: String) {}
+    override fun renameAlbum(from: String, to: String) {}
+    override fun delete(clips: List<Clip>, alsoFromPc: Boolean) {}
+    override fun addBookmark(clip: Clip, atMs: Long, label: String) {}
+    override fun renameBookmark(clip: Clip, atMs: Long, label: String) {}
+    override fun removeBookmark(clip: Clip, atMs: Long) {}
+
     /** @throws DriveError if a download has to wait for a better connection. */
     private fun checkNetwork() {
         val network = context.getSystemService(ConnectivityManager::class.java)

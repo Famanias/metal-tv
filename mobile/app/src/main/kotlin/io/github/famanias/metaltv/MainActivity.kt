@@ -12,11 +12,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -37,32 +35,54 @@ class MainActivity : ComponentActivity() {
 
 /** Every screen fills the display and keeps its own distance from the system bars. */
 @Composable
-fun MetalApp(store: ClipStore, onConnect: () -> Unit) {
+fun MetalApp(store: ClipStore, features: Set<Feature> = Feature.here, onConnect: () -> Unit) {
     val state by store.state.collectAsStateWithLifecycle()
     LifecycleResumeEffect(store) {
         store.refresh()
         onPauseOrDispose { }
     }
-    var openClip by rememberSaveable { mutableStateOf<String?>(null) }
-    var inSettings by rememberSaveable { mutableStateOf(false) }
-    val library = rememberSaveableStateHolder()
+    val places = rememberPlaces()
+    val kept = rememberSaveableStateHolder()
+    fun find(ids: List<String>) = ids.mapNotNull { id -> state.clips.find { it.id == id } }
 
     Box(Modifier.fillMaxSize().background(Metal.Canvas)) {
-        val clip = state.clips.find { it.id == openClip }
+        val signedOut = state.account is Account.None || state.account is Account.Connecting
+        val place = places.top
+        val back = { places.back() }
         when {
             state.account is Account.Loading -> {}
-            state.account is Account.None || state.account is Account.Connecting -> StartScreen(state.account, onConnect)
-            clip != null -> {
-                BackHandler { openClip = null }
-                ClipScreen(store, state, clip, onBack = { openClip = null })
+            place == Place.Record && Feature.Record in features -> {
+                BackHandler(onBack = back)
+                RecordRoute(back)
             }
-            inSettings -> {
-                BackHandler { inSettings = false }
-                SettingsScreen(store, state, onConnect, onBack = { inSettings = false })
+            // Clips recorded on this phone don't need Drive.
+            signedOut && state.clips.isEmpty() ->
+                StartScreen(state.account, { places.go(Place.Record) }.takeIf { Feature.Record in features }, onConnect)
+            place != null -> {
+                BackHandler(onBack = back)
+                val clip = when (place) {
+                    is Place.Watch -> state.clips.find { it.id == place.clip }
+                    is Place.Details -> state.clips.find { it.id == place.clip }
+                    else -> null
+                }
+                when (place) {
+                    Place.Settings -> SettingsScreen(store, state, onConnect, back)
+                    is Place.Watch -> if (clip != null) kept.SaveableStateProvider("watch ${clip.id}") { ClipScreen(store, state, clip, back) }
+                    is Place.Details -> if (clip != null) DetailsRoute(store, state, clip, back)
+                    is Place.Album -> AlbumRoute(store, state, place, back)
+                    is Place.Import -> ImportRoute(state, back)
+                    Place.Record -> {}
+                    is Place.Edit -> EditRoute(find(place.clips), back)
+                    is Place.Join -> JoinRoute(store, find(place.clips), { places.go(Place.Edit(it.map(Clip::id))) }, back)
+                    Place.Montage -> MontageRoute(store, state, back)
+                    Place.Stats -> StatsRoute(store, state, { places.go(Place.Watch(it.id)) }, back)
+                }
+                // Deleted meanwhile, here or on the PC.
+                if (clip == null && (place is Place.Watch || place is Place.Details)) LaunchedEffect(place) { places.back() }
             }
             // Keeps the place in the list, the search and the filters.
-            else -> library.SaveableStateProvider("library") {
-                LibraryScreen(store, state, onConnect, onOpen = { openClip = it.id }, onSettings = { inSettings = true })
+            else -> kept.SaveableStateProvider("library") {
+                LibraryScreen(store, state, onConnect, onOpen = { places.go(Place.Watch(it.id)) }, onSettings = { places.go(Place.Settings) })
             }
         }
     }

@@ -45,6 +45,23 @@ interface ClipStore {
      * @throws java.io.IOException if Drive can't be asked.
      */
     suspend fun latest(clip: Clip): Clip
+
+    // These work without internet too: [StoreState.clips] has the change at once, and the PC gets it later.
+
+    fun edit(clip: Clip, title: String, tags: List<String>, note: String, favorite: Boolean)
+    fun setFavorite(clips: List<Clip>, on: Boolean)
+
+    /** An album is a tag, so it's there as soon as a clip is in it. */
+    fun addToAlbum(clips: List<Clip>, album: String)
+    fun removeFromAlbum(clips: List<Clip>, album: String)
+    fun renameAlbum(from: String, to: String)
+
+    /** From Drive. With [alsoFromPc] the PC's file goes to its Recycle Bin. */
+    fun delete(clips: List<Clip>, alsoFromPc: Boolean)
+
+    fun addBookmark(clip: Clip, atMs: Long, label: String = "")
+    fun renameBookmark(clip: Clip, atMs: Long, label: String)
+    fun removeBookmark(clip: Clip, atMs: Long)
 }
 
 data class StoreState(
@@ -60,6 +77,10 @@ data class StoreState(
     val wifiOnly: Boolean = true,
     /** Goes up whenever a preview came or went. */
     val pictures: Int = 0,
+    /** The [Clip.id]s with changes that the PC hasn't taken over yet. */
+    val waiting: Set<String> = emptySet(),
+    /** Imported videos on their way to Drive. */
+    val uploads: List<Upload> = emptyList(),
 )
 
 sealed interface Account {

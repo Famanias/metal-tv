@@ -8,7 +8,9 @@ The app talks to Google Drive and nothing else, and only sees the files that Met
 
 - `ClipDetails.kt` reads the details file beside each video, as `crates/metal-cloud/src/details.rs` writes it. What can't be read is never guessed: it may say what has to stay hidden.
 - `ClipStore.kt` is what the screens know and can do. `DriveStore.kt` is the real one. Tests use the made-up clips of `SampleStore.kt`.
-- `Theme.kt` and `Parts.kt` have the desktop app's colours, fonts and controls.
+- `Theme.kt`, `Parts.kt` and `Controls.kt` have the desktop app's colours, fonts and controls. `Moments.kt` has the same Moment icons as `crates/metal-ui/src/moment_icons.rs`.
+- Screens only show state and call back. `Routes.kt` connects them to what's behind them, and `Places.kt` says which one is open.
+- `Features.kt` has what's still being built. Only debug builds can reach a feature that isn't `ready`.
 - Hidden parts are covered while you watch, and a clip with something hidden, muted or cut can't be shared from here, because the file on Drive is the original.
 
 ## Build and test
