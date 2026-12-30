@@ -13,6 +13,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import java.io.File
@@ -148,5 +149,39 @@ class EditRouteTest {
         compose.onNodeWithText("The edit couldn't be saved. Check that there's enough room on this phone.").assertExists()
         compose.onNodeWithText("Save").assertExists()
         assertFalse(closed)
+    }
+
+    @Test fun another_clip_is_added_and_saved_with_the_clip() {
+        here(clip, other)
+        compose.setContent { MetalTheme { Box(Modifier.fillMaxSize().background(Metal.Canvas)) { if (!closed) EditRoute(store, clip, { closed = true }, tools) } } }
+        waitForEditor()
+        compose.shot("editor-add-clip")
+        compose.onNodeWithText("Add Clip").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription(clip.heading).assertDoesNotExist()
+        compose.onNodeWithContentDescription(other.heading).performClick()
+        compose.onNodeWithText("Add 1").performClick()
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("Move Left").fetchSemanticsNodes().isNotEmpty() }
+        compose.waitForIdle()
+        assertEquals(setOf(other.id), preview.added - clip.id)
+        assertEquals(listOf(clip.id, other.id), preview.movies.last().pieces.map { it.video })
+        compose.shot("editor-added-clip")
+        compose.onNodeWithText("Save").performClick()
+        compose.waitForIdle()
+        assertEquals(listOf(clip.id, other.id), store.state.value.clips.first { it.id == clip.id }.details!!.edit!!.parts.map { it.clip })
+        assertTrue(closed)
+    }
+
+    @Test fun says_why_a_clip_cannot_be_added() {
+        here(clip)
+        compose.setContent { MetalTheme { Box(Modifier.fillMaxSize().background(Metal.Canvas)) { EditRoute(store, clip, { closed = true }, EditTools({ _, file -> facts.takeIf { clip.id in file.name } }) { preview }) } } }
+        waitForEditor()
+        here(other)
+        compose.onNodeWithText("Add Clip").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription(other.heading).performClick()
+        compose.onNodeWithText("Add 1").performClick()
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("This phone can't read the video.").fetchSemanticsNodes().isNotEmpty() }
+        assertEquals("the edit is as it was", 1, preview.movies.size)
     }
 }

@@ -268,11 +268,24 @@ class ClipScreenTest {
         assertTrue(player.playWhenReady)
     }
 
+    @Test fun plays_the_clips_that_were_added_to_it() {
+        val tall = baron.copy(details = baron.details!!.copy(width = 1080, height = 1920, edit = sampleEdit(blur = listOf(HiddenBox(0.2f, 0.2f, 0.3f, 0.1f)))))
+        store.state.value = store.state.value.copy(clips = store.state.value.clips.map { if (it.id == tall.id) tall else it })
+        open(ascent.copy(details = ascent.details!!.copy(edit = sampleEdit(parts = listOf(Part(ascent.id, 0.0, 10.0), Part(tall.id, 5.0, 15.0))))))
+        says("00:00 / 00:20")
+        assertEquals(listOf(ascent, tall).map(store::videoUri), player.items.map { it.localConfiguration!!.uri })
+        compose.onNodeWithText("This clip has parts of other clips", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("Add Bookmark").assertDoesNotExist()
+        compose.runOnIdle { player.seekTo(1, 4_000) }
+        says("00:14 / 00:20")
+        compose.shot("clip-joined")
+    }
+
     @Test fun says_what_is_different_here() {
         val edit = sampleEdit(parts = listOf(Part(null, 0.0, 3.0)), trim = listOf(1.0, 2.0))
         open(ascent.copy(details = ascent.details!!.copy(edit = edit, tracks = listOf(Track("game", 0), Track("mic", 1)))))
         says("The microphone isn't in this clip's sound.")
-        says("This clip has parts of other clips in it. Here it plays whole and without them, but not where you share it.")
+        says("This clip has parts of other clips in it. One of them can't be shown on this phone, so here it plays whole and without them.")
         compose.shot("clip-remarks")
         update(ascent.copy(details = ascent.details.copy(edit = sampleEdit(volumes = listOf(Volume("game", 0.5f, false, phone = true))))))
         says("You changed the sound of this clip.")

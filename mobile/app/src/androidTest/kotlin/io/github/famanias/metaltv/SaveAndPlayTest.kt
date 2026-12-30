@@ -25,7 +25,9 @@ import java.lang.reflect.Proxy
 class SaveAndPlayTest {
     private val test = InstrumentationRegistry.getInstrumentation()
     private val context = test.targetContext
-    private val file = File(context.cacheDir, "saved.mp4").also { to -> test.context.assets.open("clip.mp4").use { from -> to.outputStream().use(from::copyTo) } }
+    private fun file(name: String) = File(context.cacheDir, "saved-$name").also { to -> test.context.assets.open(name).use { from -> to.outputStream().use(from::copyTo) } }
+    private val file = file("clip.mp4")
+    private val tall = file("tall.mp4")
 
     private val details = ClipDetails(
         DETAILS_VERSION, "saved", "Ace", "VALORANT", "2026-12-30T12:00:00Z", 4.0, 640, 360,
@@ -34,21 +36,35 @@ class SaveAndPlayTest {
     )
     private val clip = Clip("saved", "video-saved", "saved.mp4", file.length(), details.createdAt, details)
 
-    /** Whatever is saved, half a second goes at both ends. The screens hear of it [lateMs] later. */
-    private fun storeOf(lateMs: Long): ClipStore {
-        val state = MutableStateFlow(StoreState(Account.Connected("player@example.com"), listOf(clip), downloads = mapOf(clip.id to Download.Done(file.length()))))
-        fun save() { state.value = state.value.copy(clips = listOf(clip.copy(details = details.copy(edit = details.edit!!.copy(trim = listOf(0.5, 3.5)))))) }
+    private val other = Clip(
+        "other", "video-other", "other.mp4", tall.length(), details.createdAt,
+        details.copy(id = "other", title = "Second", durationSecs = 3.0, width = 360, height = 640, tracks = listOf(Track("mix", 0))),
+    )
+
+    /** Whatever is saved, half a second goes at both ends. The screens hear of it [lateMs] later. With null it's saved as it is. */
+    private fun storeOf(lateMs: Long?): ClipStore {
+        val state = MutableStateFlow(StoreState(Account.Connected("player@example.com"), listOf(clip, other), downloads = mapOf(clip.id to Download.Done(file.length()), other.id to Download.Done(tall.length()))))
+        fun save(edit: Edit) { state.value = state.value.copy(clips = listOf(clip.copy(details = details.copy(edit = edit)), other)) }
+        fun fileOf(clip: Any?) = if ((clip as Clip).id == other.id) tall else file
         return Proxy.newProxyInstance(ClipStore::class.java.classLoader, arrayOf(ClipStore::class.java)) { self, method, given ->
             when (method.name) {
                 "equals" -> self === given[0]
                 "hashCode" -> System.identityHashCode(self)
                 "toString" -> "store"
                 "getState" -> state
-                "video" -> file
-                "videoUri" -> Uri.fromFile(file)
+                "video" -> fileOf(given[0])
+                "videoUri" -> Uri.fromFile(fileOf(given[0]))
                 "getPlayerSource" -> DefaultDataSource.Factory(context)
                 "latest" -> given[0]
-                "saveEdit" -> { if (lateMs == 0L) save() else Handler(Looper.getMainLooper()).postDelayed(::save, lateMs); null }
+                "saveEdit" -> {
+                    val shorter = details.edit!!.copy(trim = listOf(0.5, 3.5))
+                    when (lateMs) {
+                        null -> save(given[1] as Edit)
+                        0L -> save(shorter)
+                        else -> Handler(Looper.getMainLooper()).postDelayed({ save(shorter) }, lateMs)
+                    }
+                    null
+                }
                 else -> null
             }
         } as ClipStore
@@ -101,4 +117,25 @@ class SaveAndPlayTest {
     @Test fun it_plays_right_after_saving() = saveAndWatch(0)
     @Test fun it_plays_when_the_edit_arrives_a_moment_later() = saveAndWatch(40)
     @Test fun it_plays_when_the_edit_arrives_while_it_plays() = saveAndWatch(600)
+
+    @Test fun a_clip_added_in_the_editor_plays_after_saving() {
+        ActivityScenario.launch(ComponentActivity::class.java).use { screen ->
+            val store = storeOf(null)
+            screen.onActivity { it.setContent { MetalTheme { MetalApp(store) {} } } }
+            tap("Ace")
+            watch("00:04")
+            tap("Edit")
+            tap("Add Clip")
+            tap("Second")
+            tap("Add 1")
+            waitFor("two parts") { all().firstOrNull { it.says == "Move Left" } }
+            tap("Play")
+            // It starts where the new clip does.
+            waitFor("preview of it") { all().firstOrNull { Regex("00:0[5-7] / 00:07").matches(it.says) } }
+            tap("Save")
+            watch("00:07")
+            waitFor("playing of the other clip") { all().firstOrNull { Regex("00:0[5-7] / 00:07").matches(it.says) } }
+            watch("00:07")
+        }
+    }
 }

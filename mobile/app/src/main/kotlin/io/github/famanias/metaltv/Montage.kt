@@ -155,8 +155,8 @@ private fun cutAround(clip: Clip, kept: List<Cut>, highlight: Highlight, around:
  */
 private fun canUse(clip: Clip): Boolean =
     clip.details?.kind == Kind.Clip && clip.lengthMs >= SHORTEST_PART && try {
-        knownEdit(clip)
-        true
+        // Of a clip that only has parts of others left, nothing of its own is wanted.
+        knownEdit(clip).parts.let { parts -> parts.isEmpty() || parts.any { it.clip == clip.id } }
     } catch (_: CannotMake) {
         false
     }

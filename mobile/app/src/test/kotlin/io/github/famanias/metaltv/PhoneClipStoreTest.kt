@@ -124,6 +124,28 @@ class PhoneClipStoreTest {
         assertTrue("${drive.calls}", "edit mine: Renamed on the PC, [], , true" in drive.calls)
     }
 
+    @Test fun `a clip joined with another one that is only here keeps it, also on Drive`() {
+        drive.state.value = StoreState(Account.None())
+        record("mine")
+        record("other", 2)
+        val store = PhoneClipStore(context, drive)
+        val (mine, other) = store.with("mine") to store.with("other")
+        val edit = sampleEdit(parts = listOf(Part("other", 1.0, 3.0), Part("mine", 0.0, 5.0)))
+        store.saveEdit(mine, edit)
+        store.wait { state -> state.clips.any { it.id == "mine" && it.details?.edit == edit } }
+        assertEquals(edit, folder.list().single { it.details.id == "mine" }.details.edit)
+        assertEquals(listOf(Cut("other", 1000, 3000), Cut("mine", 0, 5000)), joinedOf(store.with("mine"), store.state.value.clips)!!.cuts)
+
+        // The joined clip gets to Drive first. The PC waits for the other one.
+        drive.state.value = StoreState(Account.Connected("player@example.com"))
+        waitFor { drive.calls.count { it.startsWith("upload") } >= 2 }
+        drive.state.update { it.copy(clips = listOf(sampleClip(sampleDetails("mine", "Phone Clip", "Mobile Legends", 1)))) }
+        waitFor { "cut mine" in drive.calls }
+        val there = store.wait { state -> state.clips.any { it.id == "mine" && !it.onlyHere && it.details?.edit == edit } }
+        assertTrue(there.clips.single { it.id == other.id }.onlyHere)
+        assertEquals(2, joinedOf(there.clips.single { it.id == "mine" }, there.clips)!!.cuts.size)
+    }
+
     @Test fun `details change here, and deleting deletes`() {
         record("mine")
         val store = PhoneClipStore(context, drive)

@@ -96,7 +96,7 @@ class OverviewTest {
     @Test fun clips_that_cannot_be_used_are_left_out() {
         val made = montage(
             clip("session", triple, kind = Kind.Session), clip("export", triple, kind = Kind.Export), clip("unknown", triple, edit = null),
-            sampleClips.last(), clip("fine", triple),
+            sampleClips.last(), clip("fine", triple), clip("replaced", triple, edit = sampleEdit(parts = listOf(Part("fine", 0.0, 5.0)))),
         )
         assertEquals(listOf("fine"), made.ids)
         // And the editor takes the rest.

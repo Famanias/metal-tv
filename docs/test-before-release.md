@@ -760,6 +760,12 @@ Use your slowest phone, and clips that are on both the phone and the PC.
   1. Turn on flight mode, trim a clip on the phone and save it. Then trim it in another way on the PC. Turn flight mode off.
   - **Expect:** the PC's edit stays, and the phone shows it after a refresh.
 
+- [ ] **M4. Add a clip while editing**
+  1. Record a clip on the phone. Edit another clip there, one that the PC has. Hide something in it for a few seconds, then tap **Add Clip** under **Cut** and pick the new one. Move it to the front, and tap **Save**.
+  - **Expect:** a line says that what you hid is hidden all the time now. After saving, the clip plays with the added one in it.
+  2. Do this while Metal TV on the PC is closed. Start it, and look at the clip once the new one has arrived.
+  - **Expect:** it has the same parts in the same order. The two original videos haven't changed.
+
 ## N. Auto montage and stats
 
 You need clips with kills on Google Drive, uploaded by this version of Metal TV, and a few with a tag.
