@@ -3,6 +3,8 @@ package io.github.famanias.metaltv
 import android.content.Context
 import android.content.pm.ActivityInfo
 import android.net.Uri
+import android.os.SystemClock
+import android.util.Log
 import android.util.Pair
 import android.view.TextureView
 import androidx.activity.compose.BackHandler
@@ -56,6 +58,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -108,6 +111,7 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.trackselection.ExoTrackSelection
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
@@ -144,7 +148,8 @@ fun clipPlayer(context: Context, source: DataSource.Factory): Player = ExoPlayer
 
 /** What the screen shows of a [Player], and what it can do with it. With [cuts] it only plays those, as one video. */
 @Stable
-class Playback(private val player: Player, uri: Uri, guessedMs: Long, private val cuts: List<Cut> = emptyList()) : Player.Listener {
+class Playback(private val player: Player, uri: Uri, private val wholeMs: Long, cuts: List<Cut> = emptyList(), fromMs: Long = 0) : Player.Listener {
+    private var cuts = cuts
     /** The user wants it to play, though it may still be loading. */
     var playing by mutableStateOf(false); private set
     var loading by mutableStateOf(false); private set
@@ -152,23 +157,25 @@ class Playback(private val player: Player, uri: Uri, guessedMs: Long, private va
     var speed by mutableFloatStateOf(1f); private set
     /** Width divided by height. Null until the video says. */
     var shape by mutableStateOf<Float?>(null); private set
-    private val guessedMs = if (cuts.isEmpty()) guessedMs else cuts.sumOf { it.endMs - it.startMs }
-    var durationMs by mutableLongStateOf(this.guessedMs); private set
+    private val guessedMs get() = if (cuts.isEmpty()) wholeMs else cuts.sumOf { it.endMs - it.startMs }
+    var durationMs by mutableLongStateOf(guessedMs); private set
     private var playedMs by mutableLongStateOf(0)
     private var draggedTo by mutableStateOf<Long?>(null)
     val positionMs: Long get() = draggedTo ?: playedMs
     val dragging: Boolean get() = draggedTo != null
     private var uri = uri
+    private var gaveUp = false
 
     init {
         player.addListener(this)
-        load(uri, play = true)
+        load(uri, play = true, fromMs)
     }
 
-    private fun load(from: Uri, play: Boolean) {
+    private fun load(from: Uri, play: Boolean, atMs: Long = now()) {
         uri = from
+        gaveUp = false
         val whole = MediaItem.fromUri(from)
-        val (item, at) = cuts.placeOf(now())
+        val (item, at) = cuts.placeOf(atMs)
         val items = cuts.map { cut ->
             val clipping = MediaItem.ClippingConfiguration.Builder().setStartPositionMs(cut.startMs).setEndPositionMs(cut.endMs).build()
             whole.buildUpon().setClippingConfiguration(clipping).build()
@@ -189,9 +196,31 @@ class Playback(private val player: Player, uri: Uri, guessedMs: Long, private va
         if (from != uri) load(from, player.playWhenReady)
     }
 
+    /** After its edit was changed. It goes on at the same moment of the clip, if that's still there. */
+    fun playOnly(new: List<Cut>) {
+        if (new == cuts) return
+        val moment = cuts.sourceAt(now())
+        cuts = new
+        durationMs = guessedMs
+        load(uri, player.playWhenReady, new.shownAt(moment) ?: 0)
+        tick()
+    }
+
+    /** Loads a video that's on this phone, which never takes long. */
+    val shouldBeQuick get() = loading && playing && uri.scheme == "file"
+
+    /** It's no use to go on waiting. */
+    fun giveUp() {
+        gaveUp = true
+        player.pause()
+        problem = CANNOT_START
+        playing = false
+        loading = false
+    }
+
     override fun onEvents(player: Player, events: Player.Events) {
         val state = player.playbackState
-        problem = player.playerError?.let(::sentenceFor) ?: CANNOT_PLAY.takeIf {
+        problem = player.playerError?.let(::sentenceFor) ?: CANNOT_START.takeIf { gaveUp } ?: CANNOT_PLAY.takeIf {
             // Otherwise only the sound would play.
             player.currentTracks.containsType(C.TRACK_TYPE_VIDEO) &&
                 !player.currentTracks.isTypeSupported(C.TRACK_TYPE_VIDEO, true)
@@ -255,6 +284,7 @@ class Playback(private val player: Player, uri: Uri, guessedMs: Long, private va
 }
 
 private const val CANNOT_PLAY = "This phone can't play this video."
+private const val CANNOT_START = "The video couldn't be played."
 
 fun sentenceFor(error: PlaybackException): String {
     val cause = error.cause
@@ -265,24 +295,38 @@ fun sentenceFor(error: PlaybackException): String {
         // Something's wrong with the file (3xxx), or with playing it (4xxx).
         error.errorCode in 3000..4999 -> CANNOT_PLAY
         error.errorCode in 2000..2999 && cause != null -> sentence(cause)
-        else -> "The video couldn't be played."
+        else -> CANNOT_START
     }
 }
 
-/** One player for as long as the clip is open, in full screen too. */
+/** One player for as long as the clip is open, in full screen too, unless that one gets stuck. */
 @Composable
 fun rememberPlayback(newPlayer: (Context) -> Player, uri: Uri, guessedMs: Long, cuts: List<Cut> = emptyList()): Playback {
     val context = LocalContext.current
-    val playback = remember(cuts) { Playback(newPlayer(context), uri, guessedMs, cuts) }
+    // A new player each time this changes, to go on at that time.
+    var start by remember { mutableStateOf(0 to 0L) }
+    val playback = remember(start) { Playback(newPlayer(context), uri, guessedMs, cuts, start.second) }
+    LaunchedEffect(playback, cuts) { playback.playOnly(cuts) }
     DisposableEffect(playback) { onDispose { playback.release() } }
     LifecycleStartEffect(playback) {
         playback.comeBack()
         onStopOrDispose { playback.pause() }
     }
-    LaunchedEffect(playback, playback.playing) {
-        while (playback.playing) {
-            playback.tick()
-            delay(50)
+    val stuck = remember { Stuck(4_000) }
+    LaunchedEffect(playback) {
+        snapshotFlow { playback.playing }.collectLatest { playing ->
+            while (playing) {
+                playback.tick()
+                when (stuck.look(SystemClock.elapsedRealtime(), playback.positionMs.takeIf { playback.shouldBeQuick })) {
+                    Stuck.Result.Fine -> {}
+                    Stuck.Result.Again -> {
+                        Log.w("MetalTv", "The video doesn't start, so it gets a new player")
+                        start = start.first + 1 to playback.positionMs
+                    }
+                    Stuck.Result.Hopeless -> playback.giveUp()
+                }
+                delay(50)
+            }
         }
     }
     return playback

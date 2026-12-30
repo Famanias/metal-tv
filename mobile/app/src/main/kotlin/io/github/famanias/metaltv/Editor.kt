@@ -108,6 +108,12 @@ class Editor(
 
     private fun say(problem: String?) { state = state.copy(problem = problem) }
 
+    /** Nothing can be tapped twice meanwhile. */
+    fun saving() { state = state.copy(saving = true, problem = null) }
+
+    /** With why it didn't work, if it didn't. */
+    fun saved(problem: String?) { state = state.copy(saving = false, problem = problem) }
+
     override fun close() = onClose()
     override fun save() {
         settle()

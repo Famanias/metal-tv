@@ -101,6 +101,20 @@ class PlayerTest {
         assertEquals(false, player.playWhenReady)
     }
 
+    @Test fun a_new_edit_goes_on_at_the_same_moment_in_the_same_player() {
+        val player = SamplePlayer()
+        val playback = Playback(player, Uri.parse("file:///a.mp4"), 120_000)
+        playback.goTo(30_000)
+        playback.playOnly(listOf(Cut("a", 10_000, 20_000), Cut("a", 25_000, 60_000)))
+        assertEquals(2, player.items.size)
+        assertEquals(1 to 5_000L, player.currentMediaItemIndex to player.currentPosition)
+        assertEquals(45_000L to 15_000L, playback.durationMs to playback.positionMs)
+        // That moment is gone now.
+        playback.playOnly(listOf(Cut("a", 0, 5_000)))
+        assertEquals(0L, playback.positionMs)
+        assertEquals(true, player.playWhenReady)
+    }
+
     @Test fun the_editor_can_be_left_while_its_picture_is_still_there() {
         // Leaving takes the picture away first, and then the player.
         val source = EditSource(java.io.File("a.mp4"), VideoFacts(1920, 1080, 60_000, 0), emptyList())
