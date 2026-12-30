@@ -67,6 +67,23 @@ class EditorTest {
         assertEquals(1, editor.state.parts.size)
     }
 
+    @Test fun a_preview_that_hangs_starts_again_but_not_forever() {
+        val stuck = Stuck(3_000)
+        fun look(now: Long, at: Long?) = stuck.look(now, at).name
+        assertEquals("Fine", look(0, 7_000))
+        assertEquals("Fine", look(2_900, 7_000))
+        assertEquals("Again", look(3_000, 7_000))
+        assertEquals("Fine", look(4_000, 7_000))
+        assertEquals("it got further", "Fine", look(9_000, 12_000))
+        assertEquals("Again", look(12_000, 12_000))
+        assertEquals("Hopeless", look(15_000, 12_000))
+        stuck.forget()
+        assertEquals("Fine", look(16_000, 12_000))
+        assertEquals("paused", "Fine", look(17_000, null))
+        assertEquals("Fine", look(30_000, 12_000))
+        assertEquals("Again", look(33_000, 12_000))
+    }
+
     @Test fun an_edit_is_saved_and_opened_as_it_was() {
         val clip = clip("a")
         val editor = open(clip)

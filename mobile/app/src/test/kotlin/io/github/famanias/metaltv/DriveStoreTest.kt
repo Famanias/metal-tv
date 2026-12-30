@@ -527,6 +527,27 @@ class DriveStoreTest {
         assertEquals("video-2", clip.videoId)
     }
 
+    @Test fun an_edit_goes_to_the_pc_and_hides_the_picture_until_it_is_covered() {
+        drive.clip("a")
+        val store = signedIn()
+        assertNotNull(store.picture(store.clip("a")))
+        val box = HiddenBox(0.5f, 0.5f, 0.25f, 0.25f, during = listOf(2.0, 4.5), phone = true)
+        val edit = Edit(listOf(Part("a", 1.0, 3.0), Part("a", 5.0, 8.0)), listOf(box), listOf(Volume("game", 1f, true, phone = true)), null, Crop(CropTo.Tall, 0.25f))
+        store.saveEdit(store.clip("a"), edit)
+        assertEquals(edit, store.clip("a").details!!.edit)
+        assertNull("the PC's picture still shows it", store.picture(store.clip("a")))
+        wait("the change on Drive") { changes().size == 1 }
+        val sent = drive.files.values.single { it.kind == "change" }.bytes.decodeToString()
+        // As the PC reads it, see `change_tests.rs`. An older PC leaves version 2 alone.
+        for (part in listOf(""""version":2""", """"during":[2.0,4.5]""", """"shape":"tall"""", """"kind":"game"""", """"phone":true""")) assertTrue(sent, part in sent)
+
+        store.saveEdit(store.clip("a"), edit)
+        assertEquals("nothing is different", 1, changes().size)
+        store.setFavorite(listOf(store.clip("a")), true)
+        wait("the star on Drive") { changes().size == 2 }
+        assertEquals("a PC from before can do this", 1, changes().last().version)
+    }
+
     @Test fun a_picture_that_is_no_longer_named_goes() {
         drive.clip("a")
         val store = signedIn()

@@ -8,6 +8,7 @@ import android.graphics.Paint
 import android.graphics.SurfaceTexture
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.os.SystemClock
 import android.view.Surface
 import android.view.TextureView
 import androidx.compose.runtime.getValue
@@ -37,6 +38,38 @@ object PreviewLimits {
     const val SHORT = 480
     /** Pictures kept for the timeline, about 30 KB each. */
     const val FRAMES = 150
+    /** When it hasn't moved for this long, the preview is started again from where it was. */
+    const val STUCK_MS = 3_000L
+}
+
+/** Notices when a player that should go on doesn't. */
+class Stuck(private val afterMs: Long = PreviewLimits.STUCK_MS) {
+    private var at = -1L
+    private var since = 0L
+    private var triedAt = -1L
+
+    /** To call often with where it is, and whether it should be going on. */
+    fun look(now: Long, positionMs: Long?): Result {
+        if (positionMs == null || positionMs != at) {
+            at = positionMs ?: -1
+            since = now
+            return Result.Fine
+        }
+        if (now - since < afterMs) return Result.Fine
+        since = now
+        // A new start that gets no further won't the next time either.
+        if (triedAt >= 0 && positionMs - triedAt in 0..500) return Result.Hopeless
+        triedAt = positionMs
+        return Result.Again
+    }
+
+    /** The user went somewhere else, or there's something else to play. */
+    fun forget() {
+        at = -1
+        triedAt = -1
+    }
+
+    enum class Result { Fine, Again, Hopeless }
 }
 
 /** A clip that's on this phone, and what's hidden in it for good. */
@@ -55,6 +88,7 @@ class EditPlayer(private val context: Context, private val sources: Map<String, 
     private var movie: Movie? = null
     private var atMs = 0L
     private var broken = false
+    private val stuck = Stuck()
     private var texture: SurfaceTexture? = null
     private var surface: Surface? = null
 
@@ -62,6 +96,7 @@ class EditPlayer(private val context: Context, private val sources: Map<String, 
         this.movie = movie.copy(pieces = movie.pieces.map { it.copy(video = "${Uri.fromFile(sources.getValue(it.video).file)}") })
         this.atMs = atMs
         broken = false
+        stuck.forget()
         load(player ?: return, player?.playWhenReady == true)
     }
 
@@ -134,6 +169,7 @@ class EditPlayer(private val context: Context, private val sources: Map<String, 
     override fun pause() { player?.pause() }
     override fun seek(ms: Long) {
         atMs = ms
+        stuck.forget()
         player?.seekTo(ms)
     }
 
@@ -144,9 +180,26 @@ class EditPlayer(private val context: Context, private val sources: Map<String, 
 
     fun tick() {
         val player = player ?: return
+        val going = !broken && player.playWhenReady && player.playbackState != Player.STATE_ENDED
+        when (stuck.look(SystemClock.elapsedRealtime(), player.currentPosition.takeIf { going })) {
+            Stuck.Result.Fine -> {}
+            Stuck.Result.Again -> return again()
+            Stuck.Result.Hopeless -> return fail()
+        }
         val playing = !broken && player.playWhenReady && (player.playbackState == Player.STATE_READY || player.playbackState == Player.STATE_BUFFERING)
         // While it's paused, the user's finger decides.
         onChange(playing, player.currentPosition.takeIf { playing || player.playbackState == Player.STATE_ENDED })
+    }
+
+    private fun again() {
+        android.util.Log.w("MetalTv", "The preview is stuck and starts again")
+        val old = player ?: return
+        atMs = old.currentPosition
+        // Without telling the editor, or its button would say that it's paused.
+        player = null
+        old.release()
+        start()
+        player?.play()
     }
 
     override fun onPlayerError(error: PlaybackException) {

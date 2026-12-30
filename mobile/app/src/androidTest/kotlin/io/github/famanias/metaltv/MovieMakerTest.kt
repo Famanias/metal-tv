@@ -11,14 +11,19 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.view.TextureView
+import androidx.activity.ComponentActivity
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.transformer.CompositionPlayer
+import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -28,6 +33,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
 import java.nio.ByteOrder
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -125,6 +131,74 @@ class MovieMakerTest {
         assertEquals(VideoFacts(202, 360, facts.durationMs, 0), facts.copy(fps = null, madeAt = null))
         assertColor(Color.BLACK, 500, 0.4f, 0.5f)
         assertColor(Color.RED, 500, 0.6f, 0.5f)
+    }
+
+    private val ids = mapOf("clip" to clip, "tall" to tall)
+
+    /** As Drive has it. [hidden] and [muted] are what the PC did. */
+    private fun clipOf(id: String, seconds: Double, width: Int, height: Int, tracks: List<Track>, hidden: List<HiddenBox> = emptyList(), muted: List<String> = emptyList()): Clip {
+        val at = "2026-12-30T08:00:00Z"
+        val tracksJson = tracks.joinToString(",") { """{"kind":"${it.kind}","stream":${it.stream}}""" }
+        val details = readDetails("""{"version":1,"id":"$id","title":"$id","game":"","created_at":"$at","duration_secs":$seconds,
+            "width":$width,"height":$height,"tracks":[$tracksJson],"tags":[],"note":"","favorite":false,"bookmarks":[],
+            "edit":{"parts":[],"blur":[],"volumes":[],"trim":null},"edit_unreadable":false,"outdated_export":false,"picture":null}""").first!!
+        return Clip(id, "video-$id", "$id.mp4", 1000, at, details.copy(edit = details.edit!!.copy(blur = hidden, volumes = muted.map { Volume(it, 1f, true) })))
+    }
+
+    @Test
+    fun five_clips_become_one_tall_video() {
+        // The PC hides the left of the middle, and mutes the voice.
+        val all = listOf(clipOf("clip", 4.0, 640, 360, tracks, listOf(HiddenBox(0.3f, 0f, 0.2f, 1f)), listOf("voice")), clipOf("tall", 3.0, 360, 640, listOf(Track("mix", 0))))
+        val cuts = listOf(Cut("clip", 0, 1000), Cut("tall", 0, 1000), Cut("clip", 1000, 2000), Cut("tall", 2000, 3000), Cut("clip", 2000, 4000))
+        val project = newVideo(cuts, all).let { new ->
+            // Hidden on the phone, while the last clip is blue.
+            new.copy(crop = CropTo.Tall, areas = listOf(HiddenArea("a", HiddenBox(0.5f, 0f, 0.5f, 1f), listOf(Span("clip", 2000, 3000)))))
+        }
+        make(project.movie(all) { ids.getValue(it.id) })
+        val facts = videoFacts(context, Uri.fromFile(out))!!
+        assertEquals(202 to 360, facts.width to facts.height)
+        assertTrue("${length()} ms", length() in 5900..6200)
+        for ((ms, color) in listOf(500L to Color.RED, 2500L to Color.GREEN, 5500L to Color.YELLOW)) {
+            assertColor(Color.BLACK, ms, 0.3f, 0.5f)
+            assertColor(color, ms, 0.7f, 0.5f)
+        }
+        assertColor(Color.CYAN, 3500, 0.5f, 0.5f)
+        assertColor(Color.BLACK, 4500, 0.7f, 0.5f)
+        val heard = heard(0.1, 0.9)
+        assertTrue("$heard", heard[440]!! > 0.01 && heard[880]!! < 0.001)
+    }
+
+    @Test
+    fun the_editor_plays_what_is_left() {
+        val all = listOf(clipOf("clip", 4.0, 640, 360, tracks), clipOf("tall", 3.0, 360, 640, listOf(Track("mix", 0))))
+        val movie = newVideo(listOf(Cut("clip", 0, 700), Cut("tall", 500, 1200), Cut("clip", 3000, 3700)), all).movie(all) { it.id }
+        val sources = ids.mapValues { (id, uri) -> File(Uri.parse(uri).path!!).let { EditSource(it, videoFacts(context, Uri.fromFile(it))!!, emptyList()) } }
+        val scope = CoroutineScope(Dispatchers.Main)
+        val problems = AtomicInteger()
+        val positions = java.util.concurrent.CopyOnWriteArrayList<Long>()
+        ActivityScenario.launch(ComponentActivity::class.java).use { screen ->
+            lateinit var player: EditPlayer
+            screen.onActivity { activity ->
+                val view = TextureView(activity)
+                activity.setContentView(view)
+                player = EditPlayer(context, sources, scope)
+                player.onChange = { playing, at -> if (playing && at != null) positions += at }
+                player.onProblem = { problems.incrementAndGet() }
+                player.show(view)
+                player.show(movie, 0)
+                player.start()
+                player.play()
+            }
+            val until = System.currentTimeMillis() + 30_000
+            while (System.currentTimeMillis() < until && (positions.lastOrNull() ?: 0) < 1800 && problems.get() == 0) {
+                screen.onActivity { player.tick() }
+                Thread.sleep(50)
+            }
+            screen.onActivity { player.stop() }
+        }
+        scope.cancel()
+        assertEquals(0, problems.get())
+        assertTrue("$positions", positions.last() >= 1800 && positions.first() < 1000)
     }
 
     @Test

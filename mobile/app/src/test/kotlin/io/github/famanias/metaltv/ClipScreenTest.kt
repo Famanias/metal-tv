@@ -272,10 +272,10 @@ class ClipScreenTest {
         val edit = sampleEdit(parts = listOf(Part(null, 0.0, 3.0)), trim = listOf(1.0, 2.0))
         open(ascent.copy(details = ascent.details!!.copy(edit = edit, tracks = listOf(Track("game", 0), Track("mic", 1)))))
         says("The microphone isn't in this clip's sound.")
-        says("You cut this clip on your PC. Here it plays whole.")
+        says("This clip is cut. It plays whole here, but not where you share it.")
         compose.shot("clip-remarks")
         update(ascent.copy(details = ascent.details.copy(edit = sampleEdit(trim = listOf(1.0, 2.0)))))
-        says("You trimmed this clip on your PC. Here it plays whole.")
+        says("This clip is trimmed. It plays whole here, but not where you share it.")
         compose.onNodeWithText("The microphone isn't in this clip's sound.").assertDoesNotExist()
     }
 

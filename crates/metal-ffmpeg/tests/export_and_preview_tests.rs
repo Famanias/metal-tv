@@ -292,6 +292,36 @@ fn the_preview_at_every_speed_has_the_right_length_and_hides_every_picture() {
 }
 
 #[test]
+fn the_preview_hides_a_box_at_its_own_times_at_every_speed() {
+    let paths = discover_ffmpeg().expect("ffmpeg.exe required");
+    let job = JobObject::new().unwrap();
+    let dir = tempdir().unwrap();
+    // White only while it should be hidden.
+    let source = dir.path().join("source.mp4");
+    let video = "color=black:s=64x36:r=60:d=3,drawbox=color=white:t=fill:enable='between(n,60,119)'";
+    let made = Command::new(&paths.ffmpeg)
+        .args(["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", video])
+        .args(["-c:v", "libx264", "-pix_fmt", "yuv420p"])
+        .arg(&source)
+        .status();
+    assert!(made.unwrap().success());
+    let (w, h) = (64, 36);
+    let mut hidden = BlurBox::new(0.0, 0.0, 1.0, 1.0, BlurStyle::Solid);
+    for (during, shown) in [((1.0, 2.0), false), ((2.5, 3.0), true)] {
+        hidden.during = Some(during);
+        let boxes = [hidden];
+        let picture = Picture { src: (w, h), boxes: &boxes, frame: FrameShape::Original, out: (w, h), fps: 30 };
+        for (speed, start) in [(0.5, 0.75), (1.0, 0.0), (1.0, 1.5), (2.0, 0.25)] {
+            let (mut child, mut pictures) = spawn_video_preview(&paths, &job, &source, start, speed, &picture).unwrap();
+            let mut rgba = Vec::new();
+            pictures.read_to_end(&mut rgba).unwrap();
+            let _ = child.wait();
+            assert_eq!(rgba.chunks_exact(4).any(|px| px[0] > 60), shown, "{during:?} at {speed}x from {start}");
+        }
+    }
+}
+
+#[test]
 fn the_preview_never_shows_a_picture_from_after_a_cut() {
     let paths = discover_ffmpeg().expect("ffmpeg.exe required");
     let job = JobObject::new().unwrap();
