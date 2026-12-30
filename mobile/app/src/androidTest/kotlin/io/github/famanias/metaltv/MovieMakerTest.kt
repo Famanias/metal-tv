@@ -194,6 +194,9 @@ class MovieMakerTest {
                 screen.onActivity { player.tick() }
                 Thread.sleep(50)
             }
+            // As when the editor closes: the picture goes first.
+            screen.onActivity { it.setContentView(android.view.View(it)) }
+            Thread.sleep(200)
             screen.onActivity { player.stop() }
         }
         scope.cancel()

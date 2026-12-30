@@ -101,5 +101,17 @@ class PlayerTest {
         assertEquals(false, player.playWhenReady)
     }
 
+    @Test fun the_editor_can_be_left_while_its_picture_is_still_there() {
+        // Leaving takes the picture away first, and then the player.
+        val source = EditSource(java.io.File("a.mp4"), VideoFacts(1920, 1080, 60_000, 0), emptyList())
+        val player = EditPlayer(context, mapOf("a" to source), kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main))
+        val texture = android.graphics.SurfaceTexture(false)
+        player.onSurfaceTextureAvailable(texture, 100, 100)
+        player.show(Movie(listOf(Piece("a", 0, 60_000))), 0)
+        player.start()
+        player.onSurfaceTextureDestroyed(texture)
+        player.stop()
+    }
+
     @Test fun the_real_player_can_be_made() = clipPlayer(context, DefaultDataSource.Factory(context)).release()
 }

@@ -125,9 +125,10 @@ fun previewOf(movie: Movie, facts: Map<String, VideoFacts>, short: Int) = compos
  */
 @UnstableApi
 @androidx.annotation.OptIn(androidx.media3.common.util.ExperimentalApi::class)
-fun previewPlayer(context: Context, sound: AudioAttributes = AudioAttributes.DEFAULT, silenceOthers: Boolean = false): CompositionPlayer =
+fun previewPlayer(context: Context): CompositionPlayer =
     CompositionPlayer.Builder(context).setMediaSourceFactory(OneSound(context)).setPerStreamMediaProgressionEnabled(true)
-        .setAudioAttributes(sound, silenceOthers).build()
+        .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(), true)
+        .build()
 
 /** The first piece decides the shape. Null for [fps] keeps every frame. */
 @UnstableApi

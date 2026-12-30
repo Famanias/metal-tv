@@ -11,6 +11,7 @@ The app talks to Google Drive and nothing else, and there only sees the files th
 - `Change.kt` is a change to a clip's details, or a deletion. It waits on the phone until there's internet, and then as a small file on Drive until the PC has made the same change (`crates/metal-core/src/changes.rs`). Only the PC writes the details files. The newest change of each detail wins.
 - `Project.kt` is what the editor changes, and `Editor.kt` changes it, with undo. `EditRoute.kt` gets the clips onto the phone first, and `EditPlayer.kt` shows the preview. `PreviewLimits` there says how much a phone has to do for it. The original video never changes: an edit is saved with its clip as a change for the PC, and a joined video is a new one.
 - `Movie.kt` works out what goes into a video, `MovieMaker.kt` makes it, and `ExportService.kt` keeps the app going meanwhile.
+- Watching a clip follows its cuts and crop, but not its sound, which needs a new video. `playedCuts` says what plays.
 - What the PC hides or mutes can't be shown or heard on the phone. Only what has `phone` in the details file can be changed here.
 - `Theme.kt`, `Parts.kt` and `Controls.kt` have the desktop app's colours, fonts and controls. `Moments.kt` has the same Moment icons as `crates/metal-ui/src/moment_icons.rs`.
 - Screens only show state and call back. `Routes.kt` connects them to what's behind them, and `Places.kt` says which one is open.

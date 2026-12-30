@@ -16,8 +16,6 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.media3.common.AudioAttributes
-import androidx.media3.common.C
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.ExperimentalApi
@@ -104,7 +102,7 @@ class EditPlayer(private val context: Context, private val sources: Map<String, 
     /** Also after [stop]. */
     fun start() {
         if (player != null) return
-        val new = previewPlayer(context, AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(), silenceOthers = true)
+        val new = previewPlayer(context)
         new.addListener(this)
         player = new
         load(new, play = false)
@@ -152,7 +150,8 @@ class EditPlayer(private val context: Context, private val sources: Map<String, 
     }
     override fun onSurfaceTextureUpdated(new: SurfaceTexture) {}
     override fun onSurfaceTextureDestroyed(old: SurfaceTexture): Boolean {
-        player?.clearVideoSurface()
+        // Not without naming it: this player takes that for a mistake, and throws.
+        surface?.let { player?.clearVideoSurface(it) }
         surface?.release()
         surface = null
         texture = null

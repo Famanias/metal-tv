@@ -543,6 +543,10 @@ class DriveStoreTest {
 
         store.saveEdit(store.clip("a"), edit)
         assertEquals("nothing is different", 1, changes().size)
+        val again = open()
+        wait("the list after a restart") { again.state.value.clips.isNotEmpty() }
+        assertEquals("all of it is there after a restart", edit, again.clip("a").details!!.edit)
+        assertEquals(5.0, again.clip("a").editedSecs, 0.001)
         store.setFavorite(listOf(store.clip("a")), true)
         wait("the star on Drive") { changes().size == 2 }
         assertEquals("a PC from before can do this", 1, changes().last().version)

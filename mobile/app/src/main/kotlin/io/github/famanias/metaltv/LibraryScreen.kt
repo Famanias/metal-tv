@@ -449,7 +449,7 @@ private fun ClipCard(
                 Pill(Modifier.align(Alignment.TopStart), amber = details.kind == Kind.Export) {
                     Text(details.kind.name.uppercase(), style = Metal.Title.copy(fontSize = 11.sp, lineHeight = 14.sp))
                 }
-                DurationPill(details.durationSecs, Modifier.align(Alignment.BottomEnd))
+                DurationPill(clip.editedSecs, Modifier.align(Alignment.BottomEnd))
             }
         }
         Row(

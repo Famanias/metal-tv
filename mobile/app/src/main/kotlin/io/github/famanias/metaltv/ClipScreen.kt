@@ -83,10 +83,10 @@ private fun remarks(clip: Clip): List<String> {
     return listOfNotNull(
         "The microphone isn't in this clip's sound.".takeIf { details.tracks.isNotEmpty() && details.tracks.none { it.kind == "mix" } },
         when {
-            details.edit?.parts.orEmpty().isNotEmpty() -> "This clip is cut. It plays whole here, but not where you share it."
-            clip.trimmed -> "This clip is trimmed. It plays whole here, but not where you share it."
+            details.edit?.parts.orEmpty().any { it.clip != clip.id } -> "This clip has parts of other clips in it. Here it plays whole and without them, but not where you share it."
             else -> null
         },
+        "You changed the sound of this clip. That isn't heard here, but it is where you share it.".takeIf { details.edit?.volumes.orEmpty().any { it.heard != 1f } },
     )
 }
 
@@ -117,14 +117,19 @@ fun ClipScreen(
     var anyway by rememberSaveable(wait) { mutableStateOf(false) }
     val details = clip.details
     val playback = if (wait != null && !anyway) null
-    else rememberPlayback(newPlayer, store.videoUri(clip), ((details?.durationSecs ?: 0.0) * 1000).toLong())
+    else rememberPlayback(newPlayer, store.videoUri(clip), clip.lengthMs, playedCuts(clip))
 
     val saved = state.downloads[clip.id] is Download.Done
     LaunchedEffect(saved) { if (!saved) playback?.moveTo(store.videoUri(clip)) }
 
-    val shape = playback?.shape
+    val whole = playback?.shape
         ?: details?.takeIf { it.width > 0 && it.height > 0 }?.let { it.width.toFloat() / it.height } ?: (16 / 9f)
-    val moments = remember(clip) { clip.moments }
+    val crop = details?.edit?.crop
+    val shape = cropSize(whole, crop?.shape ?: CropTo.Original).let { (w, h) -> whole * w / h }
+    val cuts = remember(clip) { playedCuts(clip) }
+    // By where they are after the cuts. What's changed is the one from the clip.
+    val shownMoments = remember(clip) { clip.moments.mapNotNull { moment -> cuts.shownAt(moment.atMs)?.let { moment.copy(atMs = it) to moment } }.sortedBy { it.first.atMs }.toMap() }
+    val moments = remember(clip) { shownMoments.keys.toList() }
     val manage = actions.onDetails != null && details != null
     var bookmark by remember { mutableStateOf<Moment?>(null) }
     var wantsFull by rememberSaveable { mutableStateOf(false) }
@@ -151,9 +156,10 @@ fun ClipScreen(
                     if (playback == null) VideoMessage(wait.orEmpty(), "Play Anyway") { anyway = true }
                     else {
                         Video(
-                            playback, shape, details?.edit?.blur.orEmpty().filter { it.isOn(playback.positionMs) },
+                            playback, whole, details?.edit?.blur.orEmpty().filter { it.isOn(cuts.sourceAt(playback.positionMs)) },
                             Modifier.fillMaxWidth().height(height)
                                 .then(if (playback.playing) Modifier.keepScreenOn() else Modifier),
+                            crop,
                         )
                         if (playback.loading) Loading()
                         // The last picture may still be there.
@@ -170,11 +176,11 @@ fun ClipScreen(
                 if (!full) {
                     if (playback != null) Controls(
                         playback, moments, full = false, onFull = { wantsFull = true },
-                        onBookmark = if (manage) ({ playback.pause(); bookmark = it }) else null,
+                        onBookmark = if (manage) ({ playback.pause(); bookmark = shownMoments[it] }) else null,
                     )
                     Column(Modifier.padding(horizontal = Metal.Margin, vertical = 12.dp), Arrangement.spacedBy(18.dp)) {
                         if (manage && playback != null) MetalButton("Add Bookmark", Modifier.fillMaxWidth(), R.drawable.ic_bookmark) {
-                            store.addBookmark(clip, playback.positionMs)
+                            store.addBookmark(clip, cuts.sourceAt(playback.positionMs))
                         }
                         Actions(store, state.downloads[clip.id], clip, actions, { playback?.pause() }) { ready ->
                             playback?.pause()

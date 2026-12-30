@@ -84,6 +84,20 @@ class EditorTest {
         assertEquals("Again", look(33_000, 12_000))
     }
 
+    @Test fun times_go_by_what_the_cuts_leave() {
+        val clip = clip("a", sampleEdit(parts = listOf(Part("a", 10.0, 20.0), Part("a", 40.0, 45.0))))
+        val cuts = playedCuts(clip)
+        assertEquals(15.0, clip.editedSecs, 0.001)
+        assertEquals(listOf(null, 5_000L, null, 12_000L), listOf(5_000L, 15_000L, 30_000L, 42_000L).map(cuts::shownAt))
+        assertEquals(listOf(10_000L, 15_000L, 40_000L, 42_000L, 45_000L), listOf(0L, 5_000L, 10_000L, 12_000L, 99_000L).map(cuts::sourceAt))
+        assertEquals(emptyList<Cut>(), playedCuts(clip("a")))
+        assertEquals(60.0, clip("a").editedSecs, 0.001)
+        assertEquals(25.0, clip("a", sampleEdit(trim = listOf(5.0, 30.0))).editedSecs, 0.001)
+        val joined = clip("a", sampleEdit(parts = listOf(Part("a", 0.0, 10.0), Part("b", 0.0, 5.0))))
+        assertEquals("its other clip isn't here to play", emptyList<Cut>(), playedCuts(joined))
+        assertEquals(15.0, joined.editedSecs, 0.001)
+    }
+
     @Test fun an_edit_is_saved_and_opened_as_it_was() {
         val clip = clip("a")
         val editor = open(clip)
