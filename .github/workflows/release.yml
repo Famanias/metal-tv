@@ -41,6 +41,12 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Check that the release notes are for this version
+        run: |
+          if ((Get-Content packaging/release-notes.md -TotalCount 1) -notlike "*$env:GITHUB_REF_NAME *") {
+            throw "packaging/release-notes.md isn't for $env:GITHUB_REF_NAME"
+          }
+
       - name: Install tools
         run: |
           rustup toolchain install 1.97.1 --profile minimal
@@ -89,3 +95,6 @@ jobs:
             --channel win --outputDir target/package/releases --tag $env:GITHUB_REF_NAME --releaseName $env:GITHUB_REF_NAME
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           gh release upload $env:GITHUB_REF_NAME "$env:RUNNER_TEMP/ffmpeg-source.zip"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # It stays a draft.
+          gh release edit $env:GITHUB_REF_NAME --title "Metal TV $env:GITHUB_REF_NAME" --notes-file packaging/release-notes.md

@@ -15,11 +15,11 @@ Nothing here has run for real yet: no release has been made, and the workflows h
 
 Before the first release with Google Drive: add `GOOGLE_PC_CLIENT_ID` and `GOOGLE_PC_CLIENT_SECRET` to the repository's Actions secrets, and publish the Google project. In test mode, every sign-in stops working after 7 days.
 
-1. Set the new `version` in `Cargo.toml`, run `cargo check` to update `Cargo.lock`, and commit.
+1. Set the new `version` in `Cargo.toml`, run `cargo check` to update `Cargo.lock`, write what changed in `packaging/release-notes.md`, and commit.
 2. Push a matching tag by hand: `git tag v0.2.0`, then `git push origin v0.2.0`. Nothing else starts a release.
-3. The Release workflow runs the tests, builds, packs, and uploads a **draft** release.
+3. The Release workflow runs the tests, builds, packs, and uploads a **draft** release with those notes. It stops if their first line names another version.
 4. Download `...Setup.exe` from the draft and go through "Try it" below.
-5. Write the release notes and publish. From then on, installed copies offer the update within a day.
+5. Publish it. From then on, installed copies offer the update within a day.
 
 A bad release: publish a higher version. Copies never go back to a lower one.
 
