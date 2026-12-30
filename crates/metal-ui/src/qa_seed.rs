@@ -124,7 +124,7 @@ pub fn show_qa_drive(app: &mut MetalApp, state: &str, ctx: &egui::Context) {
                 _ => gb(9.8),
             };
             let limit_bytes = gb(15.0).filter(|_| state != "no-limit");
-            let drive = DriveStatus { email: Some(email), activity, left, version: 0, used_bytes, limit_bytes };
+            let drive = DriveStatus { email: Some(email), activity, left, version: 0, used_bytes, limit_bytes, arrived: 0 };
             app.ipc = BackgroundDaemonClient::pretending(CaptureStatus {
                 drive,
                 clip_hotkey_ok: true,

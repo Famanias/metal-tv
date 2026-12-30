@@ -65,6 +65,9 @@ fn state_text(online: bool, status: &DriveStatus, favorites_only: bool) -> (Stri
         DriveActivity::Uploading { title, percent, .. } => {
             (format!("Uploading {title} ({percent}%)"), TEXT_PRIMARY)
         }
+        DriveActivity::Downloading { title, percent } => {
+            (format!("Downloading {title} from your phone ({percent}%)"), TEXT_PRIMARY)
+        }
         DriveActivity::Waiting { why } => (format!("Waiting {why}."), TEXT_PRIMARY),
         DriveActivity::Stopped { why } => (format!("Stopped. {why}"), STATUS_DANGER),
         DriveActivity::SignedOut => {

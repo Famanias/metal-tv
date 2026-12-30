@@ -406,7 +406,7 @@ fn main() {
     let uploader = Uploader::start(Setup {
         state_path,
         config: config.clone(),
-        ffmpeg: ffmpeg.map(|p| p.ffmpeg),
+        ffmpeg,
         connect: google_drive(&cfg_path),
         busy: Box::new(move |detector| playing_or_recording(&is_recording, detector)),
         check_every: std::time::Duration::from_secs(5),
@@ -427,11 +427,14 @@ fn main() {
             },
             IpcRequest::GetStatus => {
                 drive = uploads.status().unwrap_or_else(|| drive.clone());
+                let current = st.current_status();
                 let status = CaptureStatus {
+                    // The app looks through the library again when this changes.
+                    library_version: current.library_version + drive.arrived,
                     drive: drive.clone(),
                     discord: posts.status(),
                     auto_clip_error: game_events.error(),
-                    ..st.current_status()
+                    ..current
                 };
                 IpcResponse::Status { status: Box::new(status) }
             }
