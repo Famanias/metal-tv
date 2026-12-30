@@ -507,7 +507,8 @@ impl Drive for GoogleDrive {
 
     fn download(&self, id: &str, path: &Path, on_progress: &mut dyn FnMut(u64) -> bool) -> Result<(), DriveError> {
         let unwritable = |e: std::io::Error| DriveError::Later(format!("A download can't be saved: {e}."));
-        let mut file = File::options().create(true).append(true).open(path).map_err(unwritable)?;
+        // Not `append`: Windows doesn't let such a file be emptied, for when the whole video comes again.
+        let mut file = File::options().create(true).write(true).truncate(false).open(path).map_err(unwritable)?;
         let at = file.seek(SeekFrom::End(0)).map_err(unwritable)?;
         let url = self.google.api.with_path(format!("/drive/v3/files/{}?alt=media", percent_encode(id)));
         let mut part = Part { file, at, resuming: at > 0, on_progress, stopped: None };
