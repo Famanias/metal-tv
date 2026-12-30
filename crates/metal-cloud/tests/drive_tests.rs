@@ -192,6 +192,22 @@ fn respond(state: &mut State, head: &str, body: Vec<u8>) -> (u16, String, String
             "storageQuota": { "limit": "16106127360", "usage": "6106127360" },
         })),
         ("GET", "/drive/v3/files/generateIds") => ok(json!({ "ids": ["new-id"] })),
+        ("GET", "/drive/v3/files") if query.contains("key%3D%27by%27%20and%20value%3D%27phone%27") => {
+            assert!(query.contains("trashed%3Dfalse"));
+            // One on a page.
+            let from = query.split("pageToken=").nth(1).map_or(0, |n| n.parse().unwrap());
+            let phone = |about: &Value| about["appProperties"]["by"] == "phone";
+            let all: Vec<_> = state.files.iter().filter(|(_, (about, _))| phone(about)).collect();
+            let files = all.iter().skip(from).take(1).map(|(id, (about, bytes))| {
+                json!({ "id": id, "appProperties": about["appProperties"], "createdTime": "2026-12-30T09:00:00.000Z",
+                    "size": bytes.len().to_string(), "md5Checksum": md5(bytes).to_uppercase() })
+            });
+            let mut page = json!({ "files": files.collect::<Vec<_>>() });
+            if from + 1 < all.len() {
+                page["nextPageToken"] = json!((from + 1).to_string());
+            }
+            ok(page)
+        }
         ("GET", "/drive/v3/files") => {
             assert!(query.contains("key%3D%27metal%27%20and%20value%3D%27folder%27") && query.contains("trashed%3Dfalse"));
             let folder = state.files.iter().find(|(_, (about, _))| about["appProperties"]["metal"] == "folder");
@@ -224,6 +240,30 @@ fn respond(state: &mut State, head: &str, body: Vec<u8>) -> (u16, String, String
             state.files.insert(id.clone(), (about, content(parts[2]).into_bytes()));
             ok(json!({ "id": id }))
         }
+        ("GET", path) if query == "alt=media" => {
+            let Some((_, bytes)) = state.files.get(path.rsplit('/').next().unwrap()) else {
+                return (404, String::new(), MARK.into());
+            };
+            let from = header(head, "Range").map(|r| r.strip_prefix("bytes=").unwrap().trim_end_matches('-'));
+            let from: usize = from.map_or(0, |n| n.parse().unwrap());
+            if from > 0 && from >= bytes.len() {
+                return (416, String::new(), MARK.into());
+            }
+            (if from > 0 { 206 } else { 200 }, String::new(), String::from_utf8(bytes[from..].to_vec()).unwrap())
+        }
+        ("PATCH", path) => {
+            let change: Value = serde_json::from_slice(&body).unwrap();
+            let (about, _) = state.files.get_mut(path.rsplit('/').next().unwrap()).unwrap();
+            // Only the properties named change, as Google does it.
+            for (name, value) in change["appProperties"].as_object().unwrap() {
+                about["appProperties"][name] = value.clone();
+            }
+            ok(json!({ "id": "x" }))
+        }
+        ("DELETE", path) => match state.files.remove(path.rsplit('/').next().unwrap()) {
+            Some(_) => (204, String::new(), String::new()),
+            None => (404, String::new(), MARK.into()),
+        },
         ("GET", path) => match state.files.get(path.rsplit('/').next().unwrap()) {
             Some((_, bytes)) => ok(json!({ "size": bytes.len().to_string(), "md5Checksum": md5(bytes), "trashed": false })),
             None => (404, String::new(), MARK.into()),
@@ -442,6 +482,65 @@ fn the_folder_and_small_files_are_made_once() {
     let (about, bytes) = &state.files["new-id"];
     assert_eq!((state.files.len(), bytes.as_slice()), (2, &b"{}\r\n"[..]));
     assert_eq!((&about["name"], &about["appProperties"]["metal"]), (&json!("Renamed.json"), &json!("details")));
+}
+
+#[test]
+fn what_the_phone_made_is_found_downloaded_and_claimed() {
+    let _turn = take_turns();
+    let pretend = Pretend::signed_in();
+    let drive = pretend.drive();
+    assert_eq!(drive.phone_files().unwrap(), []);
+    // More than fits in a reply that's kept in memory.
+    let video: Vec<u8> = (0..3 * MB / 8).flat_map(|n| format!("{n:08}").into_bytes()).collect();
+    let put = |id: &str, by: &str, kind: &str, bytes: &[u8]| {
+        let about = json!({ "appProperties": { "metal": kind, "by": by, "clip": "clip-1" } });
+        pretend.state().files.insert(id.into(), (about, bytes.to_vec()));
+    };
+    put("a-video", "phone", "clip", &video);
+    put("b-details", "phone", "details", b"{}");
+    put("c-old", "pc", "clip", b"x");
+
+    let found = drive.phone_files().unwrap();
+    assert_eq!(found.iter().map(|f| f.id.as_str()).collect::<Vec<_>>(), ["a-video", "b-details"], "of all pages");
+    assert_eq!((found[0].property("metal"), found[0].property("clip")), ("clip", "clip-1"));
+    assert_eq!((found[0].property("missing"), found[0].size), ("", 3 * MB));
+    assert_eq!(found[0].md5, md5(&video));
+    assert_eq!(drive.read_small("b-details").unwrap(), b"{}");
+
+    let folder = tempfile::tempdir().unwrap();
+    let part = folder.path().join("video.part");
+    let stopped = drive.download("a-video", &part, &mut |got| got < MB);
+    assert_eq!(error(stopped), DriveError::Cancelled);
+    let kept = std::fs::metadata(&part).unwrap().len();
+    assert!((MB..2 * MB).contains(&kept), "{kept}");
+    let mut progress = vec![];
+    // The token has run out in the meantime.
+    pretend.state().oldest_token = 2;
+    drive.download("a-video", &part, &mut |got| {
+        progress.push(got);
+        true
+    })
+    .unwrap();
+    assert!(progress[0] > kept, "goes on where it stopped");
+    assert!(std::fs::read(&part).unwrap() == video);
+    drive.download("a-video", &part, &mut |_| true).unwrap();
+    assert!(std::fs::read(&part).unwrap() == video, "there's nothing after the end");
+
+    // An answer with the whole file, although only the rest was asked for.
+    std::fs::write(&part, b"start").unwrap();
+    pretend.state().answers.push(("a-video", 200, "all of it".into()));
+    drive.download("a-video", &part, &mut |_| true).unwrap();
+    assert_eq!(std::fs::read(&part).unwrap(), b"all of it");
+    pretend.state().answers.push(("a-video", 503, MARK.into()));
+    assert!(matches!(error(drive.download("a-video", &part, &mut |_| true)), DriveError::Later(_)));
+    assert_eq!(std::fs::read(&part).unwrap(), b"all of it", "an error isn't saved as video");
+
+    drive.claim("a-video").unwrap();
+    assert_eq!(pretend.state().files["a-video"].0["appProperties"], json!({ "metal": "clip", "by": "pc", "clip": "clip-1" }));
+    drive.delete("b-details").unwrap();
+    drive.delete("b-details").unwrap();
+    assert_eq!(drive.phone_files().unwrap(), []);
+    assert_eq!(error(drive.download("gone", &folder.path().join("x"), &mut |_| true)), DriveError::Gone);
 }
 
 #[test]

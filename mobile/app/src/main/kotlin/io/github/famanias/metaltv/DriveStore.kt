@@ -86,7 +86,7 @@ private class Found(val id: String, val video: RemoteFile, val details: RemoteFi
 
         /** Newest first. A video without a size and an MD5 isn't complete. */
         fun join(files: List<RemoteFile>): List<Found> = files
-            .filter { it.appProperties["by"] == "pc" && !it.trashed && SAFE.matches(it.id) && SAFE.matches(it.appProperties["clip"].orEmpty()) }
+            .filter { it.appProperties["by"] in setOf("pc", "phone") && !it.trashed && SAFE.matches(it.id) && SAFE.matches(it.appProperties["clip"].orEmpty()) }
             .groupBy { it.appProperties["clip"]!! }
             .mapNotNull { (id, all) ->
                 val kinds = all.groupBy { it.appProperties["metal"] }

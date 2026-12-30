@@ -1,7 +1,7 @@
 //! Goes through the upload queue step by step with a pretend Drive. Nothing here uses the network.
 
 use chrono::{Duration as Age, Utc};
-use metal_cloud::drive::{About, Drive, DriveError, FileKind, NewFile, RemoteFile};
+use metal_cloud::drive::{About, Drive, DriveError, FileKind, NewFile, PhoneFile, RemoteFile};
 use metal_cloud::state::{CloudClip, CloudState};
 use metal_core::config::AppConfig;
 use metal_core::edit::{BlurBox, BlurStyle, EditList};
@@ -32,6 +32,8 @@ struct World {
     made: u32,
     folder: Option<String>,
     files: BTreeMap<String, Stored>,
+    /// What the phone made and the PC hasn't claimed.
+    phone: BTreeMap<String, (PhoneFile, Vec<u8>)>,
     /// Deleted for good. Their IDs can't be used again.
     deleted: Vec<String>,
     /// Unfinished uploads by address.
@@ -163,6 +165,54 @@ impl Drive for Pretend {
         let trashed = world.files.get(&file.id).is_some_and(|f| f.trashed);
         let stored = Stored { file: file.clone(), contents: contents.to_vec(), trashed };
         world.files.insert(file.id.clone(), stored);
+        Ok(())
+    }
+
+    fn phone_files(&self) -> Result<Vec<PhoneFile>, DriveError> {
+        Ok(self.call("phone_files", "")?.phone.values().map(|(file, _)| file.clone()).collect())
+    }
+
+    fn read_small(&self, id: &str) -> Result<Vec<u8>, DriveError> {
+        let world = self.call("read", id)?;
+        world.phone.get(id).map(|(_, contents)| contents.clone()).ok_or(DriveError::Gone)
+    }
+
+    fn download(&self, id: &str, path: &Path, on_progress: &mut dyn FnMut(u64) -> bool) -> Result<(), DriveError> {
+        let mut there = std::fs::read(path).unwrap_or_default();
+        let contents = {
+            let world = self.call("download", &format!("{id} from {}", there.len()))?;
+            world.phone.get(id).map(|(_, contents)| contents.clone()).ok_or(DriveError::Gone)?
+        };
+        while there.len() < contents.len() {
+            let at = there.len();
+            if let Some(on_piece) = &mut *self.on_piece.lock().unwrap() {
+                on_piece(&self.world, at);
+            }
+            there.extend(&contents[at..contents.len().min(at + PIECE)]);
+            std::fs::write(path, &there).unwrap();
+            if !on_progress(there.len() as u64) {
+                return Err(DriveError::Cancelled);
+            }
+        }
+        Ok(())
+    }
+
+    fn claim(&self, id: &str) -> Result<(), DriveError> {
+        let mut world = self.call("claim", id)?;
+        let (file, contents) = world.phone.remove(id).ok_or(DriveError::Gone)?;
+        let kind = match file.property("metal") {
+            "clip" => FileKind::Video,
+            "details" => FileKind::Details,
+            _ => FileKind::Picture,
+        };
+        let parent = world.folder.get_or_insert("folder".into()).clone();
+        let file = NewFile { id: id.into(), name: String::new(), parent, clip_id: file.property("clip").into(), kind };
+        world.files.insert(id.into(), Stored { file, contents, trashed: false });
+        Ok(())
+    }
+
+    fn delete(&self, id: &str) -> Result<(), DriveError> {
+        self.call("delete", id)?.phone.remove(id);
         Ok(())
     }
 }
