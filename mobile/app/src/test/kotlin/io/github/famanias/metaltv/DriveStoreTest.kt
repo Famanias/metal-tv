@@ -43,7 +43,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 
 /** A Drive on this computer, with two files on a page. */
-private class PretendDrive {
+internal class PretendDrive {
     class Item(val kind: String, val clip: String, val bytes: ByteArray, val at: Instant, val by: String = "pc", val name: String = "x")
     class Asked(val what: String, val token: String?, val range: String?)
 
