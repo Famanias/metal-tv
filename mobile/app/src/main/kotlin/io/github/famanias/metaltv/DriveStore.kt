@@ -309,7 +309,7 @@ class DriveStore(
     /** @throws DriveError if a download has to wait for a better connection. */
     private fun checkNetwork() = when (net()) {
         Net.None -> throw DriveError("There's no internet connection.")
-        Net.OnlyMetered -> throw DriveError("Downloads wait for Wi-Fi. Connect to it, or turn off \"Download only on Wi-Fi\" in Settings.")
+        Net.OnlyMetered -> throw DriveError("Downloads wait for Wi-Fi. Connect to it, or turn off \"Use only Wi-Fi\" in Settings.")
         Net.Good -> {}
     }
 
@@ -334,7 +334,7 @@ class DriveStore(
     override suspend fun makeShareLink(clip: Clip, video: File, about: String, onProgress: (Float) -> Unit): ShareLink {
         val job = currentCoroutineContext()
         return links { api ->
-            if (net() == Net.OnlyMetered) throw DriveError("Uploads wait for Wi-Fi. Connect to it, or turn off \"Download only on Wi-Fi\" in Settings.")
+            if (net() == Net.OnlyMetered) throw DriveError("Uploads wait for Wi-Fi. Connect to it, or turn off \"Use only Wi-Fi\" in Settings.")
             val old = api.links(clip.id)
             val size = video.length()
             val id = api.newIds(1)[0]

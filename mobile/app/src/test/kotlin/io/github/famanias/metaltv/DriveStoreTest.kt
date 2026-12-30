@@ -588,7 +588,7 @@ class DriveStoreTest {
         drive.clip("a", video = video)
         val store = signedIn()
         val clip = store.clip("a")
-        val wait = "Downloads wait for Wi-Fi. Connect to it, or turn off \"Download only on Wi-Fi\" in Settings."
+        val wait = "Downloads wait for Wi-Fi. Connect to it, or turn off \"Use only Wi-Fi\" in Settings."
         wifi(false)
         store.download(clip)
         assertEquals(wait, why(store.end("a")))
