@@ -1,0 +1,113 @@
+# Runs only when someone pushes an Android version tag by hand. It prepares a draft release; nobody
+# sees it until the owner publishes it. See docs/release-android.md.
+name: Release Android
+
+on:
+  push:
+    tags: ['android-v[0-9]+.[0-9]+.[0-9]+'] # the desktop app's tags start with "v"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-android
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: write # to create the draft release
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check the version, notes and key
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          version="${GITHUB_REF_NAME#android-v}"
+          grep -qxF "val appVersion = \"$version\"" app/build.gradle.kts ||
+            { echo "::error::The version in mobile/app/build.gradle.kts isn't $version"; exit 1; }
+          head -n 1 release-notes.md | grep -qE " ${version//./\\.}$" ||
+            { echo "::error::mobile/release-notes.md isn't for $version"; exit 1; }
+          [ -n "$KEYSTORE" ] && [ -n "$PASSWORD" ] ||
+            { echo "::error::The signing key is missing. See docs/release-android.md"; exit 1; }
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+
+      - name: Tests and lint
+        run: ./gradlew :app:testDebugUnitTest :app:lintDebug --continue
+
+      # Both files are signed with the same key: the APK for phones, the bundle for Google Play.
+      - name: Build and sign
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEYSTORE: ${{ runner.temp }}/release.jks
+        run: |
+          trap 'rm -f "$ANDROID_KEYSTORE"' EXIT
+          (umask 077; printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$ANDROID_KEYSTORE")
+          ./gradlew :app:assembleRelease :app:bundleRelease
+          mkdir release
+          cp app/build/outputs/apk/release/app-release.apk "release/MetalTV-Android-$VERSION.apk"
+          cp app/build/outputs/bundle/release/app-release.aab "release/MetalTV-Android-$VERSION.aab"
+
+      - name: Check the signature
+        run: |
+          tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
+          "$tools/apksigner" verify --print-certs "release/MetalTV-Android-$VERSION.apk" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: google-play
+          path: mobile/release/*.aab
+          if-no-files-found: error
+
+      # A pre-release that is never "Latest": that stays the desktop app, which the website links to
+      # and which installed copies update from.
+      - name: Create a draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >
+          gh release create "$GITHUB_REF_NAME" "release/MetalTV-Android-$VERSION.apk"
+          --repo "$GITHUB_REPOSITORY" --verify-tag --draft --prerelease --latest=false
+          --title "Metal TV for Android $VERSION" --notes-file release-notes.md
+
+  # Only the testers on the internal testing list get it. Going further is done by hand in Play Console.
+  google-play:
+    needs: release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      PLAY_KEY: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+    steps:
+      - name: Without a Google Play key, stop here
+        if: env.PLAY_KEY == ''
+        run: echo "::notice::Not uploaded to Google Play, because PLAY_SERVICE_ACCOUNT_JSON isn't set"
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        if: env.PLAY_KEY != ''
+        with:
+          name: google-play
+
+      - uses: r0adkll/upload-google-play@e738b9dd8f2476ea806d921b64aacd24f34515a5 # v1.1.5
+        if: env.PLAY_KEY != ''
+        with:
+          serviceAccountJsonPlainText: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+          packageName: io.github.famanias.metaltv
+          releaseFiles: '*.aab'
+          tracks: internal
+          status: completed

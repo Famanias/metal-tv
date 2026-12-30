@@ -21,3 +21,5 @@ You need JDK 21 and the Android SDK with platform 36.
 ```
 
 Google only lets an app sign in if its name and signing key are registered in the Google project (an "Android" client). The `trial` and `debug` builds are called `io.github.famanias.metaltv.test`, and are signed with the key in the Gradle property `metaltv.testKeystore`, or else with your own debug key. Nothing secret is built into the app.
+
+To put a new version on GitHub and Google Play, see [release-android.md](../docs/release-android.md).
