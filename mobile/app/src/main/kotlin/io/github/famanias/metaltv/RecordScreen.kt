@@ -49,6 +49,7 @@ fun RecordScreen(
         }
         Text(
             when {
+                (recording !is Recording.On || recording.saved == 0) && !options.button -> "Save clips from the recorder's notification."
                 recording !is Recording.On || recording.saved == 0 -> "Tap the floating button in your game to save a clip."
                 recording.saved == 1 -> "1 clip saved"
                 else -> "${recording.saved} clips saved"
@@ -73,17 +74,20 @@ fun RecordScreen(
             Line(18.dp)
             OptionLine("Frame rate") { Segments(listOf(30, 60), options.fps, enabled = off, label = { "$it fps" }) { onOptions(options.copy(fps = it)) } }
             Line(18.dp)
-            SettingLine(
-                "Record microphone",
-                Modifier.alpha(if (off) 1f else 0.5f).heightIn(min = 64.dp)
-                    .toggleable(options.microphone, off, Role.Switch) { onOptions(options.copy(microphone = it)) },
-            ) { Switch(options.microphone) }
+            SwitchLine("Record microphone", options.microphone, off) { onOptions(options.copy(microphone = it)) }
+            Line(18.dp)
+            SwitchLine("Show Clip button", options.button, off) { onOptions(options.copy(button = it)) }
         }
     }
 }
 
 @Composable
 private fun OptionLine(title: String, choice: @Composable () -> Unit) = SettingLine(title, Modifier.heightIn(min = 68.dp), choice)
+
+@Composable
+private fun SwitchLine(title: String, on: Boolean, enabled: Boolean, onChange: (Boolean) -> Unit) = SettingLine(
+    title, Modifier.alpha(if (enabled) 1f else 0.5f).heightIn(min = 64.dp).toggleable(on, enabled, Role.Switch, onValueChange = onChange),
+) { Switch(on) }
 
 @Composable
 private fun GameRow(game: Game, icon: suspend (Game) -> ImageBitmap?, enabled: Boolean, onPlay: () -> Unit) = Row(

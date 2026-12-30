@@ -44,7 +44,10 @@ class RecorderService : Service() {
     private var saving = false
     /** Between [stop] and [ended]. */
     private var ending = false
+    /** Null if Android doesn't allow it. */
     private var button: ClipButton? = null
+    /** How the last save went, for the notification while there is no button. */
+    private var said: String? = null
     private var client: Messenger? = null
 
     /** What there is while recording. */
@@ -81,6 +84,8 @@ class RecorderService : Service() {
             // Android wants to hear it for every start, also for one too many.
             START -> if (running == null) begin(intent) else foreground()
             SAVE -> save()
+            SHOW -> showButton(true)
+            HIDE -> showButton(false)
             STOP -> stop(null)
         }
         // From a button of a notification that was already on its way out.
@@ -92,6 +97,7 @@ class RecorderService : Service() {
     private fun begin(intent: Intent) {
         options = RecordOptions(
             intent.getIntExtra("seconds", 30), intent.getIntExtra("height", 720), intent.getIntExtra("fps", 30), intent.getBooleanExtra("microphone", false),
+            intent.getBooleanExtra("button", true),
         )
         game = intent.getStringExtra("game")?.let { Game(it, intent.getStringExtra("name").orEmpty()) }
         try {
@@ -110,8 +116,24 @@ class RecorderService : Service() {
             stop("This phone doesn't have enough free memory for that. Choose shorter clips or 720p.")
             return
         }
-        button = ClipButton.show(this, onTap = ::save)
+        button = ClipButton.show(this, options.button, onTap = ::save, onHide = { showButton(false) })
+        // It was made before the button.
+        renew()
         tell()
+    }
+
+    /** For this recording only. The option is for all of them. */
+    private fun showButton(on: Boolean) {
+        val button = button ?: return
+        if (button.shown == on) return
+        button.shown = on
+        if (!on) button.say("Save clips from the notification", true)
+        said = null
+        renew()
+    }
+
+    private fun renew() {
+        if (running != null) getSystemService(NotificationManager::class.java).notify(NOTE, notification())
     }
 
     private fun foreground() {
@@ -138,10 +160,11 @@ class RecorderService : Service() {
             .setSmallIcon(R.drawable.ic_clip_button)
             .setColor(0xFFF59E0B.toInt())
             .setContentTitle(if (game == null) "Recording your screen" else "Recording ${game!!.name}")
-            .setContentText("Tap the floating button to save the last ${options.seconds} seconds.$clips")
+            .setContentText(said ?: "Tap ${if (button?.shown == true) "the floating button" else "Save Clip"} to save the last ${options.seconds} seconds.$clips")
             .setContentIntent(open())
             .setOngoing(true)
             .addAction(action("Save Clip", SAVE))
+            .apply { button?.let { addAction(if (it.shown) action("Hide Button", HIDE) else action("Show Button", SHOW)) } }
             .addAction(action("Stop", STOP))
             .apply { if (Build.VERSION.SDK_INT >= 31) setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE) }
             .build()
@@ -209,13 +232,12 @@ class RecorderService : Service() {
                 end.fold(
                     onSuccess = {
                         saved++
-                        button?.say("Clip saved • ${formatSeconds(it.details.durationSecs, options.seconds)}", true)
-                        if (running != null) getSystemService(NotificationManager::class.java).notify(NOTE, notification())
+                        say("Clip saved • ${formatSeconds(it.details.durationSecs, options.seconds)}", true)
                         tell()
                     },
                     onFailure = {
                         Log.w(TAG, "Not saved", it)
-                        button?.say(
+                        say(
                             when (it) {
                                 is PhoneFolder.NoRoom -> "There isn't enough room on this phone."
                                 is TooEarly -> "Nothing to save yet. Try again in a moment."
@@ -227,6 +249,12 @@ class RecorderService : Service() {
                 )
             }
         }
+    }
+
+    private fun say(text: String, good: Boolean) {
+        button?.say(text, good)
+        said = text.takeIf { button?.shown != true }
+        renew()
     }
 
     private class TooEarly : Exception()
@@ -318,6 +346,8 @@ class RecorderService : Service() {
     companion object {
         const val START = "start"
         const val SAVE = "save"
+        const val SHOW = "show"
+        const val HIDE = "hide"
         const val STOP = "stop"
         const val HELLO = 1
         const val STATE = 2

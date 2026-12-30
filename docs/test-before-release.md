@@ -692,7 +692,11 @@ You need an Android phone (Android 8 or newer) and the Google account that's con
   - **Expect:** it has the last 30 seconds before the tap, with the game's name, and sound that fits the picture. Without sound, try another game: some don't allow it.
   6. With **Record microphone** on, record again and talk.
   - **Expect:** you hear the game and yourself. If the game's voice chat is on, your voice may be missing.
-  7. Record again and lock the phone, then unlock it.
+  7. Record again. Drag the button onto the **X** that shows at the bottom.
+  - **Expect:** the button is gone and the recording goes on. **Save Clip** in the notification saves a clip and then says so, and **Show Button** brings the button back.
+  8. Stop, turn **Show Clip button** off, and record again.
+  - **Expect:** no button, and the notification still saves clips. Turn it on again afterwards.
+  9. Record again and lock the phone, then unlock it.
   - **Expect:** either it still records, or a notification says that it stopped. It never pretends to record.
 
 - [ ] **K11. The recorder's memory**

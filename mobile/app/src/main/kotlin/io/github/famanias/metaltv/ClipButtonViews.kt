@@ -67,6 +67,40 @@ class ClipButtonView(context: Context) : View(context) {
     }
 }
 
+/** Shows at the bottom while the button is dragged. Dropping it here hides it. */
+class HideButtonView(context: Context) : View(context) {
+    private val dp = resources.displayMetrics.density
+    private val back = paint(CANVAS).apply { alpha = 225 }
+    private val edge = paint(BORDER, 2 * dp)
+    private val cross = paint(TEXT, 2.2f * dp)
+
+    init {
+        contentDescription = "Hide the Clip button"
+    }
+
+    /** Letting go now would hide it. */
+    var near = false
+        set(on) {
+            if (field == on) return
+            field = on
+            edge.color = if (on) AMBER else BORDER
+            cross.color = if (on) AMBER else TEXT
+            invalidate()
+        }
+
+    override fun onMeasure(width: Int, height: Int) = (64 * dp).toInt().let { setMeasuredDimension(it, it) }
+
+    override fun onDraw(canvas: Canvas) {
+        val middle = width / 2f
+        val radius = (if (near) 31 else 27) * dp - edge.strokeWidth / 2
+        canvas.drawCircle(middle, middle, radius, back)
+        canvas.drawCircle(middle, middle, radius, edge)
+        val arm = 8 * dp
+        canvas.drawLine(middle - arm, middle - arm, middle + arm, middle + arm, cross)
+        canvas.drawLine(middle - arm, middle + arm, middle + arm, middle - arm, cross)
+    }
+}
+
 /** Says how saving a clip went, in a pill: "Clip saved • 30 s". */
 class ClipMessageView(context: Context) : View(context) {
     private val dp = resources.displayMetrics.density

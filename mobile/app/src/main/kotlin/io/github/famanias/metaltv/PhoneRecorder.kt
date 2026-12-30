@@ -2,6 +2,7 @@ package io.github.famanias.metaltv
 
 import android.Manifest
 import android.app.Activity
+import android.app.NotificationManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -57,6 +58,7 @@ class PhoneRecorder(private val context: Context, private val onSaved: () -> Uni
         RecorderState(
             options = RecordOptions(
                 kept.getInt("seconds", 30), kept.getInt("height", 720), kept.getInt("fps", 30), kept.getBoolean("microphone", false),
+                kept.getBoolean("button", true),
             ),
         ),
     )
@@ -68,7 +70,7 @@ class PhoneRecorder(private val context: Context, private val onSaved: () -> Uni
 
     fun setOptions(to: RecordOptions) {
         mutable.update { it.copy(options = to) }
-        kept.edit { putInt("seconds", to.seconds).putInt("height", to.height).putInt("fps", to.fps).putBoolean("microphone", to.microphone) }
+        kept.edit { putInt("seconds", to.seconds).putInt("height", to.height).putInt("fps", to.fps).putBoolean("microphone", to.microphone).putBoolean("button", to.button) }
     }
 
     // While the app is open it listens to the service, if that runs. It never starts it by listening.
@@ -154,7 +156,10 @@ class PhoneRecorder(private val context: Context, private val onSaved: () -> Uni
         ).filter { context.checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
         if (wanted.isNotEmpty()) activity.ask(RequestMultiplePermissions(), wanted.toTypedArray())
 
-        if (!ClipButton.allowed(context)) {
+        if (!options.button && !context.getSystemService(NotificationManager::class.java).areNotificationsEnabled()) {
+            return "Without the Clip button, clips are saved from the recorder's notification. Allow notifications for Metal TV, or turn on Show Clip button."
+        }
+        if (options.button && !ClipButton.allowed(context)) {
             val answer = CompletableDeferred<Boolean>()
             askForButton.value = answer
             val yes = try { answer.await() } finally { askForButton.value = null }
@@ -176,7 +181,7 @@ class PhoneRecorder(private val context: Context, private val onSaved: () -> Uni
             RecorderService.intent(context, RecorderService.START)
                 .putExtra("result", answer.resultCode).putExtra("permission", permission)
                 .putExtra("seconds", options.seconds).putExtra("height", options.height).putExtra("fps", options.fps)
-                .putExtra("microphone", options.microphone).putExtra("game", game?.id).putExtra("name", game?.name),
+                .putExtra("microphone", options.microphone).putExtra("button", options.button).putExtra("game", game?.id).putExtra("name", game?.name),
         )
         // Not before it runs: Android only gives the microphone to an app that is open.
         val now = withTimeoutOrNull(30_000) { state.map { it.recording }.first { it !is Recording.Starting } }

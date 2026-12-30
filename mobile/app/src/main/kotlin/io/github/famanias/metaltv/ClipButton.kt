@@ -24,11 +24,12 @@ import kotlin.math.roundToInt
  * the recorder's process, which has to stay small.
  */
 @SuppressLint("ClickableViewAccessibility", "RtlHardcoded") // A tap does call performClick, and the sides are those of the phone.
-class ClipButton private constructor(private val context: Context, onTap: () -> Unit) {
+class ClipButton private constructor(private val context: Context, shown: Boolean, onTap: () -> Unit, private val onHide: () -> Unit) {
     private val windows = context.getSystemService(WindowManager::class.java)
     private val kept = context.getSharedPreferences("clip-button", Context.MODE_PRIVATE)
     private val button = ClipButtonView(context)
     private val message = ClipMessageView(context)
+    private val cross = HideButtonView(context)
     private val where = window(LayoutParams.FLAG_NOT_FOCUSABLE)
     private var moving: ValueAnimator? = null
     private val hide = Runnable { message.animate().alpha(0f).setDuration(250).withEndAction { message.visibility = View.GONE } }
@@ -39,8 +40,20 @@ class ClipButton private constructor(private val context: Context, onTap: () -> 
             onTap()
         }
         button.setOnTouchListener(Drag())
+        button.visibility = if (shown) View.VISIBLE else View.GONE
         message.visibility = View.GONE
+        cross.visibility = View.GONE
     }
+
+    /** The message still shows without it. */
+    var shown = shown
+        set(on) {
+            field = on
+            moving?.end()
+            rest()
+            update()
+            button.visibility = if (on) View.VISIBLE else View.GONE
+        }
 
     /** Android keeps such a window clear of its own bars and the camera, also when they come and go. */
     private fun window(flags: Int) = LayoutParams(
@@ -49,6 +62,11 @@ class ClipButton private constructor(private val context: Context, onTap: () -> 
 
     private fun open() {
         rest()
+        // First, so that the button is dragged over it.
+        windows.addView(cross, window(LayoutParams.FLAG_NOT_FOCUSABLE or LayoutParams.FLAG_NOT_TOUCHABLE).apply {
+            gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            y = (16 * context.resources.displayMetrics.density).roundToInt()
+        })
         windows.addView(button, where)
         val top = window(LayoutParams.FLAG_NOT_FOCUSABLE or LayoutParams.FLAG_NOT_TOUCHABLE).apply {
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
@@ -83,7 +101,7 @@ class ClipButton private constructor(private val context: Context, onTap: () -> 
     fun close() {
         moving?.end()
         message.removeCallbacks(hide)
-        for (view in listOf(button, message)) runCatching { windows.removeViewImmediate(view) }
+        for (view in listOf(cross, button, message)) runCatching { windows.removeViewImmediate(view) }
     }
 
     /** Follows the finger, then goes to the nearer side. */
@@ -116,7 +134,9 @@ class ClipButton private constructor(private val context: Context, onTap: () -> 
                     // A quick flick on a busy phone can end without a move before it. That isn't a tap.
                     if (event.actionMasked == MotionEvent.ACTION_UP) follow(view, event)
                     view.isPressed = false
-                    if (dragging) settle() else if (event.actionMasked == MotionEvent.ACTION_UP) view.performClick()
+                    val drop = dragging && event.actionMasked == MotionEvent.ACTION_UP && isOverCross()
+                    cross.visibility = View.GONE
+                    if (drop) onHide() else if (dragging) settle() else if (event.actionMasked == MotionEvent.ACTION_UP) view.performClick()
                 }
             }
             return true
@@ -127,6 +147,7 @@ class ClipButton private constructor(private val context: Context, onTap: () -> 
             if (!dragging && hypot(dx, dy) > slop) {
                 dragging = true
                 view.isPressed = false
+                cross.visibility = View.VISIBLE
             }
             if (!dragging) return
             where.gravity = Gravity.TOP or Gravity.LEFT
@@ -134,6 +155,16 @@ class ClipButton private constructor(private val context: Context, onTap: () -> 
             where.x = (startX + dx).roundToInt().coerceIn(0, (area.width() - view.width).coerceAtLeast(0))
             where.y = (startY + dy).roundToInt().coerceIn(0, (area.height() - view.height).coerceAtLeast(0))
             update()
+            cross.near = isOverCross()
+        }
+
+        /** By where the button should be, because its window follows a little later. */
+        private fun isOverCross(): Boolean {
+            if (cross.visibility != View.VISIBLE || cross.width == 0) return false
+            cross.getLocationOnScreen(spot)
+            val dx = area.left + where.x + button.width / 2f - (spot[0] + cross.width / 2f)
+            val dy = area.top + where.y + button.height / 2f - (spot[1] + cross.height / 2f)
+            return hypot(dx, dy) < cross.width * 0.75f
         }
 
         private fun settle() {
@@ -161,8 +192,8 @@ class ClipButton private constructor(private val context: Context, onTap: () -> 
         fun allowed(context: Context) = Settings.canDrawOverlays(context)
 
         /** Null without the permission. Then the notification still saves clips. */
-        fun show(context: Context, onTap: () -> Unit): ClipButton? = try {
-            if (allowed(context)) ClipButton(context, onTap).apply { open() } else null
+        fun show(context: Context, shown: Boolean, onTap: () -> Unit, onHide: () -> Unit): ClipButton? = try {
+            if (allowed(context)) ClipButton(context, shown, onTap, onHide).apply { open() } else null
         } catch (e: RuntimeException) {
             Log.w(TAG, "No button", e)
             null
