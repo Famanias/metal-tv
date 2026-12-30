@@ -148,7 +148,11 @@ fun clipPlayer(context: Context, source: DataSource.Factory): Player = ExoPlayer
 
 /** What the screen shows of a [Player], and what it can do with it. With [cuts] it only plays those, as one video. */
 @Stable
-class Playback(private val player: Player, uri: Uri, private val wholeMs: Long, cuts: List<Cut> = emptyList(), fromMs: Long = 0) : Player.Listener {
+class Playback(
+    private val player: Player, uri: Uri, private val wholeMs: Long, cuts: List<Cut> = emptyList(), fromMs: Long = 0,
+    /** Where the videos of other clips in the cuts are, by [Clip.id]. */
+    private var others: Map<String, Uri> = emptyMap(),
+) : Player.Listener {
     private var cuts = cuts
     /** The user wants it to play, though it may still be loading. */
     var playing by mutableStateOf(false); private set
@@ -178,7 +182,7 @@ class Playback(private val player: Player, uri: Uri, private val wholeMs: Long, 
         val (item, at) = cuts.placeOf(atMs)
         val items = cuts.map { cut ->
             val clipping = MediaItem.ClippingConfiguration.Builder().setStartPositionMs(cut.startMs).setEndPositionMs(cut.endMs).build()
-            whole.buildUpon().setClippingConfiguration(clipping).build()
+            whole.buildUpon().setUri(others[cut.clip] ?: from).setClippingConfiguration(clipping).build()
         }
         player.setMediaItems(items.ifEmpty { listOf(whole) }, item, at)
         player.playWhenReady = play
@@ -189,7 +193,10 @@ class Playback(private val player: Player, uri: Uri, private val wholeMs: Long, 
     private fun now(): Long = cuts.take(player.currentMediaItemIndex).sumOf { it.endMs - it.startMs } + player.currentPosition.coerceAtLeast(0)
 
     /** Try Again. The video may be somewhere else by now. */
-    fun retry(from: Uri) = load(from, play = true)
+    fun retry(from: Uri, others: Map<String, Uri> = emptyMap()) {
+        this.others = others
+        load(from, play = true)
+    }
 
     /** After its download was removed. */
     fun moveTo(from: Uri) {
@@ -197,17 +204,20 @@ class Playback(private val player: Player, uri: Uri, private val wholeMs: Long, 
     }
 
     /** After its edit was changed. It goes on at the same moment of the clip, if that's still there. */
-    fun playOnly(new: List<Cut>) {
+    fun playOnly(new: List<Cut>, others: Map<String, Uri> = emptyMap()) {
         if (new == cuts) return
         val moment = cuts.sourceAt(now())
+        // Without cuts it was the clip itself.
+        val of = cuts.clipAt(now()) ?: new.firstOrNull { it.clip !in others }?.clip
         cuts = new
+        this.others = others
         durationMs = guessedMs
-        load(uri, player.playWhenReady, new.shownAt(moment) ?: 0)
+        load(uri, player.playWhenReady, new.shownAt(moment, of) ?: 0)
         tick()
     }
 
     /** Loads a video that's on this phone, which never takes long. */
-    val shouldBeQuick get() = loading && playing && uri.scheme == "file"
+    val shouldBeQuick get() = loading && playing && (others.values + uri).all { it.scheme == "file" }
 
     /** It's no use to go on waiting. */
     fun giveUp() {
@@ -301,12 +311,12 @@ fun sentenceFor(error: PlaybackException): String {
 
 /** One player for as long as the clip is open, in full screen too, unless that one gets stuck. */
 @Composable
-fun rememberPlayback(newPlayer: (Context) -> Player, uri: Uri, guessedMs: Long, cuts: List<Cut> = emptyList()): Playback {
+fun rememberPlayback(newPlayer: (Context) -> Player, uri: Uri, guessedMs: Long, cuts: List<Cut> = emptyList(), others: Map<String, Uri> = emptyMap()): Playback {
     val context = LocalContext.current
     // A new player each time this changes, to go on at that time.
     var start by remember { mutableStateOf(0 to 0L) }
-    val playback = remember(start) { Playback(newPlayer(context), uri, guessedMs, cuts, start.second) }
-    LaunchedEffect(playback, cuts) { playback.playOnly(cuts) }
+    val playback = remember(start) { Playback(newPlayer(context), uri, guessedMs, cuts, start.second, others) }
+    LaunchedEffect(playback, cuts) { playback.playOnly(cuts, others) }
     DisposableEffect(playback) { onDispose { playback.release() } }
     LifecycleStartEffect(playback) {
         playback.comeBack()
@@ -350,18 +360,25 @@ fun Modifier.cover(boxes: List<HiddenBox>) = drawWithContent {
 }
 
 /**
- * The video in its real shape, as large as fits. It's a TextureView because that is drawn together
+ * The video in its real shape, or with [picture] as its shape in the middle of [shape], as large as fits. It's a TextureView because that is drawn together
  * with the boxes over it. A SurfaceView uses less power, but it's a window of its own behind the
  * app, and could be a frame ahead of the boxes while turning or resizing.
  */
 @Composable
-fun Video(playback: Playback, shape: Float, hidden: List<HiddenBox>, modifier: Modifier = Modifier, crop: Crop? = null) =
+fun Video(playback: Playback, shape: Float, hidden: List<HiddenBox>, modifier: Modifier = Modifier, crop: Crop? = null, picture: Float = shape) =
     Box(modifier.background(Color.Black), Alignment.Center) {
         val (w, h) = cropSize(shape, crop?.shape ?: CropTo.Original)
         val at = crop?.at ?: 0f
         // The whole video, with what isn't kept outside of the frame.
         Layout(
-            { Box(Modifier.cover(hidden)) { key(playback) { AndroidView({ TextureView(it).also(playback::show) }, Modifier.fillMaxSize()) } } },
+            {
+                Box(Modifier.fillMaxSize(), Alignment.Center) {
+                    // By fractions of the picture, whichever clip is in it.
+                    Box((if (picture == shape) Modifier.fillMaxSize() else Modifier.aspectRatio(picture, matchHeightConstraintsFirst = picture < shape)).cover(hidden)) {
+                        key(playback) { AndroidView({ TextureView(it).also(playback::show) }, Modifier.fillMaxSize()) }
+                    }
+                }
+            },
             Modifier.aspectRatio(shape * w / h).clipToBounds(),
         ) { content, limits ->
             val (width, height) = limits.maxWidth to limits.maxHeight

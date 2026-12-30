@@ -24,6 +24,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.LifecycleStartEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.io.File
 import java.io.IOException
 import java.util.UUID
@@ -169,22 +170,20 @@ private fun Editing(
         }
     }
     when (val here = ready) {
-        null -> Page("Edit clip", onBack) {
-            val why = problem
-            if (why != null) {
-                Text(why, style = Metal.Body)
-                MetalButton("Try Again", onTap = { attempt++ })
-            } else {
-                Text(work.what + work.fraction?.let { " • ${(it * 100).toInt()}%" }.orEmpty(), style = Metal.Body)
-                ProgressLine(work.fraction)
-            }
-        }
-        else -> Ready(here, tools, session, onBack, paused, onSaved) { onSave(it, here.clips, session.name) }
+        null -> Page("Edit clip", onBack) { WorkLines(work, problem) { attempt++ } }
+        else -> Ready(
+            here, store, tools, session, onBack, paused, onSaved,
+            { ids, make, onProgress -> gather(store, ids, { tools.factsOf(context, it) }, { context.noBackupFilesDir.usableSpace }, onProgress, make) },
+        ) { project, clips -> onSave(project, clips, session.name) }
     }
 }
 
 @Composable
-private fun Ready(here: Gathered, tools: EditTools, session: Session, onBack: () -> Unit, paused: Boolean, onSaved: () -> Unit, onSave: suspend (Project) -> String?) = key(here) {
+private fun Ready(
+    here: Gathered, store: ClipStore, tools: EditTools, session: Session, onBack: () -> Unit, paused: Boolean, onSaved: () -> Unit,
+    fetch: suspend (ids: List<String>, make: (List<Clip>) -> Project, onProgress: (Work) -> Unit) -> Gathered,
+    onSave: suspend (Project, List<Clip>) -> String?,
+) = key(here) {
     val context = LocalContext.current
     val scope: CoroutineScope = rememberCoroutineScope()
     val preview = remember { tools.preview?.invoke(here.sources) ?: EditPlayer(context.applicationContext, here.sources, scope) }
@@ -192,16 +191,18 @@ private fun Ready(here: Gathered, tools: EditTools, session: Session, onBack: ()
     // The next screen may start a player at once, and this one's decoders have to be free by then.
     fun leave(to: () -> Unit) { player?.stop(); to() }
     val save by rememberUpdatedState(onSave)
+    var picking by remember { mutableStateOf(false) }
+    var adding by remember { mutableStateOf<List<String>?>(null) }
     val editor = remember {
         lateinit var made: Editor
         made = Editor(here.project, here.clips, preview, { project ->
             made.saving()
             scope.launch {
-                val problem = save(project)
+                val problem = save(project, made.all)
                 made.saved(problem)
                 if (problem == null) leave(onSaved)
             }
-        }) { leave(onBack) }
+        }, onAdd = { picking = true }) { leave(onBack) }
         made.also { session.editor = it }
     }
     BackHandler(onBack = editor::close)
@@ -230,5 +231,58 @@ private fun Ready(here: Gathered, tools: EditTools, session: Session, onBack: ()
     }
     EditorScreen(editor.state, editor) {
         if (player != null) AndroidView({ TextureView(it).also(player::show) }, Modifier.fillMaxSize())
+    }
+    if (picking) {
+        val state by store.state.collectAsStateWithLifecycle()
+        val clips = remember(state.clips) { state.clips.filter { it.id != here.project.clip && canBeAdded(it) } }
+        PickSheet(clips, store::picture, { adding = it.map(Clip::id) }) { picking = false }
+    }
+    adding?.let { ids ->
+        AddingSheet(
+            { onProgress ->
+                val more = fetch(ids, { editor.with(ids, it) }, onProgress)
+                preview.add(more.sources)
+                editor.add(more.project, more.clips)
+            },
+        ) { adding = null }
+    }
+}
+
+private fun canBeAdded(clip: Clip) = try {
+    knownEdit(clip)
+    true
+} catch (_: CannotMake) {
+    false
+}
+
+/** Gets the videos of clips to add. Closing it stops that. */
+@Composable
+private fun AddingSheet(add: suspend ((Work) -> Unit) -> Unit, onClose: () -> Unit) {
+    var work by remember { mutableStateOf(Work("Getting ready")) }
+    var problem by remember { mutableStateOf<String?>(null) }
+    var attempt by remember { mutableIntStateOf(0) }
+    LaunchedEffect(attempt) {
+        problem = null
+        try {
+            add { work = it }
+            onClose()
+        } catch (e: CannotMake) {
+            problem = e.message
+        }
+    }
+    Sheet("Add clips", onClose) {
+        WorkLines(work, problem) { attempt++ }
+    }
+}
+
+/** How far it is, or what went wrong with a button to try again. */
+@Composable
+private fun WorkLines(work: Work, problem: String?, onAgain: () -> Unit) {
+    if (problem != null) {
+        Text(problem, style = Metal.Body)
+        MetalButton("Try Again", onTap = onAgain)
+    } else {
+        Text(work.what + work.fraction?.let { " • ${(it * 100).toInt()}%" }.orEmpty(), style = Metal.Body)
+        ProgressLine(work.fraction)
     }
 }

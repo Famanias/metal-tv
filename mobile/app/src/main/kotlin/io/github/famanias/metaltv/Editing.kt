@@ -68,6 +68,10 @@ interface EditorActions {
     /** At the playhead. */
     fun split()
     fun removePart()
+    /** Trades places with the part before it, or with 1 after it. */
+    fun movePart(by: Int)
+    /** Asks which ones, to put them after the chosen part. */
+    fun addClips()
     fun crop(to: CropTo)
     fun moveCrop(at: Float)
     fun setGain(kind: String, gain: Float)

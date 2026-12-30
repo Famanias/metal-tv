@@ -26,12 +26,31 @@ val Clip.editedSecs: Double
         ?: playedCuts(this).ifEmpty { null }?.sumOf { it.endMs - it.startMs }?.div(1000.0)
         ?: details?.durationSecs ?: 0.0
 
-/** Where [ms] of the whole video is after [this], or null if it was cut away. */
-fun List<Cut>.shownAt(ms: Long): Long? {
+/** What to play here of a clip with parts of others in it, by [Clip.id]. Null if it has none, or if one isn't there. */
+fun joinedOf(clip: Clip, all: List<Clip>): Movie? =
+    if (clip.details?.edit?.parts.orEmpty().all { it.clip == clip.id }) null
+    else try { movieOf(clip, all) { it.id } } catch (_: CannotMake) { null }
+
+val Movie.cuts: List<Cut> get() = pieces.map { Cut(it.video, it.startMs, it.endMs) }
+
+/** What's covered at [ms], and a little before and after as in [isOn]: the picture can already be the next clip's. */
+fun Movie.hiddenAt(ms: Long): List<HiddenBox> {
+    var from = 0L
+    val near = ms - 300..ms + 300
+    fun on(start: Long, end: Long) = start <= near.last && end >= near.first
+    return (pieces.flatMap { piece ->
+        val start = from
+        from += piece.endMs - piece.startMs
+        if (on(start, from)) piece.hidden else emptyList()
+    } + areas.filter { on(it.fromMs, it.toMs) }.map { it.box }).distinct()
+}
+
+/** Where [ms] of the whole video is after [this], or null if it was cut away. With [of] it's a moment of that clip. */
+fun List<Cut>.shownAt(ms: Long, of: String? = null): Long? {
     if (isEmpty()) return ms
     var from = 0L
     for (cut in this) {
-        if (ms in cut.startMs..cut.endMs) return from + ms - cut.startMs
+        if ((of == null || cut.clip == of) && ms in cut.startMs..cut.endMs) return from + ms - cut.startMs
         from += cut.endMs - cut.startMs
     }
     return null
@@ -47,6 +66,9 @@ fun List<Cut>.placeOf(ms: Long): Pair<Int, Long> {
     }
     return 0 to left
 }
+
+/** Whose video is shown at [ms]. */
+fun List<Cut>.clipAt(ms: Long): String? = if (isEmpty()) null else this[placeOf(ms).first].clip
 
 /** The moment of the whole video that's shown at [ms]. */
 fun List<Cut>.sourceAt(ms: Long): Long = if (isEmpty()) ms else placeOf(ms).let { (i, at) -> this[i].startMs + at }

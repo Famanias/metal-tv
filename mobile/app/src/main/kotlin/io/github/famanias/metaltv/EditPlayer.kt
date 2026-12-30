@@ -76,13 +76,14 @@ class EditSource(val file: File, val facts: VideoFacts, val hidden: List<HiddenB
 
 /** Plays the edited video from the files in [sources], by [Clip.id]. For the main thread. */
 @androidx.annotation.OptIn(UnstableApi::class, ExperimentalApi::class)
-class EditPlayer(private val context: Context, private val sources: Map<String, EditSource>, scope: CoroutineScope) :
+class EditPlayer(private val context: Context, first: Map<String, EditSource>, scope: CoroutineScope) :
     EditPreview, Player.Listener, TextureView.SurfaceTextureListener {
     /** Says whether it plays, and where it is if that's known. */
     var onChange: (playing: Boolean, positionMs: Long?) -> Unit = { _, _ -> }
     var onProblem: () -> Unit = {}
+    private val sources = first.toMutableMap()
     private val frames = Frames(sources, scope)
-    private val facts = sources.values.associate { "${Uri.fromFile(it.file)}" to it.facts }
+    private val facts get() = sources.values.associate { "${Uri.fromFile(it.file)}" to it.facts }
     private var player: CompositionPlayer? = null
     private var movie: Movie? = null
     private var atMs = 0L
@@ -90,6 +91,8 @@ class EditPlayer(private val context: Context, private val sources: Map<String, 
     private val stuck = Stuck()
     private var texture: SurfaceTexture? = null
     private var surface: Surface? = null
+
+    override fun add(more: Map<String, EditSource>) { sources += more }
 
     override fun show(movie: Movie, atMs: Long) {
         this.movie = movie.copy(pieces = movie.pieces.map { it.copy(video = "${Uri.fromFile(sources.getValue(it.video).file)}") })

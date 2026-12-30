@@ -99,9 +99,19 @@ fun EditorScreen(state: EditorState, actions: EditorActions, video: @Composable 
                 ) {
                     state.problem?.let { Text(it, style = Metal.Small.copy(color = Metal.Text), textAlign = TextAlign.Center) }
                     when (state.tool) {
-                        EditTool.Cut -> Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                            MetalButton("Split", Modifier.weight(1f), R.drawable.ic_cut, onTap = actions::split)
-                            MetalButton("Remove", Modifier.weight(1f), R.drawable.ic_delete, enabled = state.parts.size > 1, onTap = actions::removePart)
+                        EditTool.Cut -> {
+                            Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                                MetalButton("Split", Modifier.weight(1f), R.drawable.ic_cut, onTap = actions::split)
+                                MetalButton("Remove", Modifier.weight(1f), R.drawable.ic_delete, enabled = state.parts.size > 1, onTap = actions::removePart)
+                            }
+                            if (state.parts.size > 1) {
+                                val at = state.parts.indexOfFirst { it.id == state.chosenPart }
+                                Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                                    MetalButton("Move Left", Modifier.weight(1f), enabled = at > 0) { actions.movePart(-1) }
+                                    MetalButton("Move Right", Modifier.weight(1f), enabled = at in 0 until state.parts.lastIndex) { actions.movePart(1) }
+                                }
+                            }
+                            MetalButton("Add Clip", Modifier.fillMaxWidth(), R.drawable.ic_plus, onTap = actions::addClips)
                         }
                         EditTool.Crop -> {
                             Segments(CropTo.entries, state.crop, Modifier.width(270.dp), fill = true, label = { it.label }, onChoose = actions::crop)

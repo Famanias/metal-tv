@@ -3,7 +3,7 @@
 use chrono::{Duration as Age, Utc};
 use metal_cloud::drive::{About, Drive, DriveError, FileKind, NewFile, PhoneFile, RemoteFile};
 use metal_cloud::state::{CloudClip, CloudState};
-use metal_core::changes::{ClipEdit, DeleteFrom, PhoneBookmark, PhoneChange};
+use metal_core::changes::{ClipEdit, DeleteFrom, Part, PhoneBookmark, PhoneChange};
 use metal_core::config::AppConfig;
 use metal_core::edit::{BlurBox, BlurStyle, EditList};
 use metal_core::library::FsLibraryStore;
@@ -1282,6 +1282,25 @@ fn a_video_from_the_phone_comes_into_the_library_once() {
     rig.run();
     rig.after(60);
     assert!(!path.exists());
+}
+
+#[test]
+fn an_edit_waits_for_the_clip_that_was_added_to_it() {
+    let mut rig = Rig::new();
+    let path = rig.add("clip", |_| {});
+    rig.after(60);
+    let part = |clip: &str, end| Part { clip: Some(clip.into()), start: 0.0, end };
+    let edit = ClipEdit { parts: vec![part("clip", 3.0), part("p1", 9.0)], ..ClipEdit::default() };
+    rig.phone("change-1", &PhoneChange { edit: Some(edit), ..change(&["clip"]) });
+    rig.after(60);
+    assert!(rig.has("change-1"), "the other clip is still on the phone");
+    from_the_phone(&rig, "p1", &some_mp4(), |_| {});
+    rig.after(60);
+    rig.after(60);
+    let ends: Vec<f64> = EditList::load(&path).unwrap().segments.iter().map(|s| s.end).collect();
+    assert_eq!(ends, [3.0, 9.0]);
+    assert_eq!(rig.details("clip")["edit"]["parts"][1]["clip"], "p1");
+    assert!(!rig.has("change-1"));
 }
 
 #[test]
