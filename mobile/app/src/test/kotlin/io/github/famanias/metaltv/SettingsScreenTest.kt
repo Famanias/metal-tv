@@ -45,6 +45,7 @@ class SettingsScreenTest {
         val store = settings(full)
         compose.shot("settings")
         compose.onNodeWithText("9.8 GB of 15 GB used").assertIsDisplayed()
+        compose.onNodeWithText("Privacy policy").assertIsDisplayed()
         compose.onNodeWithText("Disconnect").performClick()
         compose.shot("settings-disconnect")
         compose.onNodeWithText("Cancel").performClick()

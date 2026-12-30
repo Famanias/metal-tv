@@ -1,0 +1,61 @@
+# Metal TV privacy policy
+
+This is the privacy policy of Metal TV for Android and Metal TV for Windows, made by Famanias. Last changed on 30 December 2026.
+
+**In short:** your clips stay on your own devices, in your own Google Drive if you connect it, and in the places you share them to. We have no servers, no accounts, no ads and no tracking. Nothing that you record is sent to us.
+
+## Metal TV for Android
+
+You sign in with Google so the app can show the clips that Metal TV on your PC uploaded to your Google Drive. The app only asks for access to files that Metal TV made. It can't see anything else in your Drive.
+
+**What it uses, and why**
+
+- **Your clips on Google Drive:** the videos, preview pictures and details such as title, game, tags, notes, bookmarks and edits. It uses these to show, play, download and share your clips.
+- **Your Google account's email address and ID:** to show which account is connected and to keep accounts apart.
+- **How full your Google Drive is:** to show it in Settings.
+
+**What it keeps on your phone**
+
+The list of your clips, their details and previews, the videos you download, your account's email address and ID, how full your Drive is, and your Wi-Fi setting. These are in the app's private storage, which other apps can't open, and they aren't part of your phone's backups. Google Play services handles the sign-in. The app never sees your password.
+
+**Where it sends data**
+
+Only to Google, over encrypted connections, to sign you in and to read your clips. If you share a clip, the app you choose gets that video, and that app's own privacy policy applies.
+
+## Metal TV for Windows
+
+Recordings, clips, settings and everything the app works out about them stay on your PC. That includes your microphone, your webcam, the "Metal, clip that" voice command and automatic clips.
+
+The app only uses the internet for:
+
+- **Google Drive, if you connect it.** New clips upload to your own Drive by themselves, with their details and a preview picture. You can choose to upload only the videos, or only favorites, and you can add other videos yourself. The video on Drive is the original, so it still has the parts you hid or muted. The app uses your email address, account ID and Drive storage in the same way as the phone app.
+- **Sharing, if you set it up.** Clips go to the Discord channel, storage or server you chose. New clips go to Discord by themselves only if you turn that on.
+- **Updates.** The app asks GitHub once a day for a new version. GitHub sees your IP address, as any website does. You can turn this off in Settings.
+
+Sign-ins and passwords for these services are kept in Windows Credential Manager.
+
+## Google user data
+
+Data from your Google account is only used for what's described above. It isn't sold, used for ads, used to train AI, or given to anyone else, except to an app or service you choose to share a clip with. No person reads it, because it never reaches us.
+
+## Other companies
+
+Google, GitHub, Discord and any other service you use with Metal TV handle data under their own privacy policies. If you install the app from Google Play, Google may give us general numbers and crash reports, depending on your phone's settings. The app itself doesn't send any.
+
+## How long data is kept, and how to delete it
+
+We have none of your data, so there's nothing for us to keep or delete. You decide about the rest:
+
+- **On your phone:** **Settings > Disconnect** removes the clips, downloads and account details from the phone. Uninstalling the app removes everything.
+- **On your PC:** delete clips in the library. Uninstalling the app leaves your clips and settings, so delete those folders yourself if you don't want them.
+- **On Google Drive:** delete the **Metal TV** folder. Deleting a clip or disconnecting in Metal TV doesn't delete it from Drive.
+- **Access to your Google account:** remove Metal TV at [myaccount.google.com/connections](https://myaccount.google.com/connections). This signs out both your PC and your phone.
+- **What you shared:** delete it where you shared it.
+
+## Changes
+
+A new version of this policy is published on this page with a new date. [Earlier versions](https://github.com/Famanias/metal-tv/commits/main/docs/privacy.md) stay visible. If Metal TV ever wants to use your Google data for something new, it will ask you first.
+
+## Questions
+
+Ask on [GitHub](https://github.com/Famanias/metal-tv/issues). Questions there are public, so leave out anything private.

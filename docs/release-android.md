@@ -57,7 +57,7 @@ This can wait: without it, the workflow makes only the GitHub release.
 2. Create the app there: "Metal TV", an app, free.
 3. **Before the first open test or production release**, give Google the key from above, so that the app from Google Play and the APK from GitHub can update each other. In the app's Play app signing settings, choose **Change key**, then the option to provide a copy of your own key, and follow the steps there. If Google makes its own key instead, the two can't update each other, and sign-in needs a second Android client in Google Cloud with the fingerprint of Google's key.
 4. Under Testing > Internal testing, add your testers and upload the first version by hand. Google doesn't accept the first one from a workflow. The file is `google-play` under **Artifacts**, on the page of the workflow's run.
-5. Fill in what Play Console asks for: the store page, screenshots, content rating, data safety and the address of a privacy policy.
+5. Fill in what Play Console asks for: the store page, screenshots, content rating, data safety and the address of the privacy policy: `https://github.com/Famanias/metal-tv/blob/main/docs/privacy.md`. Put the same address in Google Cloud Console, under **Branding**. The name of your developer account can be anything, because the policy names the app.
 6. A personal account made after 13 November 2023 first needs a [closed test with at least 12 testers for 14 days in a row](https://support.google.com/googleplay/android-developer/answer/14151465). After that you can ask for production access.
 
 To let the workflow upload later versions:
