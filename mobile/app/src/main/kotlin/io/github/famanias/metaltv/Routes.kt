@@ -2,6 +2,7 @@ package io.github.famanias.metaltv
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -36,7 +37,7 @@ fun ImportRoute(state: StoreState, onBack: () -> Unit) =
     ImportScreen(emptyList(), gamesOf(state.clips), albumsOf(state.clips), {}, {}, onBack, onBack)
 
 @Composable
-fun ShareRoute(onClose: () -> Unit) {
+fun ShareRoute(store: ClipStore, clip: Clip, onClose: () -> Unit) {
     var state by remember { mutableStateOf(ShareState()) }
     ShareSheet(state, { state = state.copy(quality = it) }, {}, {}, {}, {}, onClose)
 }
@@ -48,15 +49,18 @@ fun EditRoute(clips: List<Clip>, onBack: () -> Unit) {
 }
 
 @Composable
-fun JoinRoute(store: ClipStore, clips: List<Clip>, onEdit: (List<Clip>) -> Unit, onClose: () -> Unit) {
+fun JoinRoute(store: ClipStore, state: StoreState, clips: List<Clip>, onEdit: (List<Clip>) -> Unit, onClose: () -> Unit) {
+    var made by remember { mutableIntStateOf(clips.size) }
+    var adding by remember { mutableStateOf(false) }
     fun item(i: Int, clip: Clip) = JoinItem("$i ${clip.id}", clip, ((clip.details?.durationSecs ?: 0.0) * 1000).toLong())
     var items by remember { mutableStateOf(clips.mapIndexed(::item)) }
     JoinScreen(
         items, store::picture,
         { from, to -> items = items.toMutableList().apply { add(to, removeAt(from)) } },
         { id -> items = items.filterNot { it.id == id } },
-        {}, { onEdit(items.map { it.clip }) }, onClose,
+        { adding = true }, { onEdit(items.map { it.clip }) }, onClose,
     )
+    if (adding) PickSheet(state.clips.filter { it.details != null }, store::picture, { more -> items = items + more.map { item(made++, it) } }) { adding = false }
 }
 
 @Composable

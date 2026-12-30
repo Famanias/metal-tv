@@ -42,6 +42,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -55,11 +56,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -124,17 +130,17 @@ fun RowScope.BarItem(@DrawableRes icon: Int, text: String, chosen: Boolean? = nu
     }
 }
 
-/** Comes up from the bottom. Pulling it down or tapping beside it closes it. */
+/** Comes up from the bottom. Pulling it down or tapping beside it closes it. Without [scrolls] its content does that itself. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun Sheet(title: String, onClose: () -> Unit, gap: Dp = 16.dp, content: @Composable ColumnScope.() -> Unit) = ModalBottomSheet(
+fun Sheet(title: String, onClose: () -> Unit, scrolls: Boolean = true, content: @Composable ColumnScope.() -> Unit) = ModalBottomSheet(
     onClose, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
     shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp), containerColor = Metal.Surface,
     dragHandle = { Box(Modifier.padding(top = 14.dp, bottom = 18.dp).size(32.dp, 4.dp).background(Metal.BorderStrong, CircleShape)) },
 ) {
     Column(
-        Modifier.verticalScroll(rememberScrollState()).imePadding().padding(horizontal = Metal.Margin).padding(bottom = 16.dp),
-        Arrangement.spacedBy(gap),
+        (if (scrolls) Modifier.verticalScroll(rememberScrollState()) else Modifier).imePadding().padding(horizontal = Metal.Margin).padding(bottom = 16.dp),
+        Arrangement.spacedBy(16.dp),
     ) {
         Text(title, Modifier.fillMaxWidth().semantics { heading() }, style = Metal.Heading)
         content()
@@ -209,7 +215,10 @@ fun Modifier.chip(on: Boolean): Modifier {
 /** A few choices side by side. With [fill] they share the whole width. */
 @Composable
 fun <T> Segments(options: List<T>, chosen: T, modifier: Modifier = Modifier, fill: Boolean = false, enabled: Boolean = true, label: (T) -> String = { "$it" }, onChoose: (T) -> Unit) = Row(
-    modifier.alpha(if (enabled) 1f else 0.5f).chip(false).height(IntrinsicSize.Min).heightIn(min = 36.dp),
+    modifier.alpha(if (enabled) 1f else 0.5f).clip(RoundedCornerShape(Metal.Radius)).background(Metal.Control)
+        // Behind the chosen one, which has a border of its own.
+        .drawBehind { drawRoundRect(Metal.BorderStrong, Offset(0.5.dp.toPx(), 0.5.dp.toPx()), Size(size.width - 1.dp.toPx(), size.height - 1.dp.toPx()), CornerRadius(Metal.Radius.toPx()), Stroke(1.dp.toPx())) }
+        .height(IntrinsicSize.Min).heightIn(min = 36.dp),
 ) {
     for ((i, option) in options.withIndex()) {
         val on = option == chosen
@@ -381,4 +390,12 @@ fun PickThumb(clip: Clip, file: File?, width: Int, on: Boolean, modifier: Modifi
 ) {
     Tick(on, Modifier.align(Alignment.TopEnd).padding(7.dp))
     clip.details?.let { DurationPill(it.durationSecs, Modifier.align(Alignment.BottomEnd)) }
+}
+
+/** How far something is, or with null only that it's still going. */
+@Composable
+fun ProgressLine(fraction: Float?, modifier: Modifier = Modifier) {
+    val line = modifier.fillMaxWidth().height(4.dp).clip(CircleShape)
+    if (fraction == null) LinearProgressIndicator(line, Metal.Amber, Metal.BorderStrong, gapSize = 0.dp)
+    else LinearProgressIndicator({ fraction }, line, Metal.Amber, Metal.BorderStrong, gapSize = 0.dp, drawStopIndicator = {})
 }

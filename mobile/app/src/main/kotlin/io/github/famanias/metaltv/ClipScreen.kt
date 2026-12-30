@@ -3,6 +3,7 @@ package io.github.famanias.metaltv
 import android.content.Context
 import android.graphics.BitmapFactory
 import androidx.annotation.OptIn
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -25,7 +26,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.ui.semantics.Role
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
@@ -87,6 +90,16 @@ private fun remarks(clip: Clip): List<String> {
     )
 }
 
+/** What else can be done with a clip. What's null isn't shown. */
+class ClipActions(
+    /** Opens the clip's details to change. With it come favorites, albums, deleting and bookmarks. */
+    val onDetails: (() -> Unit)? = null,
+    val onAlbum: ((Place.Album) -> Unit)? = null,
+    val onEdit: (() -> Unit)? = null,
+    /** Shown over the clip when Share is tapped, until it calls what it's given. Null shares the file as it is. */
+    val share: (@Composable (onClose: () -> Unit) -> Unit)? = null,
+)
+
 /** [newPlayer] and [handOver] are for tests. */
 @OptIn(UnstableApi::class)
 @Composable
@@ -95,6 +108,7 @@ fun ClipScreen(
     state: StoreState,
     clip: Clip,
     onBack: () -> Unit,
+    actions: ClipActions = ClipActions(),
     newPlayer: (Context) -> Player = { clipPlayer(it, store.playerSource) },
     handOver: (Context, ShareEnd.Ready) -> Unit = { context, ready -> context.startActivity(shareIntent(context, ready)) },
 ) = key(clip.id, clip.videoId) {
@@ -110,16 +124,24 @@ fun ClipScreen(
 
     val shape = playback?.shape
         ?: details?.takeIf { it.width > 0 && it.height > 0 }?.let { it.width.toFloat() / it.height } ?: (16 / 9f)
-    val bookmarks = details?.bookmarks.orEmpty()
+    val moments = remember(clip) { clip.moments }
+    val manage = actions.onDetails != null && details != null
+    var bookmark by remember { mutableStateOf<Moment?>(null) }
     var wantsFull by rememberSaveable { mutableStateOf(false) }
     val full = wantsFull && playback != null
     if (full) FullScreen(wide = shape > 1, onLeave = { wantsFull = false })
 
     Column(Modifier.fillMaxSize().then(if (full) Modifier.background(Color.Black) else Modifier.safeDrawingPadding())) {
         if (!full) Header(clip.heading, onBack) {
-            if (clip.favorite) Box(Modifier.size(48.dp), Alignment.Center) {
+            if (manage) {
+                IconTap(
+                    if (clip.favorite) R.drawable.ic_star_filled else R.drawable.ic_star, if (clip.favorite) "Remove from favorites" else "Add to favorites",
+                    if (clip.favorite) Metal.Amber else Metal.TextSecondary,
+                ) { store.setFavorite(listOf(clip), !clip.favorite) }
+            } else if (clip.favorite) Box(Modifier.size(48.dp), Alignment.Center) {
                 MetalIcon(R.drawable.ic_star_filled, "Favorite", Metal.Amber)
             }
+            if (actions.onDetails != null) More(store, state, clip, actions)
         }
         BoxWithConstraints(Modifier.weight(1f)) {
             // Room for the controls under a tall video, or beside the phone's short side.
@@ -136,7 +158,7 @@ fun ClipScreen(
                         if (playback.loading) Loading()
                         // The last picture may still be there.
                         if (playback.problem != null) Box(Modifier.matchParentSize().background(Color.Black.copy(alpha = 0.8f)))
-                        if (full) FullScreenControls(playback, bookmarks, Modifier.heightIn(max = height)) { wantsFull = false }
+                        if (full) FullScreenControls(playback, moments, Modifier.heightIn(max = height)) { wantsFull = false }
                         else if (playback.problem == null) Box(
                             Modifier.matchParentSize()
                                 .clickable(null, null, onClickLabel = if (playback.playing) "Pause" else "Play") { playback.toggle() }
@@ -146,23 +168,57 @@ fun ClipScreen(
                     }
                 }
                 if (!full) {
-                    if (playback != null) Controls(playback, bookmarks, full = false, onFull = { wantsFull = true })
+                    if (playback != null) Controls(
+                        playback, moments, full = false, onFull = { wantsFull = true },
+                        onBookmark = if (manage) ({ playback.pause(); bookmark = it }) else null,
+                    )
                     Column(Modifier.padding(horizontal = Metal.Margin, vertical = 12.dp), Arrangement.spacedBy(18.dp)) {
-                        Actions(store, state.downloads[clip.id], clip) { ready ->
+                        if (manage && playback != null) MetalButton("Add Bookmark", Modifier.fillMaxWidth(), R.drawable.ic_bookmark) {
+                            store.addBookmark(clip, playback.positionMs)
+                        }
+                        Actions(store, state.downloads[clip.id], clip, actions, { playback?.pause() }) { ready ->
                             playback?.pause()
                             handOver(context, ready)
                         }
-                        About(clip)
+                        About(clip, waiting = clip.id in state.waiting)
                     }
                 }
             }
         }
     }
+    bookmark?.let { at ->
+        BookmarkSheet(at, { store.renameBookmark(clip, at.atMs, it) }, { store.removeBookmark(clip, at.atMs) }) { bookmark = null }
+    }
 }
 
-/** Share and Download, with what they say and ask. */
+/** The three dots. */
 @Composable
-private fun Actions(store: ClipStore, download: Download?, clip: Clip, handOver: (ShareEnd.Ready) -> Unit) {
+private fun More(store: ClipStore, state: StoreState, clip: Clip, actions: ClipActions) = Box {
+    var open by remember { mutableStateOf(false) }
+    var choosing by rememberSaveable { mutableStateOf(false) }
+    var deleting by rememberSaveable { mutableStateOf(false) }
+    IconTap(R.drawable.ic_more, "More") { open = true }
+    DropdownMenu(
+        open, { open = false },
+        shape = RoundedCornerShape(Metal.Radius), containerColor = Metal.Control, border = BorderStroke(1.dp, Metal.BorderStrong),
+    ) {
+        // Without its details a clip can only be deleted.
+        if (clip.details != null) {
+            MenuLine("Edit details", icon = R.drawable.ic_edit) { open = false; actions.onDetails?.invoke() }
+            if (actions.onAlbum != null) MenuLine("Add to album", icon = R.drawable.ic_album) { open = false; choosing = true }
+        }
+        MenuLine("Delete", icon = R.drawable.ic_delete, color = Metal.Danger) { open = false; deleting = true }
+    }
+    if (choosing) {
+        val albums = albumsOf(state.clips).filter { name -> clip.tags.none { it.equals(name, ignoreCase = true) } }
+        AlbumSheet(albums, { store.addToAlbum(listOf(clip), it) }, { actions.onAlbum?.invoke(Place.Album(clips = listOf(clip.id))) }) { choosing = false }
+    }
+    if (deleting) DeleteSheet(listOf(clip), { store.delete(listOf(clip), it) }) { deleting = false }
+}
+
+/** Share, Edit and Download, with what they say and ask. */
+@Composable
+private fun Actions(store: ClipStore, download: Download?, clip: Clip, actions: ClipActions, onPause: () -> Unit, handOver: (ShareEnd.Ready) -> Unit) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     // Ends with this screen, so nothing opens over another one.
     val scope = rememberCoroutineScope()
@@ -170,8 +226,14 @@ private fun Actions(store: ClipStore, download: Download?, clip: Clip, handOver:
     var end by remember { mutableStateOf<ShareEnd?>(null) }
     var question by remember { mutableStateOf<CompletableDeferred<Boolean>?>(null) }
     var removing by remember { mutableStateOf(false) }
+    var choosing by rememberSaveable { mutableStateOf(false) }
 
     fun share() {
+        if (actions.share != null) {
+            onPause()
+            choosing = true
+            return
+        }
         sharing = true
         end = null
         scope.launch {
@@ -211,18 +273,26 @@ private fun Actions(store: ClipStore, download: Download?, clip: Clip, handOver:
                 is Download.Failed, null -> MetalButton("Download", modifier, R.drawable.ic_download) { store.download(clip) }
             }
         }
+        val edit = actions.onEdit?.takeIf { clip.details != null }
+        val editButton = @Composable { modifier: Modifier -> MetalButton("Edit", modifier, R.drawable.ic_cut) { edit?.invoke() } }
         // Large text doesn't fit side by side.
         if (LocalDensity.current.fontScale > 1.3f) {
             shareButton(Modifier.fillMaxWidth())
-            downloadButton(Modifier.fillMaxWidth())
-        } else Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            if (edit != null) editButton(Modifier.fillMaxWidth())
+            if (!clip.onlyHere) downloadButton(Modifier.fillMaxWidth())
+        } else Row(horizontalArrangement = Arrangement.spacedBy(if (edit != null) 11.dp else 14.dp)) {
             shareButton(Modifier.weight(1f))
-            downloadButton(Modifier.weight(1f))
+            if (edit != null) editButton(Modifier.weight(1f))
+            if (!clip.onlyHere) {
+                if (edit == null) downloadButton(Modifier.weight(1f))
+                else DownloadSquare(download, { store.download(clip) }, { store.cancelDownload(clip) }) { removing = true }
+            }
         }
         val problem = (end as? ShareEnd.Problem)?.why ?: (download as? Download.Failed)?.why
         if (problem != null) Text(problem, style = Metal.Small.copy(color = Metal.Text))
     }
 
+    if (choosing) actions.share?.invoke { choosing = false }
     (end as? ShareEnd.Refused)?.let { RefusedSheet(store, it) { end = null } }
     question?.let { asked ->
         Question(
@@ -258,6 +328,20 @@ private fun RefusedSheet(store: ClipStore, refused: ShareEnd.Refused, onClose: (
     }
 }
 
+/** Download without its name, where there's no room for it. */
+@Composable
+private fun DownloadSquare(download: Download?, onStart: () -> Unit, onCancel: () -> Unit, onRemove: () -> Unit) {
+    val (icon, says, tap) = when (download) {
+        is Download.Running -> Triple(R.drawable.ic_close, "Cancel the download, ${(download.fraction * 100).toInt()}%", onCancel)
+        is Download.Done -> Triple(R.drawable.ic_check, "Downloaded", onRemove)
+        is Download.Failed, null -> Triple(R.drawable.ic_download, "Download", onStart)
+    }
+    Box(Modifier.size(48.dp).clip(RoundedCornerShape(Metal.Radius)).chip(false).clickable(role = Role.Button, onClick = tap), Alignment.Center) {
+        MetalIcon(icon, says, Metal.Text, 20.dp)
+        if (download is Download.Running) ProgressLine(download.fraction, Modifier.align(Alignment.BottomCenter).padding(horizontal = Metal.Radius))
+    }
+}
+
 /** The preview the PC made, with what's hidden covered. */
 @Composable
 private fun CoveredPicture(store: ClipStore, refused: ShareEnd.Refused) {
@@ -277,7 +361,7 @@ private fun CoveredPicture(store: ClipStore, refused: ShareEnd.Refused) {
 }
 
 @Composable
-private fun About(clip: Clip) = Column(Modifier.fillMaxWidth().panel().padding(14.dp), Arrangement.spacedBy(10.dp)) {
+private fun About(clip: Clip, waiting: Boolean) = Column(Modifier.fillMaxWidth().panel().padding(14.dp), Arrangement.spacedBy(10.dp)) {
     Text("${clip.subline()} • ${formatBytes(clip.sizeBytes)}", style = Metal.Small)
     if (clip.tags.isNotEmpty()) FlowRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -293,4 +377,5 @@ private fun About(clip: Clip) = Column(Modifier.fillMaxWidth().panel().padding(1
         style = Metal.Small.copy(color = Metal.Text),
     )
     for (line in remarks(clip)) Text(line, style = Metal.Small)
+    if (waiting) Text("Your changes wait for your PC.", style = Metal.Small)
 }
