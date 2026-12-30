@@ -19,6 +19,14 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
@@ -57,7 +65,6 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
@@ -320,7 +327,7 @@ fun FullScreen(wide: Boolean, onLeave: () -> Unit) {
 
 /** The controls over the video. They go away by themselves while it plays. */
 @Composable
-fun FullScreenControls(playback: Playback, bookmarks: List<Bookmark>, modifier: Modifier, onLeave: () -> Unit) {
+fun FullScreenControls(playback: Playback, moments: List<Moment>, modifier: Modifier, onLeave: () -> Unit) {
     var shown by remember { mutableStateOf(true) }
     var choosing by remember { mutableStateOf(false) }
     var touches by remember { mutableIntStateOf(0) }
@@ -341,8 +348,8 @@ fun FullScreenControls(playback: Playback, bookmarks: List<Bookmark>, modifier: 
         )
         AnimatedVisibility(shown, Modifier.align(Alignment.BottomCenter), fadeIn(), fadeOut()) {
             Controls(
-                playback, bookmarks, full = true, onFull = onLeave, onChoosing = { choosing = it },
-                Modifier
+                playback, moments, full = true, onFull = onLeave, onChoosing = { choosing = it },
+                modifier = Modifier
                     .pointerInput(Unit) {
                         awaitPointerEventScope {
                             while (true) {
@@ -361,24 +368,24 @@ fun FullScreenControls(playback: Playback, bookmarks: List<Bookmark>, modifier: 
 @Composable
 fun Controls(
     playback: Playback,
-    bookmarks: List<Bookmark>,
+    moments: List<Moment>,
     full: Boolean,
     onFull: () -> Unit,
+    /** Opens a bookmark to change. */
+    onBookmark: ((Moment) -> Unit)? = null,
     onChoosing: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
 ) = Column(modifier) {
-    Box {
-        Timeline(playback, bookmarks)
+    Timeline(playback, moments, onBookmark)
+    // Play is in the middle, unless large text needs the room. The time is beside it, or above it on a narrow screen.
+    Layout({
         Text(
             buildAnnotatedString {
                 append(formatDuration(playback.positionMs / 1000.0))
                 withStyle(SpanStyle(Metal.TextSecondary)) { append(" / ${formatDuration(playback.durationMs / 1000.0)}") }
             },
-            Modifier.padding(start = Metal.Margin, top = 34.dp), style = Metal.Numbers,
+            Modifier.padding(start = Metal.Margin), style = Metal.Numbers,
         )
-    }
-    // Play is in the middle, unless large text needs the room.
-    Layout({
         Row(verticalAlignment = Alignment.CenterVertically) {
             SkipTap(R.drawable.ic_replay, "Back 10 seconds") { playback.skip(-10_000) }
             Box(
@@ -397,15 +404,20 @@ fun Controls(
             if (full) IconTap(R.drawable.ic_fullscreen_exit, "Leave full screen", Metal.Text, onTap = onFull)
             else IconTap(R.drawable.ic_fullscreen, "Full screen", Metal.Text, onTap = onFull)
         }
-    }) { (main, side), room ->
+    }) { (time, main, side), room ->
         val free = room.copy(minWidth = 0, minHeight = 0)
         val end = side.measure(free)
         val middle = main.measure(free)
+        val said = time.measure(free)
+        val endX = room.maxWidth - end.width
+        val middleX = minOf((room.maxWidth - middle.width) / 2, endX - middle.width)
+        val beside = said.width + 8.dp.roundToPx() <= middleX
+        val top = if (beside) 0 else said.height
         val height = maxOf(end.height, middle.height)
-        layout(room.maxWidth, height) {
-            val endX = room.maxWidth - end.width
-            middle.place(minOf((room.maxWidth - middle.width) / 2, endX - middle.width), (height - middle.height) / 2)
-            end.place(endX, (height - end.height) / 2)
+        layout(room.maxWidth, top + height) {
+            said.place(0, if (beside) (height - said.height) / 2 else 0)
+            middle.place(middleX, top + (height - middle.height) / 2)
+            end.place(endX, top + (height - end.height) / 2)
         }
     }
 }
@@ -453,14 +465,59 @@ private fun Speed(playback: Playback, onChoosing: (Boolean) -> Unit) {
     }
 }
 
-/** The bookmark a tap means, if one is close enough. [x] and [width] are along the timeline, in any unit. */
-fun bookmarkAt(x: Float, width: Float, reach: Float, durationMs: Long, bookmarks: List<Bookmark>): Bookmark? =
-    bookmarks.filter { it.atMs in 0..durationMs }.minByOrNull { abs(it.atMs * width / durationMs - x) }
-        ?.takeIf { abs(it.atMs * width / durationMs - x) <= reach }
+/** The mark a tap means, if one is close enough. [x] and [width] are along the timeline, in any unit. */
+fun markAt(x: Float, width: Float, reach: Float, durationMs: Long, marks: List<MomentMark>): MomentMark? =
+    marks.minByOrNull { abs(it.atMs * width / durationMs - x) }?.takeIf { abs(it.atMs * width / durationMs - x) <= reach }
+
+/** Tapping a mark goes to its first Moment, and then to the next one each time. */
+fun MomentMark.next(positionMs: Long): Moment = moments.firstOrNull { it.atMs > positionMs } ?: moments.first()
+
+/** How long after a Moment its name is shown. */
+private const val NAMED_MS = 2_500
+
+private val Badge = 13.dp
+
+/** The timeline, with the name of the Moment that's playing above it. */
+@Composable
+fun Timeline(playback: Playback, moments: List<Moment>, onBookmark: ((Moment) -> Unit)? = null) = BoxWithConstraints {
+    val total = playback.durationMs
+    val room = maxWidth - Metal.Margin * 2
+    val marks = remember(moments, total, room) { markMoments(moments, total, room.value, Badge.value * 2 - 2) }
+    val now = playback.positionMs
+    val playing = marks.flatMap { it.moments }.lastOrNull { now - it.atMs in 0..NAMED_MS }
+    Column {
+        // Always there, or the page would jump.
+        if (marks.isNotEmpty()) Box(Modifier.fillMaxWidth().padding(horizontal = Metal.Margin).heightIn(min = 40.dp), Alignment.BottomStart) {
+            if (playing != null) MomentName(playing, Modifier.layout { box, limits ->
+                val name = box.measure(limits.copy(minWidth = 0))
+                val middle = (limits.maxWidth * (playing.atMs.toFloat() / total)).toInt()
+                layout(limits.maxWidth, name.height) { name.place((middle - name.width / 2).coerceIn(0, (limits.maxWidth - name.width).coerceAtLeast(0)), 0) }
+            }, onBookmark?.takeIf { playing.isBookmark }?.let { change -> { change(playing) } })
+        }
+        TimelineBar(playback, marks, playing, onBookmark)
+        if (marks.isNotEmpty()) Spacer(Modifier.height(6.dp))
+    }
+}
+
+/** `3K 01:32`. With [onChange] it's a bookmark that can be tapped to change it. */
+@Composable
+private fun MomentName(moment: Moment, modifier: Modifier, onChange: (() -> Unit)?) = Row(
+    modifier.clip(RoundedCornerShape(6.dp)).background(Metal.Control)
+        .then(if (onChange != null) Modifier.clickable(onClickLabel = "Rename or remove", role = Role.Button, onClick = onChange) else Modifier)
+        .padding(horizontal = 9.dp, vertical = 3.dp),
+    Arrangement.spacedBy(7.dp), Alignment.CenterVertically,
+) {
+    val name = if (moment.isBookmark || moment.icon is MomentIcon.Steal) moment.name else moment.icon.short
+    Text(name, Modifier.weight(1f, fill = false), style = Metal.Small.copy(color = Metal.Amber, fontWeight = Metal.Title.fontWeight), maxLines = 1, overflow = TextOverflow.Ellipsis)
+    Text(formatDuration(moment.atMs / 1000.0), style = Metal.Numbers.copy(fontSize = 12.sp, color = Metal.TextSecondary))
+    if (onChange != null) MetalIcon(R.drawable.ic_edit, null, size = 14.dp)
+}
 
 @Composable
-fun Timeline(playback: Playback, bookmarks: List<Bookmark>) {
+private fun TimelineBar(playback: Playback, marks: List<MomentMark>, playing: Moment?, onBookmark: ((Moment) -> Unit)?) {
     val total = playback.durationMs
+    val text = rememberTextMeasurer()
+    val change by rememberUpdatedState(onBookmark)
     Canvas(
         Modifier.fillMaxWidth().height(48.dp)
             // Its ends are where Android's own back gesture starts.
@@ -471,16 +528,21 @@ fun Timeline(playback: Playback, bookmarks: List<Bookmark>) {
                 if (total <= 0) return@semantics
                 progressBarRangeInfo = ProgressBarRangeInfo((playback.positionMs.toFloat() / total).coerceIn(0f, 1f), 0f..1f)
                 setProgress { playback.goTo((it * total).toLong()); true }
-                customActions = bookmarks.filter { it.atMs in 0..total }.map {
-                    CustomAccessibilityAction("Go to the bookmark at ${formatDuration(it.atMs / 1000.0)}") { playback.goTo(it.atMs); true }
+                customActions = marks.flatMap { it.moments }.flatMap { moment ->
+                    val at = "${moment.name} at ${formatDuration(moment.atMs / 1000.0)}"
+                    listOfNotNull(
+                        CustomAccessibilityAction("Go to $at") { playback.goTo(moment.atMs); true },
+                        change?.takeIf { moment.isBookmark }?.let { CustomAccessibilityAction("Change $at") { it(moment); true } },
+                    )
                 }
             }
-            .pointerInput(playback, bookmarks) {
+            .pointerInput(playback, marks) {
                 val side = Metal.Margin.toPx()
-                detectTapGestures { tap ->
-                    val (x, width) = tap.x - side to size.width - 2 * side
-                    val mark = bookmarkAt(x, width, 16.dp.toPx(), playback.durationMs, bookmarks)
-                    playback.goTo(mark?.atMs ?: (x / width * playback.durationMs).toLong())
+                fun mark(x: Float) = markAt(x - side, size.width - 2 * side, 18.dp.toPx(), playback.durationMs, marks)
+                detectTapGestures(
+                    onLongPress = { hold -> mark(hold.x)?.moments?.firstOrNull { it.isBookmark }?.let { change?.invoke(it) } },
+                ) { tap ->
+                    playback.goTo(mark(tap.x)?.next(playback.positionMs)?.atMs ?: ((tap.x - side) / (size.width - 2 * side) * playback.durationMs).toLong())
                 }
             }
             .pointerInput(playback) {
@@ -502,15 +564,9 @@ fun Timeline(playback: Playback, bookmarks: List<Bookmark>) {
         val now = x(playback.positionMs)
         line(Metal.BorderStrong, side + width)
         line(Metal.Amber, now)
-        for (mark in bookmarks) if (mark.atMs in 0..total) {
-            val middle = Offset(x(mark.atMs), center.y)
-            fun diamond(color: Color, half: Float) = rotate(45f, middle) {
-                drawRect(color, middle - Offset(half, half), Size(half * 2, half * 2))
-            }
-            diamond(Metal.Canvas, 6.dp.toPx())
-            diamond(Metal.Amber, 4.dp.toPx())
-        }
+        // Under the badges: the one it's at is amber, and can still be read.
         drawCircle(Metal.Text, 7.dp.toPx(), Offset(now, center.y))
+        for (mark in marks) drawMoment(mark.icon, Offset(x(mark.atMs), center.y), Badge.toPx(), playing in mark.moments, text)
     }
 }
 

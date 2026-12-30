@@ -98,11 +98,14 @@ private val Inside = 18.dp
 
 @Composable
 private fun AccountRow(account: Account, onConnect: () -> Unit, onDisconnect: () -> Unit) {
+    // With clips recorded on this phone, the app is there without an account.
+    if (account !is Account.Connected && account !is Account.Expired) return SettingLine("Not connected") {
+        MetalButton("Connect", main = true, enabled = account is Account.None, onTap = onConnect)
+    }
     val expired = account is Account.Expired
     val email = when (account) {
         is Account.Connected -> account.email
         is Account.Expired -> account.email
-        else -> return
     }
     val who = @Composable { modifier: Modifier ->
         Column(modifier, Arrangement.spacedBy(3.dp)) {
