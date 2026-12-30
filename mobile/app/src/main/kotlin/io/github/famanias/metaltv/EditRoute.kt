@@ -180,9 +180,10 @@ private fun Ready(here: Gathered, tools: EditTools, session: Session, onBack: ()
     val editor = remember { Editor(here.project, here.clips, preview, onSave, onBack).also { session.editor = it } }
     val player = preview as? EditPlayer
     if (player != null) {
-        remember {
+        DisposableEffect(player) {
             player.onChange = editor::follow
             player.onProblem = editor::cannotShow
+            onDispose { }
         }
         if (!paused) LifecycleStartEffect(Unit) {
             player.start()

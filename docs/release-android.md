@@ -68,6 +68,8 @@ To let the workflow upload later versions:
 
 Do this only when the app has left "Draft" in Play Console. Until then Google refuses the upload.
 
+**Before the first release with the editor:** in Play Console > App content > Foreground service permissions, declare **Data sync** and **Media processing**. The task for both is making a video that the user asked for, which goes on with a notification while they use another app. Google asks for a short video that shows it.
+
 ## Make a release
 
 1. Set the new `appVersion` in `mobile/app/build.gradle.kts`, write what changed in `mobile/release-notes.md` (also the version in its first line and in the file name), and merge that.

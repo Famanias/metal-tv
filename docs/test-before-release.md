@@ -697,3 +697,27 @@ Use a clip on both the phone and the PC that you can miss, and a second one for 
   - **Expect:** it's gone from the phone, and its files are in Google Drive's trash. The PC still has it, and doesn't upload it again.
   2. Delete the second clip with **Also delete from my PC**.
   - **Expect:** within two minutes it's gone from the PC's library, and its file is in the Recycle Bin.
+
+## M. Editing on the phone
+
+Use your slowest phone, and clips that are on both the phone and the PC.
+
+- [ ] **M1. Edit a clip**
+  1. Mute the microphone of a clip on the PC and hide a part of its picture. Wait a minute, open it on the phone and tap **Edit**.
+  - **Expect:** the preview plays with that part covered. Under **Sound** and **Hide**, neither can be undone.
+  2. Trim both ends, split it and remove a piece from the middle. Go through **Undo** and **Redo**. Choose the vertical crop and move it. Hide something for a few seconds, then tap **Save**.
+  - **Expect:** the preview shows each step. Nothing stutters for long or closes the app.
+  3. Open the clip on the PC two minutes later, and play it.
+  - **Expect:** the same cuts, crop and hidden areas, and what the PC hid and muted is still hidden and muted. An export looks the same.
+  4. Share the clip from the phone and look at the video.
+  - **Expect:** it has the edit too.
+
+- [ ] **M2. Join five clips**
+  1. Choose five clips in the library and join them. Trim each, crop to vertical, and make about a minute of video. While it's being made, open another app.
+  - **Expect:** a notification shows how far it is, and says when it's done. The app doesn't crash.
+  2. Add the video to your clips, and wait until the PC has it. No game should run.
+  - **Expect:** it's in the library on the PC and on the phone, and plays without gaps between the parts. The five clips haven't changed.
+
+- [ ] **M3. Edited on both**
+  1. Turn on flight mode, trim a clip on the phone and save it. Then trim it in another way on the PC. Turn flight mode off.
+  - **Expect:** the PC's edit stays, and the phone shows it after a refresh.

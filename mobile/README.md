@@ -1,6 +1,6 @@
 # Metal TV on your phone
 
-Watch, download, share, organize and delete the clips that Metal TV on your PC uploads to your own Google Drive. Recording, clipping and editing stay on the PC. Android 8 or newer.
+Watch, download, edit, share, organize and delete the clips that Metal TV on your PC uploads to your own Google Drive, and join them into new videos. Recording and clipping stay on the PC. Android 8 or newer.
 
 The app talks to Google Drive and nothing else, and only sees the files that Metal TV made. There's no server of ours, no account of ours and no tracking.
 
@@ -9,6 +9,9 @@ The app talks to Google Drive and nothing else, and only sees the files that Met
 - `ClipDetails.kt` reads the details file beside each video, as `crates/metal-cloud/src/details.rs` writes it. What can't be read is never guessed: it may say what has to stay hidden.
 - `ClipStore.kt` is what the screens know and can do. `DriveStore.kt` is the real one. Tests use the made-up clips of `SampleStore.kt`.
 - `Change.kt` is a change to a clip's details, or a deletion. It waits on the phone until there's internet, and then as a small file on Drive until the PC has made the same change (`crates/metal-core/src/changes.rs`). Only the PC writes the details files. The newest change of each detail wins.
+- `Project.kt` is what the editor changes, and `Editor.kt` changes it, with undo. `EditRoute.kt` gets the clips onto the phone first, and `EditPlayer.kt` shows the preview. `PreviewLimits` there says how much a phone has to do for it. The original video never changes: an edit is saved with its clip as a change for the PC, and a joined video is a new one.
+- `Movie.kt` works out what goes into a video, `MovieMaker.kt` makes it, and `ExportService.kt` keeps the app going meanwhile.
+- What the PC hides or mutes can't be shown or heard on the phone. Only what has `phone` in the details file can be changed here.
 - `Theme.kt`, `Parts.kt` and `Controls.kt` have the desktop app's colours, fonts and controls. `Moments.kt` has the same Moment icons as `crates/metal-ui/src/moment_icons.rs`.
 - Screens only show state and call back. `Routes.kt` connects them to what's behind them, and `Places.kt` says which one is open.
 - `Features.kt` has what's still being built. Only debug builds can reach a feature that isn't `ready`.

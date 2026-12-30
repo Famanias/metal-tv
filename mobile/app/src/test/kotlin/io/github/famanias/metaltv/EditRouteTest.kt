@@ -1,9 +1,12 @@
 package io.github.famanias.metaltv
 
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
@@ -57,7 +60,7 @@ class EditRouteTest {
     @Test fun an_edit_outlives_the_app_and_is_saved_with_the_clip() {
         here(clip)
         val again = StateRestorationTester(compose)
-        again.setContent { if (!closed) EditRoute(store, clip, { closed = true }, tools) }
+        again.setContent { MetalTheme { Box(Modifier.background(Metal.Canvas)) { if (!closed) EditRoute(store, clip, { closed = true }, tools) } } }
         compose.waitForIdle()
         compose.onNodeWithText("Split").performClick()
         compose.waitForIdle()

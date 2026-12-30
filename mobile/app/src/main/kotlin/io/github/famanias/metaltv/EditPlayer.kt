@@ -20,6 +20,7 @@ import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.util.ExperimentalApi
 import androidx.media3.common.util.Size
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.transformer.CompositionPlayer
@@ -76,7 +77,7 @@ class Stuck(private val afterMs: Long = PreviewLimits.STUCK_MS) {
 class EditSource(val file: File, val facts: VideoFacts, val hidden: List<HiddenBox>)
 
 /** Plays the edited video from the files in [sources], by [Clip.id]. For the main thread. */
-@androidx.annotation.OptIn(UnstableApi::class)
+@androidx.annotation.OptIn(UnstableApi::class, ExperimentalApi::class)
 class EditPlayer(private val context: Context, private val sources: Map<String, EditSource>, scope: CoroutineScope) :
     EditPreview, Player.Listener, TextureView.SurfaceTextureListener {
     /** Says whether it plays, and where it is if that's known. */

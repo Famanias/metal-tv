@@ -12,7 +12,7 @@ You sign in with Google so the app can show the clips that Metal TV on your PC u
 
 - **Your clips on Google Drive:** the videos, preview pictures and details such as title, game, tags, notes, favorites, bookmarks, kills and other moments, and edits. It uses these to show, play, download, share, organize and delete your clips.
 - **Videos you import:** the app only sees the ones you pick. It uploads them to your Google Drive with a preview picture and the title, game and tags you enter. Metal TV on your PC then downloads them into its library.
-- **What you change on the phone:** a new title, tags, albums, note, favorite or bookmark, and which clips you delete. Each change is saved as a small file in the **Metal TV** folder on your Google Drive. Metal TV on your PC makes the same change in its library and then deletes that file. The app only changes or deletes something on your Drive when you ask it to.
+- **What you change on the phone:** a new title, tags, albums, note, favorite, bookmark or edit (cuts, crop, volumes and hidden areas), and which clips you delete. Each change is saved as a small file in the **Metal TV** folder on your Google Drive. Metal TV on your PC makes the same change in its library and then deletes that file. The app only changes or deletes something on your Drive when you ask it to.
 - **Your Google account's email address and ID:** to show which account is connected and to keep accounts apart.
 - **How full your Google Drive is:** to show it in Settings.
 
@@ -24,7 +24,7 @@ The list of your clips, their details and previews, the videos you download, cha
 
 Only over encrypted connections, and only to:
 
-- **Google**, to sign you in, to read your clips, to save your changes, and to upload the videos you import and the links you make.
+- **Google**, to sign you in, to read your clips, to save your changes, and to upload the videos you import or add to your clips and the links you make.
 - **Discord**, if you post a clip there. It gets the video and the clip's title.
 - **The app you share a clip with.** It gets that video, and its own privacy policy applies.
 
