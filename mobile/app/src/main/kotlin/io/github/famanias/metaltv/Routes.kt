@@ -42,12 +42,6 @@ fun ShareRoute(onClose: () -> Unit) {
 }
 
 @Composable
-fun RecordRoute(onBack: () -> Unit) {
-    var state by remember { mutableStateOf(RecorderState()) }
-    RecordScreen(state, { null }, { state = state.copy(options = it) }, {}, {}, {}, onBack)
-}
-
-@Composable
 fun EditRoute(clips: List<Clip>, onBack: () -> Unit) {
     val editing = remember { SketchEditor(clips, onBack) }
     EditorScreen(editing.state, editing) {}

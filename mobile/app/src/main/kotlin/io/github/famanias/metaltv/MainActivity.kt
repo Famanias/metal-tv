@@ -20,7 +20,16 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 class App : Application() {
-    val store: ClipStore by lazy { DriveStore(this) }
+    // Lazy, because the recorder's process has an App too, and needs none of this.
+    private val clips by lazy { PhoneClipStore(this, DriveStore(this)) }
+    val store: ClipStore get() = clips
+    val recorder by lazy { PhoneRecorder(this, clips::reload) }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        // While the user plays, the game needs the memory more.
+        if (level >= TRIM_MEMORY_UI_HIDDEN) recentPictures.evictAll()
+    }
 }
 
 class MainActivity : ComponentActivity() {
@@ -30,6 +39,17 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge(SystemBarStyle.dark(Color.TRANSPARENT), SystemBarStyle.dark(Color.TRANSPARENT))
         val store = (application as App).store
         setContent { MetalTheme { MetalApp(store, onConnect = { store.connect(this) }) } }
+    }
+
+    // Also without the recorder's screen: a new clip belongs in the library at once.
+    override fun onStart() {
+        super.onStart()
+        (application as App).recorder.listen()
+    }
+
+    override fun onStop() {
+        (application as App).recorder.unlisten()
+        super.onStop()
     }
 }
 

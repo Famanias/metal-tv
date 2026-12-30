@@ -1,0 +1,116 @@
+package io.github.famanias.metaltv
+
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+
+@RunWith(RobolectricTestRunner::class)
+class PhoneClipStoreTest {
+    private val context: Context = ApplicationProvider.getApplicationContext()
+    private val folder = PhoneFolder(context)
+    private val drive = SampleStore()
+
+    private fun record(id: String, ago: Long = 1) {
+        folder.folder.mkdirs()
+        folder.video(id).writeBytes(ByteArray(1000))
+        folder.write(PhoneClip(sampleDetails(id, "Phone Clip", "Mobile Legends", ago).copy(picture = null), 30))
+    }
+
+    private fun PhoneClipStore.wait(what: (StoreState) -> Boolean) = runBlocking { withTimeout(5_000) { state.first(what) } }
+    private fun PhoneClipStore.with(id: String) = wait { state -> state.clips.any { it.id == id } }.clips.first { it.id == id }
+
+    @Test fun `phone clips are between the others, without an account too`() {
+        record("mine")
+        val store = PhoneClipStore(context, drive)
+        val clip = store.with("mine")
+        assertTrue(clip.onlyHere)
+        assertEquals(listOf("ascent", "mine", "ring"), store.state.value.clips.take(3).map { it.id })
+        assertEquals(folder.video("mine"), store.video(clip))
+
+        drive.state.value = StoreState(Account.None())
+        assertEquals(listOf("mine"), store.wait { it.account is Account.None }.clips.map { it.id })
+    }
+
+    @Test fun `it can be shared without internet`() = runBlocking {
+        record("mine")
+        drive.now = null
+        val store = PhoneClipStore(context, drive)
+        val end = prepareShare(store, store.with("mine")) { true } as ShareEnd.Ready
+        assertEquals(folder.video("mine"), end.file)
+        // Only works for folders in shared_files.xml.
+        shareIntent(context, end)
+        Unit
+    }
+
+    @Test fun `once it's on Drive it's there once, as a download`() {
+        record("mine")
+        val store = PhoneClipStore(context, drive)
+        store.with("mine")
+        val onDrive = sampleClip(sampleDetails("mine", "Renamed on the PC", "Mobile Legends", 1))
+        drive.state.update { it.copy(clips = it.clips + onDrive) }
+        val state = store.wait { state -> state.clips.any { it.id == "mine" && !it.onlyHere } }
+        assertEquals(1, state.clips.count { it.id == "mine" })
+        assertEquals(Download.Done(1000), state.downloads["mine"])
+        assertEquals("Renamed on the PC", state.clips.first { it.id == "mine" }.heading)
+
+        store.removeDownload(onDrive)
+        store.wait { "mine" !in it.downloads }
+        assertFalse(folder.video("mine").exists())
+    }
+
+    @Test fun `removing downloads never takes the only copy`() {
+        record("mine")
+        val store = PhoneClipStore(context, drive)
+        val clip = store.with("mine")
+        store.removeDownload(clip)
+        store.removeAllDownloads()
+        store.reload()
+        Thread.sleep(300)
+        assertTrue(folder.video("mine").exists())
+        assertEquals("mine", store.with("mine").id)
+        assertEquals(listOf("remove all"), drive.calls)
+    }
+
+    @Test fun `details change here, and deleting deletes`() {
+        record("mine")
+        val store = PhoneClipStore(context, drive)
+        val clip = store.with("mine")
+        store.edit(clip, "Savage", listOf("ranked"), "note", true)
+        store.wait { state -> state.clips.any { it.heading == "Savage" && it.favorite } }
+        store.addToAlbum(listOf(clip), "Best")
+        store.addToAlbum(listOf(clip), "best")
+        store.renameAlbum("BEST", "Top")
+        store.wait { state -> state.clips.any { it.tags == listOf("ranked", "Top") } }
+        store.addBookmark(clip, 900, "b")
+        store.addBookmark(clip, 500)
+        store.wait { state -> state.clips.any { it.details?.bookmarks == listOf(Bookmark(500), Bookmark(900, "b")) } }
+        // Also after a restart.
+        assertEquals("Savage", PhoneClipStore(context, drive).with("mine").heading)
+
+        store.delete(listOf(store.with("mine")), alsoFromPc = false)
+        store.wait { state -> state.clips.none { it.id == "mine" } }
+        assertEquals(emptyList<String>(), folder.folder.list()!!.toList())
+        assertEquals(drive.calls.toString(), 0, drive.calls.count { it.startsWith("delete") })
+    }
+
+    @Test fun `what isn't finished isn't a clip, and goes`() {
+        record("mine")
+        folder.video("half").writeBytes(ByteArray(10))
+        java.io.File(folder.folder, "other.part").writeBytes(ByteArray(10))
+        java.io.File(folder.folder, "broken.json").writeText("{")
+        assertEquals(listOf("mine"), folder.list().map { it.details.id })
+        folder.tidy()
+        assertEquals(setOf("mine.mp4", "mine.json", "broken.json"), folder.folder.list()!!.toSet())
+        assertNull(PhoneClipStore(context, drive).with("mine").details!!.picture)
+    }
+}

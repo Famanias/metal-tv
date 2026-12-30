@@ -6,6 +6,19 @@ This is the privacy policy of Metal TV for Android and Metal TV for Windows, mad
 
 ## Metal TV for Android
 
+**Recording games on your phone**
+
+You can record games on your phone, with or without Google Drive. Recording only runs after you start it and Android asks if you agree. A notification shows as long as it runs, and you can stop it there.
+
+- **Your screen:** while it runs, the app keeps the last 15, 30 or 60 seconds, as you chose, in the phone's memory. Older pictures and sound are overwritten all the time. Only when you tap the Clip button is that part saved as a clip. When you stop, the rest is gone. A clip has everything that was on the screen, so also messages and notifications that came up.
+- **Sound:** the sound of the game and other media apps, if you allow it. Android uses its microphone permission for this too. The microphone itself is only recorded if you turn on **Record microphone**, which is off at first.
+- **Your installed games:** the app looks at which games are on your phone to list them with a Play button. This list isn't saved or sent anywhere.
+- **The Clip button:** it floats over other apps, if you allow it. It doesn't read what's in them.
+
+Your recorded clips are saved in the app's private storage.
+
+**Your clips from your PC**
+
 You sign in with Google so the app can show the clips that Metal TV on your PC uploaded to your Google Drive. The app only asks for access to files that Metal TV made. It can't see anything else in your Drive.
 
 **What it uses, and why**
@@ -16,7 +29,7 @@ You sign in with Google so the app can show the clips that Metal TV on your PC u
 
 **What it keeps on your phone**
 
-The list of your clips, their details and previews, the videos you download, your account's email address and ID, how full your Drive is, and your Wi-Fi setting. These are in the app's private storage, which other apps can't open, and they aren't part of your phone's backups. Google Play services handles the sign-in. The app never sees your password.
+The clips you recorded on it and your recorder settings, the list of your clips, their details and previews, the videos you download, your account's email address and ID, how full your Drive is, and your Wi-Fi setting. These are in the app's private storage, which other apps can't open, and they aren't part of your phone's backups. Google Play services handles the sign-in. The app never sees your password.
 
 **Where it sends data**
 
@@ -46,7 +59,7 @@ Google, GitHub, Discord and any other service you use with Metal TV handle data 
 
 We have none of your data, so there's nothing for us to keep or delete. You decide about the rest:
 
-- **On your phone:** **Settings > Disconnect** removes the clips, downloads and account details from the phone. Uninstalling the app removes everything.
+- **On your phone:** **Settings > Disconnect** removes the clips from Google Drive, downloads and account details from the phone. Clips you recorded on the phone stay until you delete them in the app. Uninstalling the app removes everything.
 - **On your PC:** delete clips in the library. Uninstalling the app leaves your clips and settings, so delete those folders yourself if you don't want them.
 - **On Google Drive:** delete the **Metal TV** folder. Deleting a clip or disconnecting in Metal TV doesn't delete it from Drive.
 - **Access to your Google account:** remove Metal TV at [myaccount.google.com/connections](https://myaccount.google.com/connections). This signs out both your PC and your phone.

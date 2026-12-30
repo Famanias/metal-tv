@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
-    <!-- Only the downloaded videos. There's no tag for the folder without backup, but it's beside `files`. -->
+    <!-- The downloaded videos. There's no tag for the folder without backup, but it's beside `files`. -->
     <files-path name="videos" path="../no_backup/drive/videos" />
+    <!-- And the clips recorded on this phone. -->
+    <files-path name="clips" path="../no_backup/phone" />
 </paths>
