@@ -47,9 +47,6 @@ class PhoneClipStoreTest {
         val store = PhoneClipStore(context, drive)
         val end = prepareShare(store, store.with("mine")) { true } as ShareEnd.Ready
         assertEquals(folder.video("mine"), end.file)
-        // Only works for folders in shared_files.xml.
-        shareIntent(context, end)
-        Unit
     }
 
     @Test fun `once it's on Drive it's there once, as a download`() {

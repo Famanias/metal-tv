@@ -179,7 +179,7 @@ class PhoneRecorder(private val context: Context, private val onSaved: () -> Uni
                 .putExtra("microphone", options.microphone).putExtra("game", game?.id).putExtra("name", game?.name),
         )
         // Not before it runs: Android only gives the microphone to an app that is open.
-        val now = withTimeoutOrNull(10_000) { state.map { it.recording }.first { it !is Recording.Starting } }
+        val now = withTimeoutOrNull(30_000) { state.map { it.recording }.first { it !is Recording.Starting } }
             ?: return "The recorder didn't start. Try again."
         if (now is Recording.On && game != null) {
             val open = context.packageManager.getLaunchIntentForPackage(game.id) ?: return null
