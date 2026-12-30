@@ -23,6 +23,7 @@ import androidx.compose.ui.unit.dp
 private val ShareTo.look: Pair<Int, String>
     get() = when (this) {
         ShareTo.Phone -> R.drawable.ic_download to "Save to this phone"
+        ShareTo.Library -> R.drawable.ic_upload to "Add to my clips"
         ShareTo.TikTok -> R.drawable.ic_note to "TikTok"
         ShareTo.YouTube -> R.drawable.ic_video to "YouTube"
         ShareTo.Discord -> R.drawable.ic_chat to "Discord"
@@ -33,8 +34,8 @@ private val ShareTo.look: Pair<Int, String>
 @Composable
 fun ShareSheet(
     state: ShareState, onQuality: (Quality) -> Unit, onShare: (ShareTo) -> Unit, onCancel: () -> Unit, onWebhook: (String) -> Unit,
-    onTurnOffLink: () -> Unit, onClose: () -> Unit,
-) = Sheet("Share clip", onClose) {
+    onTurnOffLink: () -> Unit, onClose: () -> Unit, title: String = "Share clip",
+) = Sheet(title, onClose) {
     val said = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite }
     when {
         state.work != null -> Column(Modifier.padding(vertical = 12.dp), Arrangement.spacedBy(16.dp)) {
@@ -63,7 +64,7 @@ fun ShareSheet(
                 for ((i, to) in ShareTo.entries.filter { it in state.available }.withIndex()) {
                     if (i > 0) Line()
                     val (icon, name) = to.look
-                    SheetRow(icon, name, end = if (to == ShareTo.Link) "Anyone with it can watch" else null, inside = 14.dp) { onShare(to) }
+                    SheetRow(icon, name, end = when (to) { ShareTo.Link -> "Anyone with it can watch"; ShareTo.Library -> "Also on your PC"; else -> null }, inside = 14.dp) { onShare(to) }
                 }
                 if (state.linkOn) {
                     Line()

@@ -6,7 +6,10 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
 /** Goes up when an older PC would get something wrong, as in `metal-core/src/changes.rs`. */
-const val CHANGE_VERSION = 1
+const val CHANGE_VERSION = 2
+
+/** Of a change without an [Change.edit]. A PC from before those can make it too. */
+private const val WITHOUT_EDIT = 1
 
 const val MAX_TITLE = 200
 const val MAX_NOTE = 10_000
@@ -36,7 +39,9 @@ data class Change(
     val bookmarks: List<Bookmark> = emptyList(),
     val removeBookmarks: List<Long> = emptyList(),
     val delete: DeleteFrom? = null,
-    @EncodeDefault val version: Int = CHANGE_VERSION,
+    /** All of it: the newest edit wins as a whole. What the PC hid or muted stays, see [Edit.keeping]. */
+    val edit: Edit? = null,
+    @EncodeDefault val version: Int = if (edit == null) WITHOUT_EDIT else CHANGE_VERSION,
 )
 
 @Serializable
@@ -70,10 +75,23 @@ fun Clip.with(change: Change): Clip {
     return copy(
         details = now.copy(
             title = change.title ?: now.title, note = change.note ?: now.note, favorite = change.favorite ?: now.favorite,
+            edit = change.edit?.let { now.edit?.let(it::keeping) } ?: now.edit,
             tags = tags, moments = marks, bookmarks = marks.filter { it.isBookmark }.map { Bookmark(it.atMs, it.label) },
         ),
     )
 }
+
+/** This edit from the phone with everything that [old] hides or mutes from the PC. The same as `keeping` in `edit.rs`. */
+fun Edit.keeping(old: Edit): Edit {
+    val locked = old.volumes.filter { it.lockedByPc }
+    return copy(
+        blur = old.blur.filterNot { it.phone } + blur.filter { it.phone },
+        volumes = locked + volumes.filter { new -> locked.none { it.kind == new.kind } },
+    )
+}
+
+/** Muted on the PC, so it can't be heard on the phone either. */
+val Volume.lockedByPc: Boolean get() = heard == 0f && !phone
 
 /** What the user left different on the page with the details, or null if nothing is. */
 fun Clip.edited(at: String, title: String, tags: List<String>, note: String, favorite: Boolean): Change? {

@@ -462,7 +462,7 @@ mod tests {
 
     #[test]
     fn a_hidden_part_is_where_the_cropped_picture_shows_it() {
-        let middle = BlurBox { x: 0.25, y: 0.5, w: 0.5, h: 0.25, style: Default::default() };
+        let middle = BlurBox::new(0.25, 0.5, 0.5, 0.25, Default::default());
         let cell = vec2(160.0, 90.0);
         let wide = on_cell(&middle, (1920, 1080), cell);
         assert_eq!(wide, Rect::from_min_size(Pos2::new(40.0, 45.0), vec2(80.0, 22.5)));

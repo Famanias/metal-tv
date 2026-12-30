@@ -57,13 +57,7 @@ fn to_rect(b: &BlurBox) -> Rect {
 }
 
 fn from_rect(r: Rect, style: BlurStyle) -> BlurBox {
-    BlurBox {
-        x: r.min.x,
-        y: r.min.y,
-        w: r.width(),
-        h: r.height(),
-        style,
-    }
+    BlurBox::new(r.min.x, r.min.y, r.width(), r.height(), style)
 }
 
 /// Handles the pointer over the picture and outlines the boxes. `picture` is where the video
@@ -139,7 +133,8 @@ pub fn show_blur_overlay(ui: &mut Ui, picture: Rect, state: &mut ViewerState) {
                 Rect::from_min_size(min, size)
             }
         };
-        drag.now = from_rect(rect, drag.now.style);
+        let BlurBox { style, during, phone, .. } = drag.now;
+        drag.now = BlurBox { during, phone, ..from_rect(rect, style) };
     }
     if resp.drag_stopped() {
         // Only the finished box is applied, so the picture isn't decoded again at every move.
@@ -247,7 +242,7 @@ pub fn blur_card(
                 let preset = BlurPreset {
                     name: name.trim().to_owned(),
                     game: state.blur.this_game_only.then(|| game.to_owned()),
-                    boxes: state.edit.blur.clone(),
+                    boxes: state.edit.blur.iter().map(|b| b.anywhere()).collect(),
                 };
                 presets.retain(|p| p.name != preset.name || p.game != preset.game);
                 state.blur.preset = Some(preset.name.clone());

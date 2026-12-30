@@ -13,6 +13,33 @@ data class Movie(
     val cropAt: Float = 0.5f,
 ) {
     val lengthMs: Long get() = pieces.sumOf { it.endMs - it.startMs }
+
+    /**
+     * Without what's past the end of the videos, which are a little shorter than their details say at
+     * times. [areas] move along, or later ones would come too late.
+     */
+    fun within(lengthOf: (String) -> Long): Movie {
+        val kept = mutableListOf<Piece>()
+        val moved = mutableListOf<EditArea>()
+        var before = 0L
+        var now = 0L
+        for (piece in pieces) {
+            val length = piece.endMs - piece.startMs
+            val start = piece.startMs.coerceAtLeast(0)
+            val less = piece.copy(startMs = start, endMs = minOf(piece.endMs, lengthOf(piece.video)))
+            val left = less.endMs - start
+            if (left > 0) {
+                for (area in areas) if (area.fromMs < before + length && area.toMs > before) {
+                    val by = now - before - (start - piece.startMs)
+                    moved += area.copy(fromMs = (area.fromMs + by).coerceIn(now, now + left), toMs = (area.toMs + by).coerceIn(now, now + left))
+                }
+                kept += less
+                now += left
+            }
+            before += length
+        }
+        return copy(pieces = kept, areas = moved)
+    }
 }
 
 /** This much of [video], a URI. [hidden] is covered all the time. Only [sounds] are heard. */
@@ -31,13 +58,13 @@ data class Sound(val stream: Int, val gain: Float = 1f)
 class CannotMake(override val message: String) : Exception(message)
 
 /** What each volume means, as `AudioTrack::volume` on the PC. */
-private val Volume.heard: Float get() = if (muted || gain < 0.005f) 0f else gain.coerceAtMost(2f)
+val Volume.heard: Float get() = if (muted || gain < 0.005f) 0f else gain.coerceAtMost(2f)
 
 /** A clip that [clip]'s edit takes a piece of, or [clip] itself: these have to be downloaded first. */
 fun clipsIn(clip: Clip, all: List<Clip>): List<Clip> {
     val parts = clip.details?.edit?.parts.orEmpty()
     if (parts.isEmpty()) return listOf(clip)
-    return parts.map { it.clip ?: clip.id }.distinct().map { id ->
+    return parts.map { it.clip ?: throw CannotMake("This clip has a part from another clip that was deleted. Cut it again with Metal TV on your PC.") }.distinct().map { id ->
         if (id == clip.id) clip
         else all.find { it.id == id } ?: throw CannotMake("This clip has a part from another clip that isn't on Google Drive. Upload that one from Metal TV on your PC too.")
     }
@@ -52,21 +79,53 @@ fun movieOf(clip: Clip, all: List<Clip>, videoOf: (Clip) -> String): Movie {
     val edit = knownEdit(clip)
     val length = clip.details!!.durationSecs
     val sources = clipsIn(clip, all).associateBy { it.id }
-    val parts = edit.parts.ifEmpty { listOf(Part(null, edit.trim?.getOrNull(0) ?: 0.0, edit.trim?.getOrNull(1) ?: length)) }
-    val pieces = parts.map { part ->
-        val from = sources.getValue(part.clip ?: clip.id)
+    val parts = edit.parts.ifEmpty { listOf(Part(clip.id, edit.trim?.getOrNull(0) ?: 0.0, edit.trim?.getOrNull(1) ?: length)) }
+    val build = MovieBuilder()
+    for (part in parts) {
+        val from = sources.getValue(part.clip!!)
         val own = knownEdit(from)
         val muted = own.volumes.filter { it.heard == 0f }.map { it.kind }.toSet()
-        Piece(
-            videoOf(from), (part.start * 1000).toLong(), (part.end * 1000).toLong(),
-            (edit.blur + own.blur).distinct(), soundsOf(from.details!!.tracks, edit.volumes, muted),
-        )
-    }.filter { it.endMs - it.startMs > 50 }
-    if (pieces.isEmpty()) throw CannotMake("Nothing is left of this clip after the cuts.")
-    return Movie(pieces)
+        // When something is hidden goes by the clock of its own clip.
+        val hidden = if (from.id == clip.id) edit.blur else edit.blur.filter { it.during == null } + own.blur
+        build.add(videoOf(from), part.start.ms, part.end.ms, hidden, soundsOf(from.details!!.tracks, edit.volumes, muted))
+    }
+    return build.movie(edit.crop?.shape ?: CropTo.Original, edit.crop?.at ?: 0.5f)
 }
 
-private fun knownEdit(clip: Clip): Edit {
+val Double.ms: Long get() = Math.round(this * 1000)
+
+/** Puts pieces one after another, and what's hidden for some time only on the finished video's clock. */
+class MovieBuilder {
+    private val pieces = mutableListOf<Piece>()
+    private val areas = mutableListOf<EditArea>()
+    private var length = 0L
+
+    fun add(video: String, startMs: Long, endMs: Long, hidden: List<HiddenBox>, sounds: List<Sound>) {
+        // Less than a frame or two. Leaving it out hides nothing less.
+        if (endMs - startMs <= 50) return
+        fun HiddenBox.plain() = copy(during = null, phone = false)
+        val (always, sometimes) = hidden.partition { it.during == null }
+        for (box in sometimes) {
+            val from = maxOf(box.during!!.first().ms, startMs)
+            val to = minOf(box.during.last().ms, endMs)
+            if (from < to) areas += EditArea("${areas.size}", box.plain(), length + from - startMs, length + to - startMs)
+        }
+        val new = Piece(video, startMs, endMs, always.map { it.plain() }.distinct(), sounds)
+        val last = pieces.lastOrNull()
+        // Split but not cut: it plays more smoothly in one go.
+        if (last != null && last.copy(startMs = startMs, endMs = endMs) == new && last.endMs == startMs) pieces[pieces.lastIndex] = last.copy(endMs = endMs)
+        else pieces += new
+        length += endMs - startMs
+    }
+
+    fun movie(crop: CropTo, cropAt: Float): Movie {
+        if (pieces.isEmpty()) throw CannotMake("Nothing is left of this clip after the cuts.")
+        return Movie(pieces, areas, crop, cropAt)
+    }
+}
+
+/** A clip's edit, if everything in it is known. */
+fun knownEdit(clip: Clip): Edit {
     when (val why = notShareable(clip)) {
         null, NotShareable.Hidden, NotShareable.Sound, NotShareable.Cut -> {}
         else -> throw CannotMake(why.why)
@@ -83,6 +142,7 @@ fun soundsOf(tracks: List<Track>, volumes: List<Volume>, muted: Set<String> = em
     val changed = gains.filterValues { it != 1f }.keys
     val mix = tracks.find { it.kind == "mix" }
     val alone = if (tracks.size == 1) tracks else tracks.filter { it.kind != "mix" }
+    if (tracks.isNotEmpty() && alone.all { gains[it.kind] == 0f }) return emptyList()
     if (changed.isEmpty()) return if (tracks.isEmpty()) listOf(Sound(0)) else if (mix != null) listOf(Sound(mix.stream)) else alone.map { Sound(it.stream) }
     // A mix or an unknown track may have in it what was muted.
     if (tracks.isEmpty() || (alone.singleOrNull()?.kind == "mix" && changed.any { it != "mix" }))

@@ -255,7 +255,7 @@ fn the_preview_at_every_speed_has_the_right_length_and_hides_every_picture() {
     let dir = tempdir().unwrap();
     let source = dir.path().join("source.mp4");
     synthesize_two_track_mp4(&paths.ffmpeg, &job, &source);
-    let hidden = BlurBox { x: 0.0, y: 0.0, w: 0.5, h: 1.0, style: BlurStyle::Solid };
+    let hidden = BlurBox::new(0.0, 0.0, 0.5, 1.0, BlurStyle::Solid);
     let (w, h) = (160, 90);
     let picture = Picture {
         src: (640, 360),

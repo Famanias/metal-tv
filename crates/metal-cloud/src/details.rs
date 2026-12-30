@@ -3,7 +3,7 @@
 
 use chrono::{DateTime, Utc};
 use metal_core::changes::{Changed, Details, PhoneChange};
-use metal_core::edit::{BlurBox, EditList, TrackVolume};
+use metal_core::edit::{BlurBox, Crop, EditList, TrackVolume};
 use metal_core::library::FsLibraryStore;
 use metal_core::models::{AudioTrack, ClipKind, ClipMetadata, SessionEvent};
 use serde::{Deserialize, Serialize};
@@ -59,6 +59,8 @@ pub struct ClipEdit {
     pub volumes: Vec<TrackVolume>,
     pub trim: Option<(f64, f64)>,
     pub thumbnail_at: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crop: Option<Crop>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -92,6 +94,7 @@ impl ClipDetails {
             volumes: edit.volumes,
             trim: edit.trim,
             thumbnail_at: edit.thumbnail_at,
+            crop: edit.crop,
         });
         Self {
             version: DETAILS_VERSION,

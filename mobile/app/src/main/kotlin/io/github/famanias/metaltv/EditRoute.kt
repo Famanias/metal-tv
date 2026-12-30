@@ -1,0 +1,207 @@
+package io.github.famanias.metaltv
+
+import android.content.Context
+import android.net.Uri
+import android.view.TextureView
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.compose.LifecycleStartEffect
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import java.io.File
+import java.io.IOException
+import java.util.UUID
+
+/** All that the editor needs, on this phone. */
+class Gathered(val project: Project, val clips: List<Clip>, val sources: Map<String, EditSource>)
+
+/**
+ * Downloads what's missing of the clips that [make] uses. Without internet it goes by what the phone
+ * knows: nothing leaves it before Drive was asked again.
+ * @throws CannotMake with a sentence for the user.
+ */
+suspend fun gather(
+    store: ClipStore, ids: List<String>, factsOf: (File) -> VideoFacts?, freeBytes: () -> Long, onProgress: (Work) -> Unit, make: (List<Clip>) -> Project,
+): Gathered {
+    onProgress(Work("Getting ready"))
+    val asked = mutableMapOf<String, Clip>()
+    suspend fun ask(id: String) {
+        val known = store.state.value.clips.find { it.id == id } ?: throw CannotMake("This clip isn't on Google Drive anymore.")
+        asked[id] = try { store.latest(known) } catch (_: IOException) { known }
+    }
+    ids.distinct().forEach { ask(it) }
+    fun all() = store.state.value.clips.map { asked[it.id] ?: it }
+    // A clip can have parts of others in it.
+    make(all()).parts.map { it.clip }.distinct().filter { it !in asked }.forEach { ask(it) }
+    val clips = all()
+    val project = make(clips)
+    val needed = (project.parts.map { it.clip } + listOfNotNull(project.clip)).distinct().map { id -> clips.first { it.id == id } }
+
+    val missing = needed.filter { store.video(it) == null }
+    val bytes = missing.sumOf { it.sizeBytes }
+    if (missing.isNotEmpty() && freeBytes() < bytes + ROOM) throw CannotMake("There isn't enough room on this phone. These clips need ${formatBytes(bytes + ROOM)}.")
+    for ((i, clip) in missing.withIndex()) {
+        val what = if (missing.size == 1) "Downloading" else "Downloading ${i + 1} of ${missing.size}"
+        store.fetch(clip) { onProgress(Work(what, it)) }
+    }
+    onProgress(Work("Getting ready"))
+    val sources = needed.associate { clip ->
+        val file = store.video(clip) ?: throw CannotMake("The video isn't on this phone. Try again.")
+        val facts = withContext(Dispatchers.IO) { factsOf(file) } ?: throw CannotMake("This phone can't read the video.")
+        clip.id to EditSource(file, facts, project.lockedBoxes(clip))
+    }
+    return Gathered(project, needed, sources)
+}
+
+/** For the finished video too. */
+private const val ROOM = 300L * 1024 * 1024
+
+/** Waits until [clip] is on this phone. Stopping this also stops the download, unless it was running before. */
+suspend fun ClipStore.fetch(clip: Clip, onProgress: (Float) -> Unit) = coroutineScope {
+    val mine = state.value.downloads[clip.id] !is Download.Running
+    onProgress(0f)
+    val watching = launch { state.collect { (it.downloads[clip.id] as? Download.Running)?.let { now -> onProgress(now.fraction) } } }
+    try {
+        when (val end = downloadNow(clip)) {
+            is Download.Failed -> throw CannotMake(end.why)
+            is Download.Done -> if (video(clip) == null) throw CannotMake("The video isn't on this phone. Try again.")
+            else -> throw CannotMake("The download was stopped.")
+        }
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        if (mine) cancelDownload(clip)
+        throw e
+    } finally {
+        watching.cancel()
+    }
+}
+
+/** What's edited, for when Android closes the app behind another one. [name] is for the video made of it. */
+private class Session(val restored: Project?, val name: String) {
+    var editor: Editor? = null
+
+    companion object {
+        val Saver = Saver<Session, String>(
+            { Json.encodeToString(it.name to (it.editor?.project ?: it.restored)) },
+            { Json.decodeFromString<Pair<String, Project?>>(it).let { (name, project) -> Session(project, name) } },
+        )
+    }
+}
+
+/** What a test puts in place of the phone's video parts. */
+class EditTools(
+    val factsOf: (Context, File) -> VideoFacts? = { context, file -> videoFacts(context, Uri.fromFile(file)) },
+    val preview: ((Map<String, EditSource>) -> EditPreview)? = null,
+)
+
+/** Changes the edit saved with [clip]. */
+@Composable
+fun EditRoute(store: ClipStore, clip: Clip, onBack: () -> Unit, tools: EditTools = EditTools()) =
+    Editing(store, listOf(clip.id), { all -> projectOf(all.first { it.id == clip.id }, all) }, tools, onBack) { project, clips, _ ->
+        val now = clips.first { it.id == clip.id }
+        store.saveEdit(now, project.toEdit(now))
+        onBack()
+    }
+
+/** Makes a new video of [cuts]. Nothing is saved with the clips they're from. */
+@Composable
+fun NewVideoRoute(store: ClipStore, cuts: List<Cut>, onBack: () -> Unit, tools: EditTools = EditTools()) {
+    var sharing by remember { mutableStateOf<ShareWhat.NewVideo?>(null) }
+    Editing(store, cuts.map { it.clip }, { all -> newVideo(cuts, all) }, tools, onBack, paused = sharing != null) { project, clips, name -> sharing = ShareWhat.NewVideo(name, project, titleOf(project, clips)) }
+    sharing?.let { ShareRoute(store, it) { sharing = null } }
+}
+
+/** "Ascent 1v4 Clutch and 3 more" */
+fun titleOf(project: Project, clips: List<Clip>): String {
+    val used = project.parts.map { it.clip }.distinct()
+    val first = clips.first { it.id == used[0] }.heading
+    return if (used.size == 1) "$first (new cut)" else "$first and ${used.size - 1} more"
+}
+
+@Composable
+private fun Editing(
+    store: ClipStore, clips: List<String>, make: (List<Clip>) -> Project, tools: EditTools, onBack: () -> Unit,
+    paused: Boolean = false, onSave: (Project, List<Clip>, name: String) -> Unit,
+) {
+    val context = LocalContext.current
+    val session = rememberSaveable(saver = Session.Saver) { Session(null, UUID.randomUUID().toString()) }
+    var work by remember { mutableStateOf(Work("Getting ready")) }
+    var problem by remember { mutableStateOf<String?>(null) }
+    var ready by remember { mutableStateOf<Gathered?>(null) }
+    var attempt by remember { mutableIntStateOf(0) }
+    LaunchedEffect(attempt) {
+        problem = null
+        try {
+            ready = gather(store, clips, { tools.factsOf(context, it) }, { context.noBackupFilesDir.usableSpace }, { work = it }) { all -> session.restored ?: make(all) }
+        } catch (e: CannotMake) {
+            problem = e.message
+        }
+    }
+    when (val here = ready) {
+        null -> Page("Edit clip", onBack) {
+            val why = problem
+            if (why != null) {
+                Text(why, style = Metal.Body)
+                MetalButton("Try Again", onTap = { attempt++ })
+            } else {
+                Text(work.what + work.fraction?.let { " • ${(it * 100).toInt()}%" }.orEmpty(), style = Metal.Body)
+                ProgressLine(work.fraction)
+            }
+        }
+        else -> Ready(here, tools, session, onBack, paused) { onSave(it, here.clips, session.name) }
+    }
+}
+
+@Composable
+private fun Ready(here: Gathered, tools: EditTools, session: Session, onBack: () -> Unit, paused: Boolean, onSave: (Project) -> Unit) = key(here) {
+    val context = LocalContext.current
+    val scope: CoroutineScope = rememberCoroutineScope()
+    val preview = remember { tools.preview?.invoke(here.sources) ?: EditPlayer(context.applicationContext, here.sources, scope) }
+    val editor = remember { Editor(here.project, here.clips, preview, onSave, onBack).also { session.editor = it } }
+    val player = preview as? EditPlayer
+    if (player != null) {
+        remember {
+            player.onChange = editor::follow
+            player.onProblem = editor::cannotShow
+        }
+        if (!paused) LifecycleStartEffect(Unit) {
+            player.start()
+            onStopOrDispose { player.stop() }
+        }
+        DisposableEffect(Unit) { onDispose { player.stop() } }
+        LaunchedEffect(editor.state.playing) {
+            while (editor.state.playing) {
+                player.tick()
+                delay(50)
+            }
+        }
+    }
+    val view = LocalView.current
+    DisposableEffect(editor.state.playing) {
+        view.keepScreenOn = editor.state.playing
+        onDispose { view.keepScreenOn = false }
+    }
+    EditorScreen(editor.state, editor) {
+        if (player != null) AndroidView({ TextureView(it).also(player::show) }, Modifier.fillMaxSize())
+    }
+}

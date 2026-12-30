@@ -37,7 +37,7 @@ class MovieTest {
 
     @Test fun each_piece_also_keeps_what_its_own_clip_hides() {
         val second = clip("b", sampleEdit(blur = listOf(other), volumes = muted("mic")))
-        val first = clip("a", sampleEdit(parts = listOf(Part(null, 0.0, 2.0), Part("b", 3.0, 4.0), Part("b", 5.0, 5.01)), blur = listOf(box)))
+        val first = clip("a", sampleEdit(parts = listOf(Part("a", 0.0, 2.0), Part("b", 3.0, 4.0), Part("b", 5.0, 5.01)), blur = listOf(box)))
         assertEquals(
             listOf(Piece("a", 0, 2_000, listOf(box), listOf(Sound(0))), Piece("b", 3_000, 4_000, listOf(box, other), listOf(Sound(1)))),
             movie(first, second).pieces,

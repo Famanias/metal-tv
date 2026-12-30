@@ -25,7 +25,7 @@ use egui::{
     vec2, Align, Color32, CornerRadius, FontId, Layout, Pos2, Rect, Sense, Stroke, TextureHandle, Ui,
     UiBuilder,
 };
-use metal_core::edit::{BlurBox, BlurPreset, EditList, FrameShape, Segment};
+use metal_core::edit::{BlurBox, BlurPreset, Crop, EditList, FrameShape, Segment};
 use metal_core::models::{AudioTrack, ClipMetadata, EncoderKind, ExportTarget, TrackKind};
 use metal_ffmpeg::animation::{AnimationFormat, MAX_ANIMATION_SECS};
 use metal_ffmpeg::render::fit;
@@ -842,8 +842,7 @@ fn export_group(
     if let Some(target) = segmented(ui, &TARGET_OPTIONS, Some(state.target)) {
         state.target = target;
     }
-    let shapes = [(FrameShape::Original, "Wide"), (FrameShape::Vertical, "Vertical 9:16")];
-    let shape = ui.scope(|ui| segmented(ui, &shapes, Some(state.frame)));
+    let shape = ui.scope(|ui| segmented(ui, &frame_shapes(state.edit.crop), Some(state.frame)));
     if let Some(frame) = shape.inner {
         state.frame = frame;
     }
@@ -905,8 +904,19 @@ fn animation_menu(ui: &mut Ui, state: &ViewerState, width: f32, action: &mut Vie
     });
 }
 
+/// The shapes to choose from. The crop is only there if one was made on the phone.
+pub fn frame_shapes(crop: Option<Crop>) -> Vec<(FrameShape, &'static str)> {
+    let mut shapes = vec![(FrameShape::Original, "Wide"), (FrameShape::Vertical, "Vertical 9:16")];
+    shapes.extend(crop.map(|crop| (FrameShape::Cropped(crop), crop.label())));
+    shapes
+}
+
 pub fn output_label(clip: &ClipMetadata, frame: FrameShape) -> String {
     match frame {
+        FrameShape::Cropped(crop) => {
+            let (w, h) = cropped_size(crop, (clip.width, clip.height));
+            format!("{w}x{h} {} fps", clip.fps)
+        }
         FrameShape::Original => format!("{}p{}", clip.height, clip.fps),
         FrameShape::Vertical => format!("1080x1920 {} fps", clip.fps),
     }

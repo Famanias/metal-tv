@@ -194,6 +194,7 @@ impl ViewerState {
 
     /// Puts back a saved edit, with the volumes and the trim it was saved with.
     pub fn restore(&mut self, edit: EditList) {
+        self.frame = edit.crop.map_or(FrameShape::Original, FrameShape::Cropped);
         self.edit = edit;
         for track in &mut self.tracks {
             *track = self.edit.with_volume(*track);
@@ -252,7 +253,12 @@ impl ViewerState {
         // A kind that isn't shown now, from a joined clip taken out again, keeps what was saved.
         edit.volumes.retain(|v| self.tracks.iter().all(|t| t.kind != v.kind));
         let changed = self.tracks.iter().filter(|t| t.muted || t.gain != 1.0);
-        edit.volumes.extend(changed.map(|t| TrackVolume { kind: t.kind, gain: t.gain, muted: t.muted }));
+        edit.volumes.extend(changed.map(|t| {
+            let new = TrackVolume::new(t.kind, t.gain, t.muted);
+            // One that wasn't changed since it came from the phone can still be changed there.
+            let phone = TrackVolume { phone: true, ..new };
+            if self.edit.volumes.contains(&phone) { phone } else { new }
+        }));
         edit.volumes.sort_by_key(|v| v.kind as u8);
         if self.is_editing() {
             edit.trim = None;
@@ -315,6 +321,8 @@ impl ViewerState {
             let mut boxes = self.edit.blur.clone();
             let mut silent = Vec::new();
             if segment.source != clip.file_path {
+                // The times go by the open clip's own clock.
+                boxes.retain(|b| b.during.is_none());
                 let own = EditList::load(&segment.source).unwrap_or_default();
                 silent = own.silent();
                 boxes.extend(own.blur);

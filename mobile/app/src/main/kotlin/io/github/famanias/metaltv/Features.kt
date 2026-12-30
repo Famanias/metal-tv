@@ -11,8 +11,8 @@ enum class Feature(private val ready: Boolean) {
     /** Making a new video of a clip and sending it anywhere. Without it, Share sends the file as it is. */
     Export(true),
     Record(false),
-    Edit(false),
-    Join(false),
+    Edit(true),
+    Join(true),
     Montage(false),
     Stats(false);
 

@@ -2011,6 +2011,7 @@ impl MetalApp {
                         &mut self.share_platform,
                         &mut vs.target,
                         &mut vs.frame,
+                        vs.edit.crop,
                         shareable.as_deref(),
                         &self.config.share,
                         self.share_problem.as_deref(),

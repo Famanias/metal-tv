@@ -1,18 +1,26 @@
 package io.github.famanias.metaltv
 
 import androidx.compose.ui.graphics.ImageBitmap
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
 
 enum class EditTool { Cut, Crop, Sound, Hide }
 
 /** [shape] is width divided by height. Null keeps the video's own. */
-enum class CropTo(val label: String, val shape: Float?) { Original("Original", null), Tall("9:16", 9 / 16f), Square("1:1", 1f) }
+@Serializable
+enum class CropTo(val label: String, val shape: Float?) {
+    @SerialName("original") Original("Original", null),
+    @SerialName("tall") Tall("9:16", 9 / 16f),
+    @SerialName("square") Square("1:1", 1f),
+}
 
 /** One piece of the timeline: this much of a video. [id] stays the same while it's trimmed. */
+@Serializable
 data class EditPart(val id: String, val clip: String, val startMs: Long, val endMs: Long, val clipMs: Long) {
     val lengthMs: Long get() = endMs - startMs
 }
 
-/** [kind] is game, voice or mic. [gain] is from 0 to 1. */
+/** [kind] is game, voice, mic or mix. [gain] is from 0 to 1, or up to 2 if the PC made it louder. */
 data class EditSound(val kind: String, val label: String, val gain: Float = 1f, val muted: Boolean = false)
 
 /** Covered from [fromMs] to [toMs] on the timeline. */

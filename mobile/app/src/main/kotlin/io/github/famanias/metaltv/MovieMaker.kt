@@ -120,10 +120,10 @@ fun previewOf(movie: Movie, facts: Map<String, VideoFacts>, short: Int) = compos
 /** The first piece decides the shape. Null for [fps] keeps every frame. */
 @UnstableApi
 @androidx.annotation.OptIn(androidx.media3.common.util.ExperimentalApi::class)
-private fun compositionOf(movie: Movie, facts: Map<String, VideoFacts>, short: Int, fps: Int?): Composition {
+private fun compositionOf(whole: Movie, facts: Map<String, VideoFacts>, short: Int, fps: Int?): Composition {
     // More than the file has would make the clocks of picture and sound differ.
-    val pieces = movie.pieces.map { it.copy(startMs = it.startMs.coerceAtLeast(0), endMs = minOf(it.endMs, facts.getValue(it.video).durationMs)) }
-        .filter { it.endMs > it.startMs }
+    val movie = whole.within { facts.getValue(it).durationMs }
+    val pieces = movie.pieces
     if (pieces.isEmpty()) throw CannotMake("Nothing is left of this clip after the cuts.")
     val first = facts.getValue(pieces[0].video)
     val (width, height) = sizeFor(first.width, first.height, movie.crop, short)

@@ -177,7 +177,7 @@ class NewScreensTest {
         compose.show {
             val state by store.state.collectAsState()
             ClipScreen(
-                store, state, state.clips.first(), {}, ClipActions({ calls += "details" }, { calls += "album" }, { calls += "edit" }, { close -> ShareRoute(store, clutch, close) }),
+                store, state, state.clips.first(), {}, ClipActions({ calls += "details" }, { calls += "album" }, { calls += "edit" }, { close -> ShareRoute(store, ShareWhat.Saved(clutch), close) }),
                 newPlayer = { SamplePlayer().also { player = it } },
             )
         }
@@ -314,9 +314,9 @@ class NewScreensTest {
     }.asImageBitmap() }
 
     @Test fun edits_a_video() {
-        val sketch = SketchEditor(listOf(sampleClip(sampleDetails("a", "A", "VALORANT", seconds = 72.0)))) { calls += "closed" }
-        val editor = object : EditorActions by sketch { override fun frame(clip: String, atMs: Long) = this@NewScreensTest.frame }
-        compose.show { EditorScreen(sketch.state, editor) { Box(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(Color(0xFF7A5A40), Color(0xFF20303A))))) } }
+        val clips = listOf(sampleClip(sampleDetails("a", "A", "VALORANT", seconds = 72.0)))
+        val sketch = Editor(projectOf(clips[0], clips), clips, SamplePreview { this.frame }, { calls += "saved" }) { calls += "closed" }
+        compose.show { EditorScreen(sketch.state, sketch) { Box(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(Color(0xFF7A5A40), Color(0xFF20303A))))) } }
         compose.onNodeWithText("Undo").assertDoesNotExist()
         compose.onNodeWithContentDescription("Timeline").performTouchInput { click(Offset(width * 0.7f, centerY)) }
         tap("Split")

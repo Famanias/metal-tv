@@ -56,24 +56,37 @@ data class Track(val kind: String, val stream: Int)
 @Serializable
 data class Bookmark(val atMs: Long, val label: String = "")
 
-/** Saved on the PC, never put in the video. */
+/** Saved beside the clip on the PC, never put in the video. Older versions don't know [crop]. */
 @Serializable
 data class Edit(
     val parts: List<Part>,
     val blur: List<HiddenBox>,
     val volumes: List<Volume>,
     val trim: List<Double>?,
+    val crop: Crop? = null,
 )
 
+/** [clip] is null if the PC doesn't have that one anymore. */
 @Serializable
 data class Part(val clip: String?, val start: Double, val end: Double)
 
+/** [at] is as in [EditorState.cropAt]. */
+@Serializable
+data class Crop(val shape: CropTo, val at: Float)
+
 /** As fractions of the picture's width and height. */
 @Serializable
-data class HiddenBox(val x: Float, val y: Float, val w: Float, val h: Float)
+data class HiddenBox(
+    val x: Float, val y: Float, val w: Float, val h: Float,
+    /** From when to when in the clip, in seconds. Null is always. Who doesn't know this hides it always. */
+    val during: List<Double>? = null,
+    /** Made on the phone, so it can be changed here. What the PC hid stays hidden. */
+    val phone: Boolean = false,
+)
 
+/** [phone] as for a [HiddenBox]. */
 @Serializable
-data class Volume(val kind: String, val gain: Float, val muted: Boolean)
+data class Volume(val kind: String, val gain: Float, val muted: Boolean, val phone: Boolean = false)
 
 /** Why a clip has no [ClipDetails]. It may have hidden parts then, and must not be shared. */
 @Serializable

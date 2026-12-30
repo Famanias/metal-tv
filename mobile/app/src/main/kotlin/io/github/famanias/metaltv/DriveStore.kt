@@ -287,6 +287,9 @@ class DriveStore(
     override fun edit(clip: Clip, title: String, tags: List<String>, note: String, favorite: Boolean) =
         change { at -> find(clip)?.edited(at, title, tags, note, favorite) }
 
+    override fun saveEdit(clip: Clip, edit: Edit) =
+        change { at -> find(clip)?.details?.edit?.let { old -> Change(at, listOf(clip.id), edit = edit).takeIf { edit.keeping(old) != old } } }
+
     override fun setFavorite(clips: List<Clip>, on: Boolean) = change { at ->
         clips.mapNotNull(::find).filter { it.details != null && it.favorite != on }.ids()?.let { Change(at, it, favorite = on) }
     }
@@ -327,7 +330,11 @@ class DriveStore(
     private fun find(clip: Clip) = state.value.clips.find { it.id == clip.id }
     private fun List<Clip>.ids() = map { it.id }.takeIf { it.isNotEmpty() }
 
-    override fun picture(clip: Clip): File? = session?.shown?.get(clip.details?.picture)
+    /** The PC makes a new one once it knows what was hidden here. The old one shows it until then. */
+    override fun picture(clip: Clip): File? = session?.run {
+        val covered = kept.clips.find { it.clip.id == clip.id }?.clip?.details?.edit?.blur
+        shown[clip.details?.picture]?.takeIf { covered == null || clip.details?.edit?.blur.orEmpty().all { it in covered } }
+    }
 
     override fun video(clip: Clip): File? =
         if (state.value.downloads[clip.id] is Download.Done) videoFile(clip.videoId) else null

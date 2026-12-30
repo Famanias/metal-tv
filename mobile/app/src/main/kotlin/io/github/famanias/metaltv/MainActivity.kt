@@ -65,6 +65,7 @@ fun MetalApp(store: ClipStore, features: Set<Feature> = Feature.here, onConnect:
                 val clip = when (place) {
                     is Place.Watch -> state.clips.find { it.id == place.clip }
                     is Place.Details -> state.clips.find { it.id == place.clip }
+                    is Place.Edit -> state.clips.find { it.id == place.clip }
                     else -> null
                 }
                 when (place) {
@@ -74,21 +75,22 @@ fun MetalApp(store: ClipStore, features: Set<Feature> = Feature.here, onConnect:
                             ClipActions(
                                 onDetails = if (Feature.Manage in features) ({ places.go(Place.Details(clip.id)) }) else null,
                                 onAlbum = if (Feature.Manage in features) ({ places.go(it) }) else null,
-                                onEdit = if (Feature.Edit in features) ({ places.go(Place.Edit(listOf(clip.id))) }) else null,
-                                share = if (Feature.Export in features) ({ close -> ShareRoute(store, clip, close) }) else null,
+                                onEdit = if (Feature.Edit in features) ({ places.go(Place.Edit(clip.id)) }) else null,
+                                share = if (Feature.Export in features) ({ close -> ShareRoute(store, ShareWhat.Saved(clip), close) }) else null,
                             ),
                         ) }
                     is Place.Details -> if (clip != null) DetailsRoute(store, state, clip, back)
                     is Place.Album -> AlbumRoute(store, state, place, back)
                     is Place.Import -> ImportRoute(store, state, place.videos, back)
                     Place.Record -> {}
-                    is Place.Edit -> EditRoute(find(place.clips), back)
-                    is Place.Join -> JoinRoute(store, state, find(place.clips), { places.go(Place.Edit(it.map(Clip::id))) }, back)
+                    is Place.Edit -> if (clip != null) EditRoute(store, clip, back)
+                    is Place.NewVideo -> NewVideoRoute(store, place.cuts, back)
+                    is Place.Join -> JoinRoute(store, state, find(place.clips), { places.go(Place.NewVideo(it.flatMap(::cutsOf))) }, back)
                     Place.Montage -> MontageRoute(store, state, back)
                     Place.Stats -> StatsRoute(store, state, { places.go(Place.Watch(it.id)) }, back)
                 }
                 // Deleted meanwhile, here or on the PC.
-                if (clip == null && (place is Place.Watch || place is Place.Details)) LaunchedEffect(place) { places.back() }
+                if (clip == null && (place is Place.Watch || place is Place.Details || place is Place.Edit)) LaunchedEffect(place) { places.back() }
             }
             // Keeps the place in the list, the search and the filters.
             else -> kept.SaveableStateProvider("library") {

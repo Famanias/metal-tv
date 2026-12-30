@@ -8,13 +8,7 @@ use metal_core::sanitize::resolve_unique_path;
 use metal_core::traits::LibraryStore;
 use tempfile::tempdir;
 
-const BOX: BlurBox = BlurBox {
-    x: 0.1,
-    y: 0.2,
-    w: 0.3,
-    h: 0.1,
-    style: BlurStyle::Solid,
-};
+const BOX: BlurBox = BlurBox::new(0.1, 0.2, 0.3, 0.1, BlurStyle::Solid);
 
 #[test]
 fn splitting_lands_on_a_frame_and_keeps_the_total() {
@@ -93,7 +87,7 @@ fn blur_presets_round_trip() {
 fn volumes_trim_and_thumbnail_are_kept_and_older_edits_still_open() {
     let dir = tempdir().unwrap();
     let video = dir.path().join("clip.mp4");
-    let volume = |kind, gain, muted| TrackVolume { kind, gain, muted };
+    let volume = |kind, gain, muted| TrackVolume::new(kind, gain, muted);
     let edit = EditList {
         volumes: vec![
             volume(TrackKind::Game, 0.5, false),
@@ -119,7 +113,7 @@ fn a_clip_with_muted_sound_is_never_shareable_and_a_restored_one_neither() {
     let save = |name: &str, kind, gain, muted| {
         let video = dir.path().join(name);
         std::fs::write(&video, b"x").unwrap();
-        let edit = EditList { volumes: vec![TrackVolume { kind, gain, muted }], ..EditList::default() };
+        let edit = EditList { volumes: vec![TrackVolume::new(kind, gain, muted)], ..EditList::default() };
         edit.save(&video).unwrap();
         video
     };

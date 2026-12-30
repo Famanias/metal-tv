@@ -727,7 +727,7 @@ fn a_picture_that_may_show_something_hidden_is_not_sent() {
     let clip = rig.add("clip", |_| {});
     rig.after(30);
     rig.calls();
-    let hide = BlurBox { x: 0.1, y: 0.1, w: 0.2, h: 0.2, style: BlurStyle::Solid };
+    let hide = BlurBox::new(0.1, 0.1, 0.2, 0.2, BlurStyle::Solid);
     std::thread::sleep(Duration::from_millis(20));
     EditList { blur: vec![hide], ..EditList::default() }.save(&clip).unwrap();
     rig.after(30);

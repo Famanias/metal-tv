@@ -279,6 +279,9 @@ fun HiddenBox.on(width: Float, height: Float) = Rect(
     ceil(maxOf(y, y + h) * height).coerceIn(0f, height),
 )
 
+/** Whether it's hidden at [ms], and a little before and after: the picture can be ahead of the clock. */
+fun HiddenBox.isOn(ms: Long) = during == null || ms in during.first().ms - 300..during.last().ms + 300
+
 /** Covers what's hidden on the PC, in the same step as drawing what's under it. */
 fun Modifier.cover(boxes: List<HiddenBox>) = drawWithContent {
     drawContent()

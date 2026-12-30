@@ -40,8 +40,9 @@ class ClipSharerTest {
     private val posted = mutableListOf<String>()
     private var whileMaking: suspend () -> Unit = {}
     private var discordSays: Exception? = null
+    private var what: ShareWhat = ShareWhat.Saved(clip)
     private val sharer by lazy {
-        ClipSharer(context, store, clip, scope, { opened += it }, { movie, _, to, _, _ ->
+        ClipSharer(context, store, what, scope, { opened += it; true }, { movie, _, to, _, _ ->
             made += movie
             to.writeText("video ${made.size}")
             whileMaking()
@@ -154,6 +155,39 @@ class ClipSharerTest {
         settle()
         assertFalse(sharer.state.linkOn)
         assertNull(store.link)
+    }
+
+    @Test fun a_new_video_can_be_added_to_the_library() {
+        store.now = { if (it.id == clip.id) muted else it }
+        val other = sampleClips[1]
+        store.set(other, Download.Done(1))
+        what = ShareWhat.NewVideo("n", newVideo(listOf(Cut(clip.id, 0, 5000), Cut(other.id, 1000, 3000)), store.state.value.clips), "Both")
+        assertTrue(ShareTo.Library in sharer.state.available && ShareTo.Link !in sharer.state.available)
+        share(ShareTo.MoreApps)
+        // The clip was changed on the PC after the editor had opened.
+        assertEquals(listOf(1, 0), made.single().pieces.map { it.hidden.size })
+        assertEquals(listOf(listOf(Sound(1)), listOf(Sound(0))), made.single().pieces.map { it.sounds })
+        val file = File(context.noBackupFilesDir, "drive/shared").listFiles()!!.single()
+        org.robolectric.shadows.ShadowMediaMetadataRetriever.addException(org.robolectric.shadows.util.DataSource.toDataSource(context, Uri.fromFile(file)), IllegalArgumentException())
+        share(ShareTo.Library)
+        assertNotNull("not a video", sharer.state.problem)
+        assertTrue(store.calls.none { "upload" in it })
+        // While it's uploading, making another one leaves it alone.
+        store.state.value = store.state.value.copy(uploads = listOf(Upload(file.nameWithoutExtension, "Both", "", UploadState.Running(0f))))
+        sharer.choose(Quality(720))
+        share(ShareTo.MoreApps)
+        assertTrue(file.exists())
+        assertEquals(2, file.parentFile!!.list()!!.size)
+    }
+
+    @Test fun a_finished_video_waits_for_a_user_who_left() {
+        val states = mutableListOf<ShareState>()
+        sharer.onState = { states += it }
+        sharer.open = { false }
+        share(ShareTo.MoreApps)
+        assertEquals("Your video is ready. Choose where it goes again.", sharer.state.message)
+        assertTrue(states.any { it.work?.what == "Making the video" })
+        assertNull(states.last().work)
     }
 
     @Test fun only_discords_own_addresses_are_taken() {

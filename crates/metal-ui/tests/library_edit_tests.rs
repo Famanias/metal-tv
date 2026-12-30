@@ -495,7 +495,7 @@ fn copying_and_showing_a_clip_say_what_is_muted_or_trimmed() {
     assert_eq!(count("copied"), 2);
     says(&mut app, "whole clip was copied");
 
-    let volumes = vec![TrackVolume { kind: TrackKind::Mic, gain: 1.0, muted: true }];
+    let volumes = vec![TrackVolume::new(TrackKind::Mic, 1.0, true)];
     EditList { volumes, ..EditList::default() }.save(&clip.file_path).unwrap();
     pick(&ctx, &mut app, "Copy");
     assert_eq!(count("copied"), 2, "it still has the sound in it");
@@ -512,7 +512,7 @@ fn copying_and_showing_a_clip_say_what_is_muted_or_trimmed() {
     };
     linked(vec![made]);
     EditList::default().save(&clip.file_path).unwrap();
-    let volumes = vec![TrackVolume { kind: TrackKind::Mic, gain: 1.0, muted: true }];
+    let volumes = vec![TrackVolume::new(TrackKind::Mic, 1.0, true)];
     EditList { volumes, ..EditList::default() }.save(&other).unwrap();
     pick(&ctx, &mut app, "Copy");
     assert_eq!(count("copied"), 2);

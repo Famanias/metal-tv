@@ -11,7 +11,7 @@ use metal_ffmpeg::job_object::JobObject;
 use metal_ffmpeg::preview::{
     decode_single_frame_rgba, spawn_audio_preview, spawn_small_preview, spawn_video_preview,
 };
-use metal_ffmpeg::render::{fit, Picture, Size};
+use metal_ffmpeg::render::{cropped_size, fit, Picture, Size};
 use std::collections::{HashMap, VecDeque};
 use std::io::Read;
 use std::path::PathBuf;
@@ -77,7 +77,11 @@ impl Timeline {
                 let (w, h) = source.size;
                 fit(source.size, (room.0.min(w), room.1.min(h)))
             }
-            (FrameShape::Original, None) => room,
+            (FrameShape::Cropped(crop), Some(source)) => {
+                let (w, h) = cropped_size(crop, source.size);
+                fit((w, h), (room.0.min(w), room.1.min(h)))
+            }
+            (FrameShape::Original | FrameShape::Cropped(_), None) => room,
             (FrameShape::Vertical, _) => fit((1080, 1920), room),
         }
     }

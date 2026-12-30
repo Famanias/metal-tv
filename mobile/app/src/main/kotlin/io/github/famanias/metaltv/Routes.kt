@@ -39,16 +39,10 @@ fun RecordRoute(onBack: () -> Unit) {
 }
 
 @Composable
-fun EditRoute(clips: List<Clip>, onBack: () -> Unit) {
-    val editing = remember { SketchEditor(clips, onBack) }
-    EditorScreen(editing.state, editing) {}
-}
-
-@Composable
 fun JoinRoute(store: ClipStore, state: StoreState, clips: List<Clip>, onEdit: (List<Clip>) -> Unit, onClose: () -> Unit) {
     var made by remember { mutableIntStateOf(clips.size) }
     var adding by remember { mutableStateOf(false) }
-    fun item(i: Int, clip: Clip) = JoinItem("$i ${clip.id}", clip, ((clip.details?.durationSecs ?: 0.0) * 1000).toLong())
+    fun item(i: Int, clip: Clip) = JoinItem("$i ${clip.id}", clip, cutsOf(clip).sumOf { it.endMs - it.startMs })
     var items by remember { mutableStateOf(clips.mapIndexed(::item)) }
     JoinScreen(
         items, store::picture,

@@ -222,8 +222,8 @@ fn what_was_hidden_muted_or_trimmed_off_before_posting_stays_here() {
     let world = World::new();
     let (mut queue, poster) = world.queue();
     let clip = world.new_clip(&poster.new_clips(), "Private");
-    let everything = BlurBox { x: 0.0, y: 0.0, w: 1.0, h: 1.0, style: BlurStyle::Solid };
-    let volumes = clip.tracks.iter().map(|t| metal_core::edit::TrackVolume { kind: t.kind, gain: 1.0, muted: true });
+    let everything = BlurBox::new(0.0, 0.0, 1.0, 1.0, BlurStyle::Solid);
+    let volumes = clip.tracks.iter().map(|t| metal_core::edit::TrackVolume::new(t.kind, 1.0, true));
     let edit = EditList {
         blur: vec![everything],
         volumes: volumes.collect(),

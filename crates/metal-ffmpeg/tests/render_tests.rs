@@ -203,7 +203,7 @@ fn a_size_target_holds_for_the_total_length() {
 }
 
 /// Fine black and white stripes inside the box, plain grey around it.
-const SECRET: BlurBox = BlurBox { x: 0.25, y: 0.5, w: 0.25, h: 0.25, style: BlurStyle::Heavy };
+const SECRET: BlurBox = BlurBox::new(0.25, 0.5, 0.25, 0.25, BlurStyle::Heavy);
 const STRIPES: &str = "color=s=640x360:r=30,format=yuv420p,\
     geq=lum='if(between(X,160,319)*between(Y,180,269),16+219*mod(floor(X/2)+N,2),126)'\
     :cb='if(between(X,80,159)*between(Y,90,134),240,128)':cr=128";
@@ -327,7 +327,7 @@ fn a_thumbnail_shows_the_chosen_moment_and_never_a_hidden_part() {
     // Hiding something makes it out of date, however new it is.
     std::fs::File::options().write(true).open(&jpg).unwrap()
         .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(60)).unwrap();
-    edit.blur = vec![BlurBox { x: 0.0, y: 0.0, w: 0.5, h: 1.0, style: BlurStyle::Solid }];
+    edit.blur = vec![BlurBox::new(0.0, 0.0, 0.5, 1.0, BlurStyle::Solid)];
     edit.save(&clip).unwrap();
     assert!(drop_stale_thumbnail(&clip, &jpg) && !jpg.exists());
     make().unwrap();
@@ -348,7 +348,7 @@ fn a_thumbnail_shows_the_chosen_moment_and_never_a_hidden_part() {
 }
 
 fn muting(kind: TrackKind) -> EditList {
-    let volumes = vec![TrackVolume { kind, gain: 1.0, muted: true }];
+    let volumes = vec![TrackVolume::new(kind, 1.0, true)];
     EditList { volumes, ..EditList::default() }
 }
 

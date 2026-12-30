@@ -450,7 +450,7 @@ private fun Sounds(sounds: List<EditSound>, actions: EditorActions) = Column(Mod
             val icon = if (mic) (if (sound.muted) R.drawable.ic_mic_off else R.drawable.ic_mic) else if (sound.muted) R.drawable.ic_sound_off else R.drawable.ic_sound
             IconTap(icon, if (sound.muted) "Unmute ${sound.label}" else "Mute ${sound.label}", Metal.Text) { actions.setMuted(sound.kind, !sound.muted) }
             Text(sound.label, Modifier.width(100.dp), style = Metal.Title.copy(fontSize = 15.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Slider(if (sound.muted) 0f else sound.gain, "Volume of ${sound.label}", Modifier.weight(1f), actions::settle) { actions.setGain(sound.kind, it) }
+            Slider(if (sound.muted) 0f else sound.gain.coerceAtMost(1f), "Volume of ${sound.label}", Modifier.weight(1f), actions::settle) { actions.setGain(sound.kind, it) }
             Text(
                 if (sound.muted) "Muted" else "${(sound.gain * 100).roundToInt()}%", Modifier.width(56.dp),
                 style = Metal.Body.copy(color = if (sound.muted) Metal.TextSecondary else Metal.Text), textAlign = TextAlign.End, maxLines = 1,

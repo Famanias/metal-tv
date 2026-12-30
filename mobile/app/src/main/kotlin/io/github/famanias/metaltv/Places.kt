@@ -20,7 +20,10 @@ sealed interface Place {
     @Serializable data class Album(val name: String? = null, val clips: List<String> = emptyList()) : Place
     @Serializable data class Import(val videos: List<String>) : Place
     @Serializable data object Record : Place
-    @Serializable data class Edit(val clips: List<String>) : Place
+    @Serializable data class Edit(val clip: String) : Place
+
+    /** The editor with a new video of these cuts, in this order. They can be of one clip or of many. */
+    @Serializable data class NewVideo(val cuts: List<Cut>) : Place
     @Serializable data class Join(val clips: List<String>) : Place
     @Serializable data object Montage : Place
     @Serializable data object Stats : Place
@@ -39,7 +42,7 @@ class Places(first: List<Place> = emptyList()) {
 
     /** Closes the screens of clips that aren't there anymore. */
     fun close(clip: String) {
-        open = open.filterNot { it == Place.Watch(clip) || it == Place.Details(clip) }
+        open = open.filterNot { it == Place.Watch(clip) || it == Place.Details(clip) || it == Place.Edit(clip) }
     }
 
     companion object {

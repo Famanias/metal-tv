@@ -130,7 +130,7 @@ fn render(
             out: (probe.width.max(16) & !1, probe.height.max(16) & !1),
             fps: probe.fps,
         };
-        covered = picture.filters(input, "covered") + ";";
+        covered = picture.filters(input, "covered", None) + ";";
         input = "covered";
     }
     let filter = format!(

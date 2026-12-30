@@ -67,6 +67,7 @@ fn edit_of(details: &ClipDetails, video: &Path) -> Option<EditList> {
         volumes: edit.volumes.clone(),
         trim: edit.trim,
         thumbnail_at: edit.thumbnail_at,
+        crop: edit.crop,
     })
 }
 

@@ -260,7 +260,7 @@ fn page_keys_go_through_what_the_library_shows() {
 fn going_on_never_leaves_a_picture_of_what_was_just_hidden() {
     let mut rig = Rig::watching();
     let (id, thumb) = (rig.app.clips[0].id.clone(), rig.app.clips[0].thumbnail_path.clone().unwrap());
-    let hidden = BlurBox { x: 0.1, y: 0.1, w: 0.5, h: 0.5, style: BlurStyle::Solid };
+    let hidden = BlurBox::new(0.1, 0.1, 0.5, 0.5, BlurStyle::Solid);
     rig.vs().blur.open = true;
     rig.vs().change(|edit| edit.blur.push(hidden));
     rig.press(Key::PageDown);
@@ -390,7 +390,7 @@ fn timeline(path: &Path, parts: &[(f64, f64)], boxes: Vec<BlurBox>) -> Timeline 
     }
 }
 
-const CORNER: BlurBox = BlurBox { x: 0.0, y: 0.0, w: 0.5, h: 0.5, style: BlurStyle::Solid };
+const CORNER: BlurBox = BlurBox::new(0.0, 0.0, 0.5, 0.5, BlurStyle::Solid);
 
 #[test]
 fn a_silent_loop_keeps_cuts_and_hidden_parts_and_starts_over() {

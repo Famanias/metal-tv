@@ -1,6 +1,7 @@
 package io.github.famanias.metaltv
 
-enum class ShareTo { Phone, TikTok, YouTube, Discord, Link, MoreApps }
+/** [Library] is only for a new video, and [Link] only for a clip that's in there already. */
+enum class ShareTo { Phone, Library, TikTok, YouTube, Discord, Link, MoreApps }
 
 /** [short] is the picture's shorter side. */
 data class Quality(val short: Int = 1080, val fps: Int = 30) {

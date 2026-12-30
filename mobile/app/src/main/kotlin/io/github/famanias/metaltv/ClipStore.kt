@@ -69,6 +69,9 @@ interface ClipStore {
     // These work without internet too: [StoreState.clips] has the change at once, and the PC gets it later.
 
     fun edit(clip: Clip, title: String, tags: List<String>, note: String, favorite: Boolean)
+
+    /** Keeps [edit] with the clip. What the PC hid or muted stays that way. */
+    fun saveEdit(clip: Clip, edit: Edit)
     fun setFavorite(clips: List<Clip>, on: Boolean)
 
     /** An album is a tag, so it's there as soon as a clip is in it. */

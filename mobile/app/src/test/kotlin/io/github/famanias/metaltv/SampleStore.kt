@@ -63,6 +63,10 @@ class SampleStore(first: StoreState = StoreState(Account.Connected("player@examp
         calls += "edit ${clip.id}: $title, $tags, $note, $favorite"
         change(listOf(clip)) { it.copy(title = title, tags = tags, note = note, favorite = favorite) }
     }
+    override fun saveEdit(clip: Clip, edit: Edit) {
+        calls += "cut ${clip.id}"
+        change(listOf(clip)) { it.copy(edit = edit.keeping(it.edit!!)) }
+    }
     override fun setFavorite(clips: List<Clip>, on: Boolean) { calls += "favorite ${ids(clips)} $on"; change(clips) { it.copy(favorite = on) } }
     override fun addToAlbum(clips: List<Clip>, album: String) { calls += "add ${ids(clips)} to $album"; change(clips) { it.copy(tags = it.tags.withTag(album)) } }
     override fun removeFromAlbum(clips: List<Clip>, album: String) { calls += "take ${ids(clips)} from $album"; change(clips) { it.copy(tags = it.tags - album) } }

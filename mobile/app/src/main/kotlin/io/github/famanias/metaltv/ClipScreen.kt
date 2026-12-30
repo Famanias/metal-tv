@@ -83,8 +83,8 @@ private fun remarks(clip: Clip): List<String> {
     return listOfNotNull(
         "The microphone isn't in this clip's sound.".takeIf { details.tracks.isNotEmpty() && details.tracks.none { it.kind == "mix" } },
         when {
-            details.edit?.parts.orEmpty().isNotEmpty() -> "You cut this clip on your PC. Here it plays whole."
-            clip.trimmed -> "You trimmed this clip on your PC. Here it plays whole."
+            details.edit?.parts.orEmpty().isNotEmpty() -> "This clip is cut. It plays whole here, but not where you share it."
+            clip.trimmed -> "This clip is trimmed. It plays whole here, but not where you share it."
             else -> null
         },
     )
@@ -151,7 +151,7 @@ fun ClipScreen(
                     if (playback == null) VideoMessage(wait.orEmpty(), "Play Anyway") { anyway = true }
                     else {
                         Video(
-                            playback, shape, details?.edit?.blur.orEmpty(),
+                            playback, shape, details?.edit?.blur.orEmpty().filter { it.isOn(playback.positionMs) },
                             Modifier.fillMaxWidth().height(height)
                                 .then(if (playback.playing) Modifier.keepScreenOn() else Modifier),
                         )
