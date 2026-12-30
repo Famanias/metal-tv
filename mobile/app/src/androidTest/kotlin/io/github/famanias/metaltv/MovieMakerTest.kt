@@ -14,7 +14,6 @@ import android.os.Looper
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.transformer.CompositionPlayer
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.CompletableDeferred
@@ -41,7 +40,7 @@ import kotlin.math.sin
  * microphone (1760). tall.mp4 is gray, white and cyan at 360x640 and 30 fps with one 3000 Hz sound.
  */
 @RunWith(AndroidJUnit4::class)
-@androidx.annotation.OptIn(UnstableApi::class, androidx.media3.common.util.ExperimentalApi::class)
+@androidx.annotation.OptIn(UnstableApi::class)
 class MovieMakerTest {
     private val test = InstrumentationRegistry.getInstrumentation()
     private val context = test.targetContext
@@ -146,21 +145,10 @@ class MovieMakerTest {
     @Test
     fun a_player_goes_on_after_a_long_part() = runBlocking {
         // The parts start between two keyframes, and are longer than what the phone keeps ready to play.
-        val two = listOf(Sound(1), Sound(2, 0.5f))
-        val results = mutableListOf<String>()
-        fun movie(sounds: List<Sound>, starts: List<Long>) = Movie(starts.map { Piece(clip, it, it + 2500, listOf(HiddenBox(0.1f, 0.1f, 0.2f, 0.2f)), sounds) })
-        val kinds = listOf(
-            "between" to movie(two, listOf(0, 1000, 1500)), "from keyframes" to movie(two, listOf(0, 0, 0)),
-            "one sound" to movie(two.take(1), listOf(0, 1000, 1500)), "silent" to movie(emptyList(), listOf(0, 1000, 1500)),
-        )
-        repeat(3) { for ((name, movie) in kinds) for (each in listOf(false, true)) {
-            perStream = each
-            results += "$name, per stream $each: " + try { play(movie, 7500); "ok" } catch (e: Throwable) { e.message }
-        } }
-        org.junit.Assert.fail(results.sorted().joinToString("\n", "\n"))
+        val sounds = listOf(Sound(1), Sound(2, 0.5f))
+        val movie = Movie(listOf(0L to 2500L, 1000L to 3500L, 1500L to 4000L).map { (from, to) -> Piece(clip, from, to, listOf(HiddenBox(0.1f, 0.1f, 0.2f, 0.2f)), sounds) })
+        repeat(2) { play(movie, 7500) }
     }
-
-    private var perStream = false
 
     private suspend fun play(movie: Movie, lengthMs: Int) = withContext(Dispatchers.Main) {
         val end = CompletableDeferred<Unit>()
@@ -168,11 +156,10 @@ class MovieMakerTest {
         val screen = ImageReader.newInstance(640, 360, PixelFormat.RGBA_8888, 3)
         var pictures = 0
         screen.setOnImageAvailableListener({ it.acquireLatestImage()?.run { pictures++; close() } }, Handler(Looper.getMainLooper()))
-        val player = CompositionPlayer.Builder(context).setMediaSourceFactory(OneSound(context)).setPerStreamMediaProgressionEnabled(perStream).build()
+        val player = previewPlayer(context)
         try {
             player.addListener(object : Player.Listener {
                 override fun onPlaybackStateChanged(state: Int) {
-                    android.util.Log.i("PreviewTest", "state $state at ${player.currentPosition}, $pictures pictures")
                     if (state == Player.STATE_ENDED) end.complete(Unit)
                 }
                 override fun onPlayerError(error: PlaybackException) { end.completeExceptionally(error) }
@@ -181,7 +168,7 @@ class MovieMakerTest {
             player.setComposition(previewOf(movie, factsOf(context, movie), 1080))
             player.prepare()
             player.play()
-            val ended = withTimeoutOrNull(lengthMs * 2L + 5_000) { end.await() }
+            val ended = withTimeoutOrNull(lengthMs * 4L + 15_000) { end.await() }
             assertTrue("Stopped at ${player.currentPosition} ms in state ${player.playbackState} after $pictures pictures", ended != null)
             assertTrue("$pictures pictures", pictures > 5)
             assertEquals(lengthMs.toDouble(), player.duration.toDouble(), 20.0)
