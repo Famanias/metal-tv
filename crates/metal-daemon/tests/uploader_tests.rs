@@ -996,7 +996,8 @@ fn from_the_phone(rig: &Rig, id: &str, contents: &[u8], change: impl FnOnce(&mut
     let mut details = serde_json::json!({
         "version": 1, "id": id, "kind": "clip", "title": "Triple at the lord", "game": "Mobile Legends",
         "created_at": "2026-12-29T20:00:00Z", "duration_secs": 38.0, "size_bytes": contents.len(),
-        "width": 1600, "height": 720, "fps": 30, "tracks": [], "tags": ["ranked"], "note": "", "favorite": true,
+        "width": 1600, "height": 720, "fps": 30, "tags": ["ranked"],
+        "tracks": [{ "kind": "mix", "stream": 0, "gain": 1.0, "muted": false }], "note": "", "favorite": true,
         "bookmarks": [], "edit": { "parts": [], "blur": [], "volumes": [], "trim": null, "thumbnail_at": null },
         "edit_unreadable": false, "outdated_export": false, "video": format!("{id}-clip"), "picture": null,
     });

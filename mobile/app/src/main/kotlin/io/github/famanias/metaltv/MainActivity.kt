@@ -20,7 +20,8 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 class App : Application() {
-    val store: ClipStore by lazy { DriveStore(this) }
+    val drive by lazy { DriveStore(this) }
+    val store: ClipStore get() = drive
 }
 
 class MainActivity : ComponentActivity() {
