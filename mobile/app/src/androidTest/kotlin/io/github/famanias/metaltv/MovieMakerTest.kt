@@ -138,8 +138,9 @@ class MovieMakerTest {
     @Test
     fun a_player_can_show_it_without_making_it() = runBlocking {
         val movie = Movie(listOf(Piece(clip, 0, 600, sounds = listOf(Sound(1), Sound(2))), Piece(tall, 0, 600, sounds = listOf(Sound(0))), Piece(clip, 3000, 3600)))
-        val composition = compositionOf(movie, factsOf(context, movie), Quality())
-        withContext(Dispatchers.Main) {
+        val composition = previewOf(movie, factsOf(context, movie), 1080)
+        // It has to reach the end every time, not only when the timing is right.
+        repeat(5) { withContext(Dispatchers.Main) {
             val end = CompletableDeferred<Unit>()
             // Something has to take the pictures, or the player waits for room.
             val screen = ImageReader.newInstance(640, 360, PixelFormat.RGBA_8888, 3)
@@ -155,14 +156,14 @@ class MovieMakerTest {
                 player.setComposition(composition)
                 player.prepare()
                 player.play()
-                withTimeout(60_000) { end.await() }
+                withTimeout(20_000) { end.await() }
                 assertTrue("$pictures pictures", pictures > 5)
                 assertEquals(1800.0, player.duration.toDouble(), 20.0)
             } finally {
                 player.release()
                 screen.close()
             }
-        }
+        } }
     }
 
     private fun <T> look(what: (MediaMetadataRetriever) -> T): T = MediaMetadataRetriever().run {
