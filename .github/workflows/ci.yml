@@ -116,10 +116,14 @@ jobs:
           sudo udevadm trigger --name-match=kvm
           image='system-images;android-34;default;x86_64'
           tools="$ANDROID_HOME/cmdline-tools/latest/bin"
+          # Or the two tools below look for it in different places.
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
           (yes || true) | "$tools/sdkmanager" --install emulator platform-tools "$image" > /dev/null
           echo no | "$tools/avdmanager" create avd --name phone --package "$image" --device pixel_5
+          touch emulator.log
           nohup "$ANDROID_HOME/emulator/emulator" -avd phone -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 4096 > emulator.log 2>&1 &
-          timeout 600 "$ANDROID_HOME/platform-tools/adb" wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 2; done'
+          timeout 300 "$ANDROID_HOME/platform-tools/adb" wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 2; done' || { cat emulator.log; exit 1; }
 
       - name: Tests
         working-directory: mobile
@@ -127,11 +131,11 @@ jobs:
           adb="$ANDROID_HOME/platform-tools/adb"
           "$adb" install -r app/build/outputs/apk/debug/app-debug.apk
           "$adb" install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-          "$adb" shell am instrument -w io.github.famanias.metaltv.test.test/androidx.test.runner.AndroidJUnitRunner | tee result.txt
+          timeout 900 "$adb" shell am instrument -w io.github.famanias.metaltv.test.test/androidx.test.runner.AndroidJUnitRunner | tee result.txt
           grep -q '^OK (' result.txt
 
       - name: Why tests failed
         if: failure()
         run: |
-          "$ANDROID_HOME/platform-tools/adb" logcat -d | grep -iE 'MetalTv|Transformer|ExoPlayer|AndroidRuntime|MediaCodec.*error' | tail -150 || true
+          timeout 60 "$ANDROID_HOME/platform-tools/adb" logcat -d | grep -iE 'MetalTv|Transformer|ExoPlayer|AndroidRuntime|MediaCodec.*error' | tail -150 || true
           tail -30 emulator.log || true

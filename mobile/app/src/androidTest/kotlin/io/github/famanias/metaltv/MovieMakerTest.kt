@@ -119,7 +119,7 @@ class MovieMakerTest {
     fun it_can_be_tall_and_silent() {
         make(Movie(listOf(Piece(clip, 0, 1000, listOf(HiddenBox(0f, 0f, 0.5f, 1f)))), crop = CropTo.Tall, cropAt = 0.5f))
         val facts = videoFacts(context, Uri.fromFile(out))!!
-        assertEquals(VideoFacts(202, 360, facts.durationMs, 0), facts)
+        assertEquals(VideoFacts(202, 360, facts.durationMs, 0), facts.copy(fps = null, madeAt = null))
         assertColor(Color.BLACK, 500, 0.4f, 0.5f)
         assertColor(Color.RED, 500, 0.6f, 0.5f)
     }
