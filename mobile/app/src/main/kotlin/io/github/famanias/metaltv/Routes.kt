@@ -33,12 +33,6 @@ fun AlbumRoute(store: ClipStore, state: StoreState, place: Place.Album, onBack: 
 }
 
 @Composable
-fun RecordRoute(onBack: () -> Unit) {
-    var state by remember { mutableStateOf(RecorderState()) }
-    RecordScreen(state, { null }, { state = state.copy(options = it) }, {}, {}, {}, onBack)
-}
-
-@Composable
 fun JoinRoute(store: ClipStore, state: StoreState, clips: List<Clip>, onEdit: (List<Clip>) -> Unit, onClose: () -> Unit) {
     var made by remember { mutableIntStateOf(clips.size) }
     var adding by remember { mutableStateOf(false) }
