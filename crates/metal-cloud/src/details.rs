@@ -22,8 +22,8 @@ pub struct ClipDetails {
     pub kind: Option<ClipKind>,
     pub title: String,
     pub game: String,
-    /// As in the library. Empty if the game doesn't say.
-    #[serde(default)]
+    /// As in the library. Empty if the game doesn't say, and then left out.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub map: String,
     pub created_at: DateTime<Utc>,
     pub duration_secs: f64,
