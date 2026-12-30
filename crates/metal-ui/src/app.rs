@@ -528,6 +528,30 @@ impl MetalApp {
         self.album_folders.follow(&self.config.clips_dir, &self.clips);
         self.start_library_enrichment();
         self.follow_order();
+        self.follow_phone();
+    }
+
+    /// Finishes what the recorder leaves to the app after changes from the phone: only the app knows
+    /// which files it's using.
+    fn follow_phone(&mut self) {
+        if matches!(&self.route, ActiveRoute::Viewer(id) if !self.clips.iter().any(|c| c.id == *id)) {
+            // The open clip was deleted.
+            self.player = None;
+            self.viewer = None;
+            self.show_prep_share = false;
+            self.route = ActiveRoute::Library;
+        }
+        if matches!(self.route, ActiveRoute::Viewer(_)) {
+            return;
+        }
+        let renamed = self.clips.iter().filter(|c| c.rename_file && !self.jobs.needs(&c.file_path));
+        let renamed: Vec<(String, String)> = renamed.map(|c| (c.id.clone(), c.title.clone())).collect();
+        for (id, title) in renamed {
+            // If it doesn't work, the clip has its new title anyway.
+            let notice = self.notice.take();
+            self.edit_clip(&id, ClipEdit::Title(title));
+            self.notice = notice;
+        }
     }
 
     /// Follows what the library shows. A clip that no longer fits the filter since it was opened

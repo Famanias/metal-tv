@@ -1,3 +1,4 @@
+use crate::changes::Changed;
 use crate::edit::{BlurBox, FrameShape, MadeFrom, Segment};
 use crate::hotkeys::HotkeyAction;
 use chrono::{DateTime, Utc};
@@ -191,6 +192,14 @@ pub struct ClipMetadata {
     /// For an export: every clip in it, also those in an export it was made from.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub made_from: Vec<MadeFrom>,
+    /// When the user last changed each detail, so the newest of a change here and one on the phone
+    /// wins.
+    #[serde(default, skip_serializing_if = "Changed::is_empty")]
+    pub changed: Changed,
+    /// The title was changed on the phone, and the file still has its old name. The app renames it:
+    /// it knows whether the clip is open or needed for an export.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rename_file: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -371,6 +380,10 @@ pub struct DriveStatus {
     pub used_bytes: Option<u64>,
     /// `None` if the account has no limit.
     pub limit_bytes: Option<u64>,
+    /// Goes up whenever changes from the phone were made in the library.
+    pub library: u64,
+    /// What couldn't be done that was asked for on the phone. A whole sentence.
+    pub phone_problem: Option<String>,
 }
 
 /// New clips that are posted to Discord by themselves.

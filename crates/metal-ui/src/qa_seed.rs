@@ -69,6 +69,7 @@ pub fn seed_qa_clips(dir: &Path) -> Result<Vec<ClipMetadata>, String> {
             tags: if idx == 2 { vec!["clutch".into(), "ranked".into()] } else { vec![] },
             note: if idx == 2 { "Smite at 900 health. Send to Ana.".into() } else { String::new() },
             made_from: Vec::new(),
+            ..ClipMetadata::default()
         };
         store.save_sidecar(&clip).map_err(|e| e.to_string())?;
         created.push(clip);
@@ -124,7 +125,7 @@ pub fn show_qa_drive(app: &mut MetalApp, state: &str, ctx: &egui::Context) {
                 _ => gb(9.8),
             };
             let limit_bytes = gb(15.0).filter(|_| state != "no-limit");
-            let drive = DriveStatus { email: Some(email), activity, left, version: 0, used_bytes, limit_bytes };
+            let drive = DriveStatus { email: Some(email), activity, left, version: 0, used_bytes, limit_bytes, ..DriveStatus::default() };
             app.ipc = BackgroundDaemonClient::pretending(CaptureStatus {
                 drive,
                 clip_hotkey_ok: true,

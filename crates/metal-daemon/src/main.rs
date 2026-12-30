@@ -427,11 +427,13 @@ fn main() {
             },
             IpcRequest::GetStatus => {
                 drive = uploads.status().unwrap_or_else(|| drive.clone());
+                let now = st.current_status();
                 let status = CaptureStatus {
+                    library_version: now.library_version + drive.library,
                     drive: drive.clone(),
                     discord: posts.status(),
                     auto_clip_error: game_events.error(),
-                    ..st.current_status()
+                    ..now
                 };
                 IpcResponse::Status { status: Box::new(status) }
             }

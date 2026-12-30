@@ -2,6 +2,7 @@
 //! this PC does. It has no paths in it: a Windows path has the user's name in it.
 
 use chrono::{DateTime, Utc};
+use metal_core::changes::{Changed, Details, PhoneChange};
 use metal_core::edit::{BlurBox, EditList, TrackVolume};
 use metal_core::library::FsLibraryStore;
 use metal_core::models::{AudioTrack, ClipKind, ClipMetadata, SessionEvent};
@@ -31,7 +32,11 @@ pub struct ClipDetails {
     pub tags: Vec<String>,
     pub note: String,
     pub favorite: bool,
+    /// Also in `events`. Phone apps up to 0.1.0 only know these.
     pub bookmarks: Vec<SessionEvent>,
+    /// Every Moment: bookmarks, kills and steals. Empty in details from before this was added.
+    #[serde(default)]
+    pub events: Vec<SessionEvent>,
     /// `None` if the edit file can't be read.
     pub edit: Option<ClipEdit>,
     /// It may say what has to stay hidden, so the clip must not be shown or shared.
@@ -105,12 +110,34 @@ impl ClipDetails {
             note: clip.note.clone(),
             favorite: clip.favorite,
             bookmarks: clip.events.iter().filter(|e| e.kind == "bookmark").cloned().collect(),
+            events: clip.events.clone(),
             edit_unreadable: edit.is_none(),
             edit,
             outdated_export: FsLibraryStore::private_since(path).is_some(),
             video,
             picture,
         }
+    }
+
+    /// Makes changes from the phone in the details of a clip that isn't on this PC any more, so
+    /// there's nothing here to compare them with. Oldest first.
+    pub fn apply<'a>(&mut self, changes: impl IntoIterator<Item = &'a PhoneChange>) {
+        if self.events.is_empty() {
+            self.events = std::mem::take(&mut self.bookmarks);
+        }
+        let mut changed = Changed::new();
+        for change in changes {
+            change.apply(&mut Details {
+                title: &mut self.title,
+                note: &mut self.note,
+                favorite: &mut self.favorite,
+                tags: &mut self.tags,
+                events: &mut self.events,
+                duration_secs: self.duration_secs,
+                changed: &mut changed,
+            });
+        }
+        self.bookmarks = self.events.iter().filter(|e| e.kind == "bookmark").cloned().collect();
     }
 }
 

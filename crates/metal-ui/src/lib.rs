@@ -14,7 +14,7 @@ pub mod mic_test;
 pub mod playback;
 pub mod player;
 pub mod qa_seed;
-pub mod recycle;
+pub use metal_core::recycle;
 pub mod save_frame;
 pub use metal_cloud::share;
 pub mod startup;

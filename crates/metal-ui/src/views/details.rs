@@ -12,8 +12,11 @@ use egui::{
     vec2, Align, FontId, Galley, Key, Layout, Margin, Rect, RichText, Sense, TextEdit, Ui, WidgetInfo,
     WidgetType,
 };
+use metal_core::changes::MAX_NOTE_CHARS;
 use metal_core::library::FsLibraryStore;
 use metal_core::models::ClipMetadata;
+pub use metal_core::tags::{add_tag, same_tag, MAX_TAG_CHARS};
+use metal_core::tags::tidy_tag;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -26,22 +29,8 @@ pub enum ClipEdit {
     Note(String),
 }
 
-pub const MAX_TAG_CHARS: usize = 32;
-/// Every clip's details are read whenever the library opens, so a note can't be a whole book.
-const MAX_NOTE_CHARS: usize = 10_000;
 const MAX_NOTE_LINES: f32 = 4.0;
 const MOST_TAGS_SHOWN: usize = 6;
-
-/// Tags and albums are the same thing, and capitals never matter in them.
-pub fn same_tag(a: &str, b: &str) -> bool {
-    a.to_lowercase() == b.to_lowercase()
-}
-
-/// `text` as a tag: without a leading `#`, on one line, and not too long.
-fn tidy_tag(text: &str) -> String {
-    let words: Vec<&str> = text.trim().trim_start_matches('#').split_whitespace().collect();
-    words.join(" ").chars().take(MAX_TAG_CHARS).collect()
-}
 
 /// Every tag in the library once, by name. The oldest clip decides how it's spelled.
 pub fn albums(clips: &[ClipMetadata]) -> Vec<String> {
@@ -57,15 +46,6 @@ pub fn albums(clips: &[ClipMetadata]) -> Vec<String> {
 pub fn known_spelling(clips: &[ClipMetadata], text: &str) -> String {
     let tag = tidy_tag(text);
     albums(clips).into_iter().find(|c| same_tag(c, &tag)).unwrap_or(tag)
-}
-
-/// Adds `text` as a tag, never twice in another case.
-pub fn add_tag(tags: &mut Vec<String>, text: &str) {
-    let tag = tidy_tag(text);
-    let known = tags.iter().any(|t| same_tag(t, &tag));
-    if !tag.is_empty() && !known {
-        tags.push(tag);
-    }
 }
 
 pub fn favorite_look(favorite: bool) -> (VectorIcon, &'static str) {

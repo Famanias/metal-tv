@@ -1,4 +1,5 @@
 use metal_cloud::details::ClipDetails;
+use metal_core::changes::{PhoneBookmark, PhoneChange};
 use metal_core::edit::{EditList, Segment};
 use metal_core::library::FsLibraryStore;
 use metal_core::models::{ClipKind, ClipMetadata, SessionEvent};
@@ -41,6 +42,7 @@ fn details_name_clips_by_id_and_say_when_an_edit_cannot_be_read() {
     let parts: Vec<_> = parts.iter().map(|p| p.clip.as_deref()).collect();
     assert_eq!(parts, [Some("clip"), Some("joined"), None]);
     assert_eq!(details.bookmarks, [event("bookmark")]);
+    assert_eq!(details.events, clip.events, "kills as well");
     assert!(!details.edit_unreadable);
     let json = serde_json::to_string(&details).unwrap();
     let folder = dir.path().file_name().unwrap().to_str().unwrap();
@@ -66,4 +68,30 @@ fn details_say_what_kind_of_clip_it_is() {
     assert_eq!(read(details.clone()), Some(ClipKind::Export));
     details.as_object_mut().unwrap().remove("kind");
     assert_eq!(read(details), None, "from before it was added");
+}
+
+#[test]
+fn details_of_a_clip_that_left_this_pc_can_still_be_changed() {
+    let clip = ClipMetadata { title: "Old".into(), tags: vec!["best".into()], ..ClipMetadata::default() };
+    let mut details = ClipDetails::new(&clip, "video-id".into(), None);
+    // As older versions wrote them.
+    let mark = SessionEvent { at_ms: 5, kind: "bookmark".into(), source: "hotkey".into(), label: String::new() };
+    details.bookmarks = vec![mark.clone()];
+    let first = PhoneChange {
+        at: "2026-12-30T09:00:00Z".parse().unwrap(),
+        title: Some("First".into()),
+        remove_tags: vec!["Best".into()],
+        bookmarks: vec![PhoneBookmark { at_ms: 9, label: "Ace".into() }],
+        ..PhoneChange::default()
+    };
+    let second = PhoneChange {
+        at: "2026-12-30T09:01:00Z".parse().unwrap(),
+        title: Some("Second".into()),
+        ..PhoneChange::default()
+    };
+    details.apply([&first, &second]);
+    assert_eq!((details.title.as_str(), details.tags.len()), ("Second", 0));
+    let new = SessionEvent { at_ms: 9, source: "phone".into(), label: "Ace".into(), ..mark.clone() };
+    assert_eq!(details.events, [mark, new]);
+    assert_eq!(details.bookmarks, details.events);
 }
