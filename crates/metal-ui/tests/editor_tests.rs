@@ -166,8 +166,8 @@ fn a_box_drawn_on_the_picture_stops_the_original_from_being_shared() {
     rig.vs().blur.open = true;
     rig.vs().blur.style = BlurStyle::Solid;
     rig.frame(vec![]);
-    // The video is 814x458, below the title bar.
-    let at = |x: f32, y: f32| Pos2::new(81.0 + x * 814.0, 48.0 + y * 458.0);
+    // The video is 773x435, below the title bar.
+    let at = |x: f32, y: f32| Pos2::new(101.5 + x * 773.0, 48.0 + y * 435.0);
     rig.drag(at(0.1, 0.5), at(0.3, 0.7));
     let boxes = rig.saved().blur;
     assert_eq!(boxes.len(), 1);
@@ -564,7 +564,7 @@ fn deleting_a_box_while_dragging_it_leaves_the_others_alone() {
     let mut rig = Rig::new();
     rig.vs().blur.open = true;
     rig.frame(vec![]);
-    let at = |x: f32, y: f32| Pos2::new(81.0 + x * 814.0, 48.0 + y * 458.0);
+    let at = |x: f32, y: f32| Pos2::new(101.5 + x * 773.0, 48.0 + y * 435.0);
     rig.drag(at(0.1, 0.1), at(0.3, 0.3));
     rig.drag(at(0.6, 0.6), at(0.8, 0.8));
     let boxes = rig.saved().blur;

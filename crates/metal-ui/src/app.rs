@@ -57,6 +57,7 @@ use metal_core::library::{protected_bytes, FsLibraryStore};
 use metal_core::models::{CaptureStatus, ClipMetadata, ExportRequest, ExportTarget};
 use metal_core::share::ShareService;
 use metal_core::sounds::{Sound, SoundSettings};
+use metal_core::moments::{add_bookmark, remove_bookmark, rename_bookmark, FROM_APP};
 use metal_core::traits::LibraryStore;
 use metal_ffmpeg::animation::AnimationFormat;
 use metal_ffmpeg::discovery::discover_ffmpeg;
@@ -661,6 +662,15 @@ impl MetalApp {
                     ClipEdit::Note(note) => c.note = note,
                     ClipEdit::AddTag(tag) => add_tag(&mut c.tags, &tag),
                     ClipEdit::RemoveTag(tag) => c.tags.retain(|t| *t != tag),
+                    ClipEdit::AddBookmark(at) => {
+                        add_bookmark(&mut c.events, at, FROM_APP, "");
+                    }
+                    ClipEdit::RenameBookmark(at, name) => {
+                        rename_bookmark(&mut c.events, at, &name);
+                    }
+                    ClipEdit::RemoveBookmark(at) => {
+                        remove_bookmark(&mut c.events, at);
+                    }
                     ClipEdit::Title(_) => {}
                 }
             })
@@ -1729,6 +1739,7 @@ impl MetalApp {
                         if matches!(act, ViewerAction::TogglePlay | ViewerAction::Seek(_)) {
                             self.full_screen.wake(ctx);
                         }
+                        let bookmarks = vs.moments.edit.take();
                         match act {
                             // Playing starts at the top of the next frame.
                             ViewerAction::TogglePlay if !vs.playing => player.stop_playback(),
@@ -1767,6 +1778,9 @@ impl MetalApp {
                             }
                             Some(DetailsAction::Delete) => self.pending_delete = Some(clip.id.clone()),
                             None => {}
+                        }
+                        if let Some(edit) = bookmarks {
+                            self.edit_clip(&clip.id, edit);
                         }
                     } else {
                         self.player = None;

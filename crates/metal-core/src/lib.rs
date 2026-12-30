@@ -10,6 +10,7 @@ pub mod hotkeys;
 pub mod ipc;
 pub mod library;
 pub mod models;
+pub mod moments;
 pub mod sanitize;
 pub mod share;
 pub mod sight;

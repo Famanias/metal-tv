@@ -24,6 +24,10 @@ pub enum ClipEdit {
     RemoveTag(String),
     Title(String),
     Note(String),
+    /// Bookmarks go by their time in the clip, in milliseconds.
+    AddBookmark(u64),
+    RenameBookmark(u64, String),
+    RemoveBookmark(u64),
 }
 
 pub const MAX_TAG_CHARS: usize = 32;

@@ -6,28 +6,27 @@ use crate::theme::{
     mono, ACCENT_AMBER, BG_CANVAS, BG_CONTROL, BG_HOVER, BORDER_ACTIVE, STATUS_LIVE, TEXT_MUTED,
     TEXT_PRIMARY, TEXT_SECONDARY,
 };
-use crate::views::viewer::{format_timestamp_precise, ViewerAction, ViewerState};
+use crate::views::moments::show_markers;
+use crate::views::viewer::{ViewerAction, ViewerState};
 use crate::widgets::{fit_text, keys_are_free, paint_image_cover, paint_text_left, Button, ButtonKind};
 use egui::{
     vec2, Align, Color32, CornerRadius, Key, Layout, Modifiers, Pos2, Rect, Sense, Stroke,
     StrokeKind, Ui, UiBuilder,
 };
 use metal_core::edit::{locate, BlurBox, Segment};
-use metal_core::models::{ClipMetadata, TrackKind, SessionEvent};
+use metal_core::models::{ClipMetadata, TrackKind};
 
 #[derive(Debug, Clone, Default)]
 pub struct EditorUi {
     pub selected: usize,
-    /// First second shown and how many. `None` shows everything.
+    /// First second shown and how many. `None` shows everything. Also for a clip that isn't split.
     pub view: Option<(f64, f64)>,
-    /// Marked moment whose menu is open.
-    pub marker: Option<usize>,
 }
 
 const TOOLBAR_H: f32 = 28.0;
 const STRIP_H: f32 = 44.0;
 const LANE_H: f32 = 16.0;
-const SCROLL_H: f32 = 5.0;
+pub const SCROLL_H: f32 = 5.0;
 const MARKER_H: f32 = 14.0;
 const PAD: f32 = 8.0;
 const CLOSEST_VIEW_SECS: f64 = 1.0;
@@ -155,77 +154,6 @@ pub fn paint_playhead(ui: &Ui, x: f32, top: f32, bottom: f32) {
     ));
 }
 
-/// Marked moments, each a diamond with a menu. It stands on `top`.
-pub fn marker_name(event: &SessionEvent) -> &str {
-    match event.label.as_str() {
-        "" if event.kind == "bookmark" => "Bookmark",
-        "" => &event.kind,
-        label => label,
-    }
-}
-
-pub fn show_markers(
-    ui: &mut Ui,
-    scale: Scale,
-    top: f32,
-    clip: &ClipMetadata,
-    state: &mut ViewerState,
-    action: &mut ViewerAction,
-) {
-    let mut chosen = None;
-    for (i, (at, moment, event)) in state.markers(clip).into_iter().enumerate() {
-        let x = scale.x(at);
-        if x < scale.area.left() - 1.0 || x > scale.area.right() + 1.0 {
-            continue;
-        }
-        let hit = Rect::from_center_size(Pos2::new(x, top - 6.0), vec2(14.0, 14.0));
-        let resp = ui.interact(hit, ui.id().with(("marker", i)), Sense::click());
-        let name = marker_name(event);
-        let title = format!("{name} at {}", format_timestamp_precise(moment));
-        resp.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::WidgetType::Button, true, title.as_str())
-        });
-        let open = state.editor.marker == Some(i);
-        let r = if resp.hovered() || resp.has_focus() || open { 6.0 } else { 4.5 };
-        let c = hit.center();
-        let diamond = [vec2(0.0, -r), vec2(r, 0.0), vec2(0.0, r), vec2(-r, 0.0)];
-        ui.painter().add(egui::Shape::convex_polygon(
-            diamond.map(|d| c + d).to_vec(),
-            TEXT_PRIMARY,
-            Stroke::new(1.5_f32, BG_CANVAS),
-        ));
-        let popup = ui.id().with(("marker_menu", i));
-        if resp.clicked() {
-            state.editor.marker = Some(i);
-            ui.memory_mut(|m| m.toggle_popup(popup));
-        }
-        let above = egui::AboveOrBelow::Above;
-        let close = egui::PopupCloseBehavior::CloseOnClick;
-        egui::popup_above_or_below_widget(ui, popup, &resp, above, close, |ui| {
-            ui.set_min_width(190.0);
-            ui.label(egui::RichText::new(&title).font(mono(11.0)).color(TEXT_SECONDARY));
-            if ui.button("Make a clip around this").clicked() {
-                chosen = Some((moment, true));
-            }
-            if ui.button("Go to this moment").clicked() {
-                chosen = Some((at, false));
-            }
-        });
-        if !ui.memory(|m| m.is_popup_open(popup)) {
-            if open {
-                state.editor.marker = None;
-            }
-            resp.on_hover_text(&title);
-        }
-    }
-    match chosen {
-        Some((moment, true)) => state.clip_around(clip, moment),
-        Some((at, false)) => state.playhead_secs = at,
-        None => return,
-    }
-    *action = ViewerAction::Seek(state.playhead_secs);
-}
-
 /// Keeps a view inside the timeline.
 fn fit_view((start, secs): (f64, f64), total: f64) -> Option<(f64, f64)> {
     let secs = secs.max(CLOSEST_VIEW_SECS);
@@ -237,6 +165,42 @@ fn zoom(view: (f64, f64), total: f64, factor: f64, around: f64) -> Option<(f64, 
     let secs = (view.1 / factor).max(CLOSEST_VIEW_SECS);
     let along = ((around - view.0) / view.1).clamp(0.0, 1.0);
     fit_view((around - along * secs, secs), total)
+}
+
+impl ViewerState {
+    /// Scrolls a zoomed timeline if `at` isn't in view.
+    pub fn bring_into_view(&mut self, at: f64, total: f64) {
+        let Some((start, secs)) = self.editor.view else { return };
+        if !(start..=start + secs).contains(&at) {
+            self.editor.view = fit_view((at - secs * 0.5, secs), total);
+        }
+    }
+}
+
+/// The stretch of the timeline that `strip` shows, after the wheel over `over` zoomed or moved it.
+pub fn scale_in_view(ui: &Ui, over: Rect, strip: Rect, state: &mut ViewerState, total: f64) -> Scale {
+    // Follow the playhead when it runs out of view, a page at a time.
+    let mut view = state.editor.view.and_then(|v| fit_view(v, total)).unwrap_or((0.0, total));
+    if state.playing && state.drag.is_none() {
+        let at = state.playhead_secs;
+        if at < view.0 || at > view.0 + view.1 {
+            view = fit_view((at, view.1), total).unwrap_or((0.0, total));
+        }
+    }
+    // Also over a badge, but not through a menu or a dialog.
+    if ui.rect_contains_pointer(over) {
+        let x = ui.input(|i| i.pointer.hover_pos()).map_or(strip.center().x, |p| p.x);
+        let (factor, scroll) = ui.input(|i| (i.zoom_delta(), i.smooth_scroll_delta));
+        let scale = Scale { area: strip, start: view.0, secs: view.1 };
+        if factor != 1.0 {
+            view = zoom(view, total, f64::from(factor), scale.secs(x)).unwrap_or((0.0, total));
+        } else if scroll != egui::Vec2::ZERO {
+            let by = f64::from(scroll.x + scroll.y) / f64::from(strip.width()) * view.1;
+            view = fit_view((view.0 - by, view.1), total).unwrap_or((0.0, total));
+        }
+    }
+    state.editor.view = fit_view(view, total);
+    Scale { area: strip, start: view.0, secs: view.1 }
 }
 
 pub fn show_editor(
@@ -267,28 +231,8 @@ pub fn show_editor(
     );
     let everything = strip.union(lanes);
 
-    // Follow the playhead when it runs out of view, a page at a time.
-    let mut view = state.editor.view.and_then(|v| fit_view(v, total)).unwrap_or((0.0, total));
-    if state.playing && state.drag.is_none() {
-        let at = state.playhead_secs;
-        if at < view.0 || at > view.0 + view.1 {
-            view = fit_view((at, view.1), total).unwrap_or((0.0, total));
-        }
-    }
-
     let resp = ui.interact(everything, ui.id().with("edit_timeline"), Sense::click_and_drag());
-    if let Some(pos) = resp.hover_pos() {
-        let (factor, scroll) = ui.input(|i| (i.zoom_delta(), i.smooth_scroll_delta));
-        let scale = Scale { area: strip, start: view.0, secs: view.1 };
-        if factor != 1.0 {
-            view = zoom(view, total, f64::from(factor), scale.secs(pos.x)).unwrap_or((0.0, total));
-        } else if scroll != egui::Vec2::ZERO {
-            let by = f64::from(scroll.x + scroll.y) / f64::from(strip.width()) * view.1;
-            view = fit_view((view.0 - by, view.1), total).unwrap_or((0.0, total));
-        }
-    }
-    state.editor.view = fit_view(view, total);
-    let scale = Scale { area: strip, start: view.0, secs: view.1 };
+    let scale = scale_in_view(ui, everything, strip, state, total);
 
     if resp.clicked() || resp.dragged() {
         if let Some(pos) = resp.interact_pointer_pos() {
@@ -350,20 +294,20 @@ pub fn show_editor(
         from = to;
     }
 
-    show_markers(ui, scale, strip.top(), clip, state, action);
     let x = scale.x(state.playhead_secs);
     if x >= strip.left() - 1.0 && x <= strip.right() + 1.0 {
         paint_playhead(ui, x, strip.top(), everything.bottom());
     }
-    scrollbar(ui, inner, state, total);
+    show_markers(ui, scale, strip.top() - 4.0, clip, state, action);
+    let rail = Rect::from_min_max(Pos2::new(inner.left(), inner.bottom() - SCROLL_H), inner.max);
+    scrollbar(ui, rail, state, total);
 }
 
 /// Shows which stretch is in view, and moves it.
-fn scrollbar(ui: &mut Ui, inner: Rect, state: &mut ViewerState, total: f64) {
+pub fn scrollbar(ui: &mut Ui, rail: Rect, state: &mut ViewerState, total: f64) {
     let Some((start, secs)) = state.editor.view else {
         return;
     };
-    let rail = Rect::from_min_max(Pos2::new(inner.left(), inner.bottom() - SCROLL_H), inner.max);
     let x = |t: f64| rail.left() + (t / total) as f32 * rail.width();
     let thumb = Rect::from_x_y_ranges(x(start)..=x(start + secs).max(x(start) + 12.0), rail.y_range());
     let id = ui.id().with("edit_scroll");
@@ -376,6 +320,23 @@ fn scrollbar(ui: &mut Ui, inner: Rect, state: &mut ViewerState, total: f64) {
     ui.painter().rect_filled(rail, 2.5, BG_CONTROL);
     ui.painter()
         .rect_filled(thumb, 2.5, if lit { TEXT_SECONDARY } else { BORDER_ACTIVE });
+}
+
+fn icon(ui: &mut Ui, enabled: bool, icon: VectorIcon, tip: &str) -> bool {
+    let color = if enabled { TEXT_SECONDARY } else { BORDER_ACTIVE };
+    ui.add_enabled_ui(enabled, |ui| ghost_icon_button(ui, icon, TOOLBAR_H, color, BG_HOVER, tip).clicked()).inner
+}
+
+/// For a row that goes from right to left. Zooms around the playhead.
+pub fn zoom_buttons(ui: &mut Ui, state: &mut ViewerState, total: f64) {
+    let view = state.editor.view.unwrap_or((0.0, total));
+    let at = state.playhead_secs;
+    if icon(ui, view.1 > CLOSEST_VIEW_SECS, VectorIcon::Plus, "Zoom in (Ctrl + wheel)") {
+        state.editor.view = zoom(view, total, 2.0, at);
+    }
+    if icon(ui, state.editor.view.is_some(), VectorIcon::Minimize, "Zoom out (Ctrl + wheel)") {
+        state.editor.view = zoom(view, total, 0.5, at);
+    }
 }
 
 fn toolbar(ui: &mut Ui, clip: &ClipMetadata, state: &mut ViewerState, action: &mut ViewerAction) {
@@ -410,13 +371,6 @@ fn toolbar(ui: &mut Ui, clip: &ClipMetadata, state: &mut ViewerState, action: &m
         *action = ViewerAction::AddClip;
     }
     ui.add_space(4.0);
-    let icon = |ui: &mut Ui, enabled: bool, icon, tip: &str| {
-        let color = if enabled { TEXT_SECONDARY } else { BORDER_ACTIVE };
-        ui.add_enabled_ui(enabled, |ui| {
-            ghost_icon_button(ui, icon, TOOLBAR_H, color, BG_HOVER, tip).clicked()
-        })
-        .inner
-    };
     let (i, last) = (state.editor.selected, state.edit.segments.len().saturating_sub(1));
     if icon(ui, i > 0, VectorIcon::MoveLeft, "Move this part earlier") {
         state.move_selected(-1);
@@ -439,15 +393,7 @@ fn toolbar(ui: &mut Ui, clip: &ClipMetadata, state: &mut ViewerState, action: &m
             state.stop_editing(clip);
         }
         ui.add_space(6.0);
-        let total = state.range().1.max(0.1);
-        let view = state.editor.view.unwrap_or((0.0, total));
-        let at = state.playhead_secs;
-        if icon(ui, view.1 > CLOSEST_VIEW_SECS, VectorIcon::Plus, "Zoom in (Ctrl + wheel)") {
-            state.editor.view = zoom(view, total, 2.0, at);
-        }
-        if icon(ui, state.editor.view.is_some(), VectorIcon::Minimize, "Zoom out (Ctrl + wheel)") {
-            state.editor.view = zoom(view, total, 0.5, at);
-        }
+        zoom_buttons(ui, state, state.range().1.max(0.1));
         let parts = state.edit.segments.len();
         let text = format!("{parts} part{}", if parts == 1 { "" } else { "s" });
         let g = fit_text(ui, &text, mono(11.0), TEXT_MUTED, ui.available_width());
