@@ -95,7 +95,7 @@ class ClipButton private constructor(private val context: Context, shown: Boolea
         message.say(text, good)
         message.alpha = 1f
         message.visibility = View.VISIBLE
-        message.postDelayed(hide, if (good) 1_800 else 3_500)
+        message.postDelayed(hide, 1_000L + 60 * text.length) // Time to read it.
     }
 
     fun close() {

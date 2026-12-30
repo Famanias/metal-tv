@@ -139,7 +139,11 @@ class RecorderService : Service() {
     private fun foreground() {
         val notifications = getSystemService(NotificationManager::class.java)
         notifications.createNotificationChannel(
-            NotificationChannel(CHANNEL, "Recorder", NotificationManager.IMPORTANCE_LOW).apply { description = "Shows while Metal TV records a game" },
+            // Without a sound, but not among the silent ones: those are at the bottom and folded, without their buttons.
+            NotificationChannel(CHANNEL, "Recorder", NotificationManager.IMPORTANCE_DEFAULT).apply {
+                description = "Shows while Metal TV records a game, and saves clips"
+                setSound(null, null)
+            },
         )
         if (Build.VERSION.SDK_INT >= 29) {
             var types = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
@@ -163,6 +167,7 @@ class RecorderService : Service() {
             .setContentText(said ?: "Tap ${if (button?.shown == true) "the floating button" else "Save Clip"} to save the last ${options.seconds} seconds.$clips")
             .setContentIntent(open())
             .setOngoing(true)
+            .setOnlyAlertOnce(true)
             .addAction(action("Save Clip", SAVE))
             .apply { button?.let { addAction(if (it.shown) action("Hide Button", HIDE) else action("Show Button", SHOW)) } }
             .addAction(action("Stop", STOP))
@@ -353,7 +358,7 @@ class RecorderService : Service() {
         const val STATE = 2
         const val PROBLEM = 2
         private const val NOTE = 1
-        private const val CHANNEL = "recorder"
+        private const val CHANNEL = "recording"
 
         /** How many of these there are in this process. A new one can start before the last one's process is gone. */
         private var alive = 0
