@@ -111,26 +111,29 @@ class ClipButton private constructor(private val context: Context, onTap: () -> 
                     dragging = false
                     view.isPressed = true
                 }
-                MotionEvent.ACTION_MOVE -> {
-                    val (dx, dy) = event.rawX - fromX to event.rawY - fromY
-                    if (!dragging && hypot(dx, dy) > slop) {
-                        dragging = true
-                        view.isPressed = false
-                    }
-                    if (dragging) {
-                        where.gravity = Gravity.TOP or Gravity.LEFT
-                        where.verticalMargin = 0f
-                        where.x = (startX + dx).roundToInt().coerceIn(0, (area.width() - view.width).coerceAtLeast(0))
-                        where.y = (startY + dy).roundToInt().coerceIn(0, (area.height() - view.height).coerceAtLeast(0))
-                        update()
-                    }
-                }
+                MotionEvent.ACTION_MOVE -> follow(view, event)
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    // A quick flick on a busy phone can end without a move before it. That isn't a tap.
+                    if (event.actionMasked == MotionEvent.ACTION_UP) follow(view, event)
                     view.isPressed = false
                     if (dragging) settle() else if (event.actionMasked == MotionEvent.ACTION_UP) view.performClick()
                 }
             }
             return true
+        }
+
+        private fun follow(view: View, event: MotionEvent) {
+            val (dx, dy) = event.rawX - fromX to event.rawY - fromY
+            if (!dragging && hypot(dx, dy) > slop) {
+                dragging = true
+                view.isPressed = false
+            }
+            if (!dragging) return
+            where.gravity = Gravity.TOP or Gravity.LEFT
+            where.verticalMargin = 0f
+            where.x = (startX + dx).roundToInt().coerceIn(0, (area.width() - view.width).coerceAtLeast(0))
+            where.y = (startY + dy).roundToInt().coerceIn(0, (area.height() - view.height).coerceAtLeast(0))
+            update()
         }
 
         private fun settle() {
