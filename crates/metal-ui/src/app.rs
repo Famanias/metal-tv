@@ -64,7 +64,7 @@ use metal_ffmpeg::import::is_video;
 use metal_ffmpeg::job_object::JobObject;
 use metal_ffmpeg::probe::probe_media;
 use metal_ffmpeg::thumbnail::{drop_stale_thumbnail, generate_thumbnail};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::mpsc::TryRecvError;
 use std::sync::Arc;
@@ -150,6 +150,8 @@ pub struct MetalApp {
     dragged_out: Vec<PathBuf>,
     /// The daemon's `library_version` this list of clips reflects.
     pub library_version: u64,
+    /// Clips renamed on the phone whose files couldn't be renamed.
+    keep_names: HashSet<String>,
     pub thumbs: HashMap<PathBuf, egui::TextureHandle>,
     big_picture: BigPicture,
     game_art: GameArt,
@@ -284,6 +286,7 @@ impl MetalApp {
             message: None,
             dragged_out: Vec::new(),
             library_version: 0,
+            keep_names: HashSet::new(),
             thumbs: HashMap::new(),
             big_picture: BigPicture::default(),
             game_art: GameArt::default(),
@@ -544,12 +547,18 @@ impl MetalApp {
         if matches!(self.route, ActiveRoute::Viewer(_)) {
             return;
         }
-        let renamed = self.clips.iter().filter(|c| c.rename_file && !self.jobs.needs(&c.file_path));
+        let can = |c: &&ClipMetadata| {
+            c.rename_file && !self.keep_names.contains(&c.id) && !self.jobs.needs(&c.file_path)
+        };
+        let renamed = self.clips.iter().filter(can);
         let renamed: Vec<(String, String)> = renamed.map(|c| (c.id.clone(), c.title.clone())).collect();
         for (id, title) in renamed {
-            // If it doesn't work, the clip has its new title anyway.
+            // If it doesn't work, the clip has its new title anyway. Trying again can wait for the
+            // next start.
             let notice = self.notice.take();
-            self.edit_clip(&id, ClipEdit::Title(title));
+            if !self.edit_clip(&id, ClipEdit::Title(title)) {
+                self.keep_names.insert(id);
+            }
             self.notice = notice;
         }
     }

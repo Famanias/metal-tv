@@ -565,6 +565,31 @@ fn deleting_a_clip_requires_confirmation() {
 }
 
 #[test]
+fn the_app_follows_changes_that_the_recorder_made_for_the_phone() {
+    use metal_core::changes::PhoneChange;
+    let dir = tempdir().unwrap();
+    let (_ctx, mut app) = open_first_clip(dir.path());
+    let clip = app.clips[0].clone();
+    let title = Some("From the phone".to_string());
+    let change = PhoneChange { at: chrono::Utc::now(), title, ..PhoneChange::default() };
+    assert!(app.store.apply_phone_change(&clip.file_path, &change).unwrap());
+    app.refresh_library();
+    assert_eq!(app.clips[0].title, "From the phone");
+    assert_eq!(app.clips[0].file_path, clip.file_path, "it's open, so the file keeps its name");
+
+    app.route = ActiveRoute::Library;
+    app.refresh_library();
+    assert!(app.clips[0].file_path.ends_with("From the phone.mp4"));
+    assert!(app.clips[0].file_path.exists() && !clip.file_path.exists());
+
+    let id = app.clips[0].id.clone();
+    app.open_clip_viewer(&id);
+    std::fs::remove_file(&app.clips[0].file_path).unwrap();
+    app.refresh_library();
+    assert_eq!(app.route, ActiveRoute::Library, "the open clip was deleted on the phone");
+}
+
+#[test]
 fn trim_handle_stays_grabbed_through_a_fast_drag() {
     let dir = tempdir().unwrap();
     let (ctx, mut app) = open_first_clip(dir.path());

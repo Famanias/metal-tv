@@ -34,7 +34,12 @@ data class ClipDetails(
     /** Drive ID of the preview. Null while there's none that is safe to show. */
     val picture: String?,
     val kind: Kind = Kind.Clip,
+    /** Everything that was marked, also the bookmarks. Empty from a PC that only sent those. */
+    val events: List<Moment> = emptyList(),
 ) {
+    val moments: List<Moment>
+        get() = events.ifEmpty { bookmarks.map { Moment(it.atMs, BOOKMARK, label = it.label) } }.sortedBy { it.atMs }
+
     init {
         Instant.parse(createdAt) // or it can't be sorted
     }
@@ -53,6 +58,12 @@ data class Track(val kind: String, val stream: Int)
 
 @Serializable
 data class Bookmark(val atMs: Long, val label: String = "")
+
+const val BOOKMARK = "bookmark"
+
+/** A bookmark, `kill` or `steal`. [label] is a bookmark's name, or what happened, such as `Triple Kill`. */
+@Serializable
+data class Moment(val atMs: Long, val kind: String, val source: String = "", val label: String = "")
 
 /** Saved on the PC, never put in the video. */
 @Serializable

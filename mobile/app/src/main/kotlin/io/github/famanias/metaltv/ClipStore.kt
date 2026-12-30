@@ -27,6 +27,25 @@ interface ClipStore {
     fun removeDownload(clip: Clip)
     fun removeAllDownloads()
 
+    // Changes to clips show in [state] at once, also without internet. The PC takes them over when
+    // it's on. Clips without details can only be deleted.
+
+    fun edit(clip: Clip, title: String, tags: List<String>, note: String, favorite: Boolean)
+    fun setFavorite(clips: List<Clip>, on: Boolean)
+
+    /** An album is a tag, so this also makes a new one. */
+    fun addToAlbum(clips: List<Clip>, album: String)
+    fun removeFromAlbum(clips: List<Clip>, album: String)
+    fun renameAlbum(from: String, to: String)
+
+    /** Moves them to the trash on Drive, and with [alsoFromPc] the PC's files to its Recycle Bin. */
+    fun delete(clips: List<Clip>, alsoFromPc: Boolean)
+
+    /** If there's a bookmark at that time already, it goes just behind it. */
+    fun addBookmark(clip: Clip, atMs: Long, label: String = "")
+    fun renameBookmark(clip: Clip, atMs: Long, label: String)
+    fun removeBookmark(clip: Clip, atMs: Long)
+
     /** The preview, or null if there's none that is safe to show, or not yet. */
     fun picture(clip: Clip): File?
 
@@ -60,6 +79,8 @@ data class StoreState(
     val wifiOnly: Boolean = true,
     /** Goes up whenever a preview came or went. */
     val pictures: Int = 0,
+    /** By [Clip.id]: clips with changes that the PC hasn't taken over yet. */
+    val waiting: Set<String> = emptySet(),
 )
 
 sealed interface Account {

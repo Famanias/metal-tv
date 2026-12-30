@@ -44,9 +44,26 @@ import kotlin.coroutines.coroutineContext
 
 /** What's on the phone when there's no internet: one account and its clips, newest first. */
 @Serializable
-private data class Kept(val account: String, val email: String, val used: Long, val limit: Long?, val clips: List<KeptClip> = emptyList()) {
+private data class Kept(val account: String, val email: String, val used: Long, val limit: Long?, val clips: List<KeptClip> = emptyList(), val changes: List<KeptChange> = emptyList()) {
     val space get() = DriveSpace(used, limit)
+
+    /** The clips as the user left them, with the changes that the PC doesn't know yet. */
+    val shown: List<Clip>
+        get() {
+            val deleted = changes.filter { it.change.delete != null }.flatMap { it.change.clips }.toSet()
+            return clips.map { it.clip }.filter { it.id !in deleted }.map { clip -> changes.fold(clip) { now, it -> now.with(it.change) } }
+        }
+    val waiting get() = changes.flatMap { it.change.clips }.toSet()
 }
+
+/** A change by the user, until the PC has taken its file off Drive. Oldest first. */
+@Serializable
+private data class KeptChange(
+    val change: Change,
+    /** On Drive. Asked for and kept before it's used, so trying again never makes a second file. */
+    val fileId: String? = null,
+    val sent: Boolean = false,
+)
 
 /** A clip, and which files on Drive it was read from. */
 @Serializable
@@ -162,7 +179,7 @@ class DriveStore(
         session = new
         state.update {
             if (session !== new) it // disconnected meanwhile
-            else StoreState(Account.Connected(kept.email), kept.clips.map { it.clip }, refreshing, null, kept.space, downloads, wifiOnly, it.pictures + 1)
+            else StoreState(Account.Connected(kept.email), kept.shown, refreshing, null, kept.space, downloads, wifiOnly, it.pictures + 1, kept.waiting)
         }
     }
 
@@ -199,12 +216,12 @@ class DriveStore(
             old?.scope?.coroutineContext?.job?.cancelAndJoin()
             synchronized(this@DriveStore) {
                 if (session !== old) return@withContext // disconnected meanwhile
-                val clips = old?.kept?.takeIf { it.account == about.id }?.clips
-                if (clips == null) {
+                val same = old?.kept?.takeIf { it.account == about.id }
+                if (same == null) {
                     session = null
                     forget()
                 }
-                val kept = Kept(about.id, about.email, about.space.used, about.space.limit, clips.orEmpty())
+                val kept = Kept(about.id, about.email, about.space.used, about.space.limit, same?.clips.orEmpty(), same?.changes.orEmpty())
                 save(kept)
                 begin(kept, refreshing = true, state.value.wifiOnly)
             }
@@ -259,6 +276,49 @@ class DriveStore(
     override fun cancelDownload(clip: Clip) = removeDownload(clip)
     override fun removeDownload(clip: Clip) { session?.remove(clip) }
     override fun removeAllDownloads() { session?.run { kept.clips.forEach { remove(it.clip) } } }
+
+    override fun edit(clip: Clip, title: String, tags: List<String>, note: String, favorite: Boolean) =
+        change { at -> find(clip)?.edited(at, title, tags, note, favorite) }
+
+    override fun setFavorite(clips: List<Clip>, on: Boolean) = change { at ->
+        clips.mapNotNull(::find).filter { it.details != null && it.favorite != on }.ids()?.let { Change(at, it, favorite = on) }
+    }
+
+    override fun addToAlbum(clips: List<Clip>, album: String) = change { at ->
+        val tag = albumsOf(state.value.clips).find { sameTag(it, tidyTag(album)) } ?: tidyTag(album)
+        val without = clips.mapNotNull(::find).filter { it.details != null && it.tags.none { t -> sameTag(t, tag) } }
+        if (tag.isEmpty()) null else without.ids()?.let { Change(at, it, addTags = listOf(tag)) }
+    }
+
+    override fun removeFromAlbum(clips: List<Clip>, album: String) = change { at ->
+        clips.mapNotNull(::find).filter { it.tags.any { t -> sameTag(t, album) } }.ids()?.let { Change(at, it, removeTags = listOf(album)) }
+    }
+
+    override fun renameAlbum(from: String, to: String) = change { at ->
+        val name = tidyTag(to)
+        val inside = state.value.clips.filter { it.tags.any { t -> sameTag(t, from) } }.map { it.id }
+        if (name.isEmpty() || name == from) null
+        else Change(at, inside, removeTags = listOf(from), addTags = listOf(name), renamedAlbum = from)
+    }
+
+    override fun delete(clips: List<Clip>, alsoFromPc: Boolean) {
+        val there = clips.mapNotNull(::find)
+        change { at -> there.ids()?.let { Change(at, it, delete = if (alsoFromPc) DeleteFrom.DriveAndPc else DeleteFrom.Drive) } }
+        there.forEach(::removeDownload)
+    }
+
+    override fun addBookmark(clip: Clip, atMs: Long, label: String) =
+        change { at -> find(clip)?.takeIf { it.details != null }?.let { bookmark(it, at, atMs, label) } }
+
+    override fun renameBookmark(clip: Clip, atMs: Long, label: String) = change { at -> renamed(clip, at, atMs, label) }
+
+    override fun removeBookmark(clip: Clip, atMs: Long) = change { at -> Change(at, listOf(clip.id), removeBookmarks = listOf(atMs)) }
+
+    private fun change(make: (at: String) -> Change?) { session?.change(make) }
+
+    /** As it is now: a screen can still have an older one. */
+    private fun find(clip: Clip) = state.value.clips.find { it.id == clip.id }
+    private fun List<Clip>.ids() = map { it.id }.takeIf { it.isNotEmpty() }
 
     override fun picture(clip: Clip): File? = session?.shown?.get(clip.details?.picture)
 
@@ -322,7 +382,7 @@ class DriveStore(
             synchronized(jobs) { changed.forEach { jobs[it]?.cancel() } }
             show {
                 it.copy(
-                    clips = kept.clips.map { k -> k.clip }, space = kept.space, downloads = it.downloads - changed,
+                    clips = kept.shown, waiting = kept.waiting, space = kept.space, downloads = it.downloads - changed,
                     pictures = it.pictures + if (shown == before) 0 else 1,
                 )
             }
@@ -337,12 +397,87 @@ class DriveStore(
             (there.toSet() - needed.toSet()).forEach { it.delete() }
         }
 
+        private val sending = Mutex()
+
+        fun change(make: (at: String) -> Change?) {
+            synchronized(this@DriveStore) {
+                // Later than the one before, also if the phone's clock was set back.
+                val last = kept.changes.lastOrNull()?.let { Instant.parse(it.change.at).plusMillis(1) }
+                val now = Instant.ofEpochMilli(System.currentTimeMillis())
+                val change = make((if (last != null && last > now) last else now).toString()) ?: return
+                commit { it.copy(changes = it.changes + KeptChange(change)) }
+            }
+            scope.launch {
+                // Without internet it waits for the next refresh.
+                try { send() } catch (_: IOException) { }
+            }
+        }
+
+        /** Takes the changes that aren't on Drive yet there, in order. */
+        private suspend fun send() = sending.withLock {
+            var folder: String? = null
+            while (true) {
+                val next = kept.changes.find { !it.sent } ?: break
+                val id = next.fileId ?: api.newId()
+                val named = next.copy(fileId = id)
+                fun replace(old: KeptChange, new: KeptChange) = commit { it.copy(changes = it.changes.map { c -> if (c == old) new else c }) }
+                if (next != named) replace(next, named)
+                val parent = folder ?: api.folder().also { folder = it }
+                val change = next.change
+                val about = mapOf("metal" to "change", "by" to "phone") + (change.clips.singleOrNull()?.let { mapOf("clip" to it) } ?: emptyMap())
+                api.putSmall(NewFile(id, "change ${change.at}.json", parent, "application/json", about), metalJson.encodeToString(change).encodeToByteArray())
+                // After the file, or the PC could miss that its own copy was to go too.
+                if (change.delete != null) change.clips.forEach(::trash)
+                replace(named, named.copy(sent = true))
+                coroutineContext.ensureActive()
+            }
+        }
+
+        /** The video goes first: once it's gone, the PC leaves the others alone. */
+        private fun trash(clip: String) {
+            val old = kept.clips.find { it.clip.id == clip }
+            val parts = listOf("clip", "details", "picture")
+            val found = api.list(clip).filter { it.appProperties["metal"] in parts }.sortedBy { parts.indexOf(it.appProperties["metal"]) }.map { it.id }
+            for (id in (listOfNotNull(old?.clip?.videoId) + found).distinct()) {
+                try { api.trash(id) } catch (e: DriveError) { if (e.status != 404) throw e }
+            }
+        }
+
+        /**
+         * Which changes the PC has made, by their file being gone. [files] was asked for after
+         * those in [sent] got to Drive, and has the PC's new details then too.
+         */
+        private fun taken(sent: List<KeptChange>, files: List<RemoteFile>): Set<String> {
+            val there = files.map { it.id }.toSet()
+            // A search can miss a file for a moment.
+            return sent.mapNotNull { it.fileId }.filter { it !in there && api.file(it) == null }.toSet()
+        }
+
+        /** Changes made before the app was installed again, or on another phone. */
+        private fun others(files: List<RemoteFile>): List<KeptChange> {
+            val known = kept.changes.map { it.fileId }.toSet()
+            return files.filter { it.appProperties["metal"] == "change" && it.id !in known }.mapNotNull {
+                try {
+                    val change = metalJson.decodeFromString<Change>(api.read(it.id).decodeToString())
+                    Instant.parse(change.at)
+                    KeptChange(change, it.id, sent = true).takeIf { change.version <= CHANGE_VERSION }
+                } catch (_: IllegalArgumentException) {
+                    null
+                } catch (_: java.time.DateTimeException) {
+                    null
+                } catch (e: DriveError) {
+                    if (e.status == 404) null else throw e
+                }
+            }
+        }
+
         suspend fun refresh(byHand: Boolean) {
             if (!refreshing.tryLock()) return
             try {
                 if (!byHand && asked?.let { SystemClock.elapsedRealtime() - it < PAUSE } == true) return
                 show { it.copy(refreshing = true) }
                 val problem = try {
+                    send()
                     load()
                     asked = SystemClock.elapsedRealtime()
                     null
@@ -360,7 +495,11 @@ class DriveStore(
         private suspend fun load() = coroutineScope {
             val before = kept.clips.associateBy { it.clip.id }
             val asking = async(few) { api.about() }
-            val found = Found.join(api.list())
+            val sent = kept.changes.filter { it.sent }
+            val files = api.list()
+            val found = Found.join(files)
+            val taken = taken(sent, files)
+            val others = others(files)
             val about = asking.await()
             if (about.id != kept.account) throw DriveError("Google answered for another account. Disconnect in Settings, then connect again.")
 
@@ -376,6 +515,7 @@ class DriveStore(
                 now.copy(
                     email = about.email, used = about.space.used, limit = about.space.limit,
                     clips = found.mapNotNull { quicker[it.id] ?: placed(it.id) } + gone.map { it.copy(gone = true) },
+                    changes = (now.changes + others).distinctBy { it.fileId ?: it }.sortedBy { Instant.parse(it.change.at) },
                 )
             }
             show { it.copy(account = Account.Connected(about.email)) }
@@ -392,6 +532,8 @@ class DriveStore(
                 }
             }
             trouble.get()?.let { throw it }
+            // Not before the PC's new details are here, or the old ones would show for a moment.
+            if (taken.isNotEmpty()) commit { now -> now.copy(changes = now.changes.filter { it.fileId !in taken }) }
         }
 
         /** Null if there's nothing safe to say about the clip yet. */
@@ -446,7 +588,7 @@ class DriveStore(
             if (new.needsPicture) scope.launch {
                 refreshing.withLock { try { replace(withPicture(new), only = new) } catch (_: IOException) { } }
             }
-            return new.clip
+            return kept.changes.fold(new.clip) { now, it -> now.with(it.change) }
         }
 
         fun download(clip: Clip): Unit = synchronized(jobs) {
