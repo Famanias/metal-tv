@@ -190,7 +190,7 @@ fun DeleteSheet(clips: List<Clip>, onDelete: (alsoFromPc: Boolean) -> Unit, onCl
 fun BookmarkSheet(bookmark: Moment, onRename: (String) -> Unit, onRemove: () -> Unit, onClose: () -> Unit) {
     var name by rememberSaveable { mutableStateOf(bookmark.label) }
     Sheet("Bookmark at ${formatDuration(bookmark.atMs / 1000.0)}", onClose) {
-        Labeled("Name") { Field(name, { name = it }, "Name", hint = "Bookmark", limit = 60) }
+        Labeled("Name") { Field(name, { name = it }, "Name", hint = "Bookmark", limit = MAX_BOOKMARK) }
         Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
             MetalButton("Remove", Modifier.weight(1f), R.drawable.ic_delete) { onClose(); onRemove() }
             MetalButton("Save", Modifier.weight(1f), main = true) { onClose(); onRename(name.trim()) }

@@ -11,6 +11,7 @@ const val CHANGE_VERSION = 1
 const val MAX_TITLE = 200
 const val MAX_NOTE = 10_000
 const val MAX_TAG = 32
+const val MAX_BOOKMARK = 60
 
 /**
  * Something the user changed on the phone. It goes to Drive as a small file, and the PC makes the
@@ -95,8 +96,8 @@ fun bookmark(clip: Clip, at: String, atMs: Long, label: String): Change {
     var free = atMs.coerceAtLeast(0)
     // A bookmark goes by its time.
     while (free in there) free++
-    return Change(at, listOf(clip.id), bookmarks = listOf(Bookmark(free, oneLine(label, MAX_TITLE))))
+    return Change(at, listOf(clip.id), bookmarks = listOf(Bookmark(free, oneLine(label, MAX_BOOKMARK))))
 }
 
 fun renamed(clip: Clip, at: String, atMs: Long, label: String) =
-    Change(at, listOf(clip.id), bookmarks = listOf(Bookmark(atMs, oneLine(label, MAX_TITLE))))
+    Change(at, listOf(clip.id), bookmarks = listOf(Bookmark(atMs, oneLine(label, MAX_BOOKMARK))))
