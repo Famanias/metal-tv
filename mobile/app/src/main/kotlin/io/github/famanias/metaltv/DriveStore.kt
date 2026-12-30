@@ -21,6 +21,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
@@ -32,6 +33,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
 import java.nio.file.Files
@@ -134,6 +136,8 @@ class DriveStore(
     @Volatile private var cleaning: Job? = null
 
     private val loading = scope.launch {
+        // What was made to share is only needed until the other app has read it.
+        File(folder, SHARED).listFiles().orEmpty().filter { System.currentTimeMillis() - it.lastModified() > 24 * 3600_000L }.forEach { it.delete() }
         val wifiOnly = settings.getBoolean("wifiOnly", true)
         val kept = try {
             metalJson.decodeFromString<Kept>(list.readText()).let { all -> all.copy(clips = all.clips.sortedByDescending { it.clip.createdAt }) }
@@ -312,6 +316,53 @@ class DriveStore(
     override fun upload(video: NewVideo) { session?.upload(video) }
     override fun cancelUpload(id: String) { session?.cancelUpload(id) }
     override fun retryUpload(id: String) { session?.run { scope.launch { uploads.retry(id); uploadNow() } } }
+
+    private suspend fun <T> links(what: (DriveApi) -> T): T = withContext(Dispatchers.IO) {
+        try {
+            what((session ?: throw SignedOut()).api)
+        } catch (e: IOException) {
+            throw DriveError(sentence(e))
+        }
+    }
+
+    private fun RemoteFile.link() = ShareLink("https://drive.google.com/file/d/$id/view", appProperties["about"].orEmpty())
+
+    /** Without `open`, the upload or the permission for it was cut off. */
+    override suspend fun shareLink(clip: Clip): ShareLink? =
+        links { api -> api.links(clip.id).firstOrNull { it.appProperties["open"] == "yes" }?.link() }
+
+    override suspend fun makeShareLink(clip: Clip, video: File, about: String, onProgress: (Float) -> Unit): ShareLink {
+        val job = currentCoroutineContext()
+        return links { api ->
+            if (net() == Net.OnlyMetered) throw DriveError("Uploads wait for Wi-Fi. Connect to it, or turn off \"Download only on Wi-Fi\" in Settings.")
+            val old = api.links(clip.id)
+            val size = video.length()
+            val id = api.newIds(1)[0]
+            val name = clip.heading.replace(Regex("""[<>:"/\\|?*\p{Cntrl}]"""), "_").take(100) + ".mp4"
+            val marks = mapOf("metal" to "link", "by" to "link", "link" to clip.id, "about" to about)
+            try {
+                val address = api.startUpload(NewFile(id, name, "video/mp4", marks, api.folder()), size)
+                api.upload(address, size, { at -> FileInputStream(video).also { it.channel.position(at) } }) {
+                    job.ensureActive()
+                    onProgress(it.toFloat() / size)
+                }
+                try {
+                    api.openToAll(id)
+                } catch (e: DriveError) {
+                    // Some schools and companies turn it off.
+                    throw if (e.status == 403) DriveError("This Google account isn't allowed to share a link with everyone.") else e
+                }
+                api.setProperties(id, mapOf("open" to "yes"))
+            } catch (e: Throwable) {
+                try { api.delete(id) } catch (_: IOException) {} // The next link of this clip deletes it.
+                throw e
+            }
+            old.forEach { api.delete(it.id) }
+            ShareLink("https://drive.google.com/file/d/$id/view", about)
+        }
+    }
+
+    override suspend fun removeShareLink(clip: Clip) = links { api -> api.links(clip.id).forEach { api.delete(it.id) } }
 
     /** For the time that the app is closed. True if something is left that has to wait. */
     suspend fun finishUploads(): Boolean {

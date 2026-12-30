@@ -166,8 +166,8 @@ class SharingTest {
         val paths = FileProvider::class.java.getDeclaredMethod("getPathStrategy", Context::class.java, String::class.java, Int::class.java)
             .apply { isAccessible = true }.invoke(null, context, authority, 0)!!
         val roots = paths.javaClass.getDeclaredField("mRoots").apply { isAccessible = true }.get(paths) as MutableMap<String, File>
-        val folders = mapOf("videos" to "drive/videos", "clips" to "phone")
-        assertEquals(folders.mapValues { File(context.noBackupFilesDir, it.value).canonicalFile }, roots)
+        val folders = mapOf("videos" to "drive/videos", "shared" to "drive/shared", "clips" to "phone")
+        assertEquals(folders.mapValues { File(context.noBackupFilesDir, it.value).canonicalFile }, roots.toMap())
         roots.replaceAll { _, root -> Slashed(root.path) }
 
         // Where DriveStore puts it.

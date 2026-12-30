@@ -59,11 +59,22 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.time.DateTimeException
+import java.time.Instant
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import kotlin.math.ceil
 import kotlin.math.floor
 
 /** Of a video file. The size is as it's shown, so with its rotation applied. */
-data class VideoFacts(val width: Int, val height: Int, val durationMs: Long, val sounds: Int)
+data class VideoFacts(val width: Int, val height: Int, val durationMs: Long, val sounds: Int, val fps: Int? = null, val madeAt: Instant? = null)
+
+/** As Android gives it: 20261230T093800.000Z. Cameras that don't know the date write one from 1904. */
+internal fun instantOf(date: String): Instant? = try {
+    DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss.SSSX", Locale.ROOT).parse(date, Instant::from).takeIf { it.isAfter(Instant.parse("1990-01-01T00:00:00Z")) }
+} catch (_: DateTimeException) {
+    null
+}
 
 /** Null if it isn't a video this phone can read. */
 fun videoFacts(context: Context, video: Uri): VideoFacts? {
@@ -76,10 +87,15 @@ fun videoFacts(context: Context, video: Uri): VideoFacts? {
         val height = number(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toInt() ?: return null
         val length = number(MediaMetadataRetriever.METADATA_KEY_DURATION) ?: return null
         inside.setDataSource(context, video, null)
-        val sounds = (0 until inside.trackCount).count { inside.getTrackFormat(it).getString(MediaFormat.KEY_MIME).orEmpty().startsWith("audio/") }
+        val tracks = (0 until inside.trackCount).map(inside::getTrackFormat)
+        fun of(type: String) = tracks.filter { it.getString(MediaFormat.KEY_MIME).orEmpty().startsWith(type) }
+        val fps = of("video/").firstOrNull()?.let { if (it.containsKey(MediaFormat.KEY_FRAME_RATE)) it.getInteger(MediaFormat.KEY_FRAME_RATE) else null }
         val turned = (number(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION) ?: 0L) % 180 != 0L
-        return if (width <= 0 || height <= 0 || length <= 0) null
-        else if (turned) VideoFacts(height, width, length, sounds) else VideoFacts(width, height, length, sounds)
+        if (width <= 0 || height <= 0 || length <= 0) return null
+        return VideoFacts(
+            if (turned) height else width, if (turned) width else height, length, of("audio/").size,
+            fps?.takeIf { it in 1..240 }, about.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DATE)?.let(::instantOf),
+        )
     } catch (_: Exception) { // Whatever a broken file makes the phone's own reader throw.
         return null
     } finally {
@@ -98,6 +114,7 @@ fun factsOf(context: Context, movie: Movie): Map<String, VideoFacts> = movie.pie
  * first piece decides the shape. A CompositionPlayer shows the same thing that [makeVideo] makes.
  */
 @UnstableApi
+@androidx.annotation.OptIn(androidx.media3.common.util.ExperimentalApi::class)
 fun compositionOf(movie: Movie, facts: Map<String, VideoFacts>, quality: Quality): Composition {
     // More than the file has would make the clocks of picture and sound differ.
     val pieces = movie.pieces.map { it.copy(startMs = it.startMs.coerceAtLeast(0), endMs = minOf(it.endMs, facts.getValue(it.video).durationMs)) }
@@ -164,6 +181,7 @@ class OneSound(private val context: Context) : MediaSource.Factory {
     override fun setLoadErrorHandlingPolicy(policy: LoadErrorHandlingPolicy) = this
     override fun getSupportedTypes() = intArrayOf(C.CONTENT_TYPE_OTHER)
 
+    @androidx.annotation.OptIn(androidx.media3.common.util.ExperimentalApi::class)
     override fun createMediaSource(item: MediaItem): MediaSource {
         val wanted = item.localConfiguration?.tag as Wanted
         val readers = ExtractorsFactory { DefaultExtractorsFactory().createExtractors().map { OneSoundReader(it, wanted.sound) }.toTypedArray() }

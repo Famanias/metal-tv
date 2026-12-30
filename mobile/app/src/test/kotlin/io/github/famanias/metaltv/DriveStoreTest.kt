@@ -44,7 +44,9 @@ import java.util.concurrent.Executors
 
 /** A Drive on this computer, with two files on a page. */
 private class PretendDrive {
-    class Item(val kind: String, val clip: String, val bytes: ByteArray, val at: Instant, val by: String = "pc", val name: String = "x")
+    class Item(val kind: String, val clip: String, val bytes: ByteArray, val at: Instant, val by: String = "pc", val name: String = "x", val more: Map<String, String> = emptyMap())
+    /** Files that anyone with the address can see. */
+    val public = CopyOnWriteArrayList<String>()
     class Asked(val what: String, val token: String?, val range: String?)
 
     val files = ConcurrentHashMap<String, Item>()
@@ -77,7 +79,7 @@ private class PretendDrive {
     private fun make(about: JsonObject, bytes: ByteArray, id: String = about["id"]!!.jsonPrimitive.content) {
         clock = clock.plusSeconds(60)
         val properties = about["appProperties"]!!.jsonObject.mapValues { it.value.jsonPrimitive.content }
-        files[id] = Item(properties["metal"]!!, properties["clip"].orEmpty(), bytes, clock, properties["by"]!!, about["name"]!!.jsonPrimitive.content)
+        files[id] = Item(properties["metal"]!!, properties["clip"].orEmpty(), bytes, clock, properties["by"]!!, about["name"]!!.jsonPrimitive.content, properties - setOf("metal", "clip", "by"))
     }
 
     /** A whole clip, as the PC uploads it. */
@@ -103,6 +105,12 @@ private class PretendDrive {
         if (x.requestHeaders.getFirst("Authorization") != "Bearer $token") return x.send(401, "{}")
         val id = x.requestURI.path.substringAfter("/files/", "")
         val file = files[id]
+        if (id.endsWith("/permissions")) {
+            val body = Json.parseToJsonElement(x.requestBody.readBytes().decodeToString()).jsonObject
+            assertEquals("reader anyone false", listOf("role", "type", "allowFileDiscovery").joinToString(" ") { body[it]!!.jsonPrimitive.content })
+            public += id.removeSuffix("/permissions")
+            return x.send(200, """{"id":"anyoneWithLink"}""")
+        }
         val method = x.requestHeaders.getFirst("X-HTTP-Method-Override") ?: x.requestMethod
         if (id == "generateIds") {
             val count = Regex("count=(\\d+)").find(query)!!.groupValues[1].toInt()
@@ -115,7 +123,9 @@ private class PretendDrive {
             id.isEmpty() -> {
                 val clip = Regex("key='clip' and value='([^']+)'").find(query)?.groupValues?.get(1)
                 val folder = "value='folder'" in query
-                val all = files.keys.filter { (files[it]!!.kind == "folder") == folder && (clip == null || files[it]!!.clip == clip) }.sorted()
+                val link = Regex("key='link' and value='([^']+)'").find(query)?.groupValues?.get(1)
+                val all = if (link != null) files.keys.filter { files[it]!!.more["link"] == link }.sortedByDescending { files[it]!!.at }
+                else files.keys.filter { files[it]!!.kind != "link" }.filter { (files[it]!!.kind == "folder") == folder && (clip == null || files[it]!!.clip == clip) }.sorted()
                 val from = Regex("pageToken=(\\d+)").find(query)?.groupValues?.get(1)?.toInt() ?: 0
                 val next = if (from + 2 < all.size) "\"nextPageToken\":\"${from + 2}\"," else ""
                 x.send(200, "{$next\"files\":[${all.drop(from).take(2).joinToString { describe(it) }}]}")
@@ -161,6 +171,8 @@ private class PretendDrive {
                 val change = json(body)
                 if (change["trashed"] != null) trash[id] = files.remove(id)!!
                 change["appProperties"]?.jsonObject?.get("by")?.let { files[id] = Item(file.kind, file.clip, file.bytes, file.at, it.jsonPrimitive.content, file.name) }
+                change["appProperties"]?.jsonObject?.minus("by")?.takeIf { it.isNotEmpty() }
+                    ?.let { new -> files[id] = Item(file.kind, file.clip, file.bytes, file.at, file.by, file.name, file.more + new.mapValues { it.value.jsonPrimitive.content }) }
                 x.send(200, "{}")
             }
         }
@@ -187,7 +199,7 @@ private class PretendDrive {
 
     private fun describe(id: String) = files[id]!!.let {
         """{"id":"$id","name":"${it.name}","size":"${it.bytes.size}","md5Checksum":"${md5(it.bytes)}","createdTime":"${it.at}",
-            "modifiedTime":"${it.at}","trashed":false,"appProperties":{"metal":"${it.kind}","by":"${it.by}","clip":"${it.clip}"}}"""
+            "modifiedTime":"${it.at}","trashed":false,"appProperties":{"metal":"${it.kind}","by":"${it.by}","clip":"${it.clip}"${it.more.entries.joinToString("") { (k, v) -> ",\"$k\":\"$v\"" }}}}"""
     }
 }
 
@@ -708,7 +720,8 @@ class DriveStoreTest {
             false
         }
         store.refresh()
-        wait("a break") { drive.unfinished?.third?.size == 2_097_152 && store.state.value.uploads.single().state is UploadState.Waiting }
+        // The second piece may have been on its way as a whole already.
+        wait("a break") { drive.unfinished?.third?.size in setOf(2_097_152, 4_194_304) && store.state.value.uploads.single().state is UploadState.Waiting }
         drive.instead = { false }
         wifi(true)
 
@@ -767,6 +780,36 @@ class DriveStoreTest {
         Thread.sleep(200)
         assertTrue(drive.files.values.none { it.kind == "clip" })
         assertEquals(emptyList<Clip>(), store.state.value.clips)
+    }
+
+    @Test fun a_link_is_public_replaced_and_turned_off() = runBlocking {
+        drive.clip("a", "What: a/clip?")
+        val store = signedIn()
+        val clip = store.clip("a")
+        val video = File(context.cacheDir, "made.mp4").apply { writeBytes(ByteArray(300_000) { it.toByte() }) }
+        assertNull(store.shareLink(clip))
+        val progress = CopyOnWriteArrayList<Float>()
+        val link = store.makeShareLink(clip, video, "one") { progress += it }
+        val id = drive.public.single()
+        assertEquals(ShareLink("https://drive.google.com/file/d/$id/view", "one"), link)
+        assertEquals(link, store.shareLink(clip))
+        assertEquals("What_ a_clip_.mp4", drive.files[id]!!.name)
+        assertEquals("link", drive.files[id]!!.by) // Neither the phone's list nor the PC asks for these.
+        assertEquals(1f, progress.last())
+
+        val new = store.makeShareLink(clip, video, "two") {}
+        assertEquals(new, store.shareLink(clip))
+        assertFalse(id in drive.files.keys)
+        store.removeShareLink(clip)
+        assertNull(store.shareLink(clip))
+        assertTrue(drive.files.keys.none { drive.files[it]!!.kind == "link" })
+
+        // Refused halfway: nothing stays behind that looks like a link.
+        drive.instead = { x -> ("/permissions" in x.requestURI.path).also { if (it) x.send(403, "{}") } }
+        val refused = try { store.makeShareLink(clip, video, "three") {}; null } catch (e: DriveError) { e.message }
+        assertEquals("This Google account isn't allowed to share a link with everyone.", refused)
+        assertTrue(drive.files.keys.none { drive.files[it]!!.kind == "link" })
+        assertEquals(listOf("a"), store.also { it.again() }.state.value.clips.map { it.id })
     }
 
     private fun play(store: DriveStore, uri: Uri, from: Long = 0): ByteArray {

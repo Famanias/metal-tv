@@ -56,6 +56,16 @@ interface ClipStore {
     fun cancelUpload(id: String)
     fun retryUpload(id: String)
 
+    /**
+     * The clip's link that anyone can watch at, or null if it's off.
+     * @throws java.io.IOException with a sentence for the user, as the two below.
+     */
+    suspend fun shareLink(clip: Clip): ShareLink?
+
+    /** Uploads [video] beside the clip and gives its link. An earlier link of the clip stops working. */
+    suspend fun makeShareLink(clip: Clip, video: File, about: String, onProgress: (Float) -> Unit): ShareLink
+    suspend fun removeShareLink(clip: Clip)
+
     // These work without internet too: [StoreState.clips] has the change at once, and the PC gets it later.
 
     fun edit(clip: Clip, title: String, tags: List<String>, note: String, favorite: Boolean)
@@ -92,6 +102,9 @@ data class StoreState(
     /** Videos from this phone on their way to Drive. */
     val uploads: List<Upload> = emptyList(),
 )
+
+/** [about] says which edits are in the video, so a link to an older one isn't taken for the current one. */
+data class ShareLink(val address: String, val about: String)
 
 sealed interface Account {
     /** Only for a moment after the start. */

@@ -80,7 +80,7 @@ suspend fun prepareShare(store: ClipStore, clip: Clip, agreeToWhole: suspend () 
 }
 
 /** Waits until the download is over. Null if the user stopped it. */
-private suspend fun ClipStore.downloadNow(clip: Clip): Download? {
+internal suspend fun ClipStore.downloadNow(clip: Clip): Download? {
     val before = state.value.downloads[clip.id]
     if (before !is Download.Running) {
         download(clip)

@@ -64,6 +64,7 @@ fun MetalApp(store: ClipStore, features: Set<Feature> = Feature.here, onConnect:
     }
     val places = rememberPlaces()
     val kept = rememberSaveableStateHolder()
+    val pickVideos = rememberVideoPicker { places.go(Place.Import(it)) }
     fun find(ids: List<String>) = ids.mapNotNull { id -> state.clips.find { it.id == id } }
 
     Box(Modifier.fillMaxSize().background(Metal.Canvas)) {
@@ -99,7 +100,7 @@ fun MetalApp(store: ClipStore, features: Set<Feature> = Feature.here, onConnect:
                         ) }
                     is Place.Details -> if (clip != null) DetailsRoute(store, state, clip, back)
                     is Place.Album -> AlbumRoute(store, state, place, back)
-                    is Place.Import -> ImportRoute(state, back)
+                    is Place.Import -> ImportRoute(store, state, place.videos, back)
                     Place.Record -> {}
                     is Place.Edit -> EditRoute(find(place.clips), back)
                     is Place.Join -> JoinRoute(store, state, find(place.clips), { places.go(Place.Edit(it.map(Clip::id))) }, back)
@@ -117,7 +118,9 @@ fun MetalApp(store: ClipStore, features: Set<Feature> = Feature.here, onConnect:
                     LibraryActions(
                         onStats = go(Feature.Stats, Place.Stats),
                         onRecord = go(Feature.Record, Place.Record),
-                        onImport = go(Feature.Import, Place.Import(emptyList())),
+                        onImport = if (Feature.Import in features) pickVideos else null,
+                        onCancelUpload = { store.cancelUpload(it.id) },
+                        onRetryUpload = { store.retryUpload(it.id) },
                         onJoin = if (Feature.Join in features) ({ clips -> places.go(Place.Join(clips.map { it.id })) }) else null,
                         onMontage = go(Feature.Montage, Place.Montage),
                         onAlbum = if (Feature.Manage in features) ({ places.go(it) }) else null,

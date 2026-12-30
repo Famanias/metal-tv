@@ -33,13 +33,6 @@ fun AlbumRoute(store: ClipStore, state: StoreState, place: Place.Album, onBack: 
 }
 
 @Composable
-fun ImportRoute(state: StoreState, onBack: () -> Unit) =
-    ImportScreen(emptyList(), gamesOf(state.clips), albumsOf(state.clips), {}, {}, onBack, onBack)
-
-@Composable
-fun ShareRoute(store: ClipStore, clip: Clip, onClose: () -> Unit) {
-    var state by remember { mutableStateOf(ShareState()) }
-    ShareSheet(state, { state = state.copy(quality = it) }, {}, {}, {}, {}, onClose)
 }
 
 @Composable

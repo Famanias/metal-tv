@@ -7,9 +7,9 @@ package io.github.famanias.metaltv
 enum class Feature(private val ready: Boolean) {
     /** Details, albums, favorites, deleting and bookmarks. */
     Manage(false),
-    Import(false),
+    Import(true),
     /** Making a new video of a clip and sending it anywhere. Without it, Share sends the file as it is. */
-    Export(false),
+    Export(true),
     Record(true),
     Edit(false),
     Join(false),

@@ -12,8 +12,16 @@
     <!-- Uploads go on after the phone was turned off. -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
-    <!-- To list the installed games. -->
+    <!-- To save videos in the gallery. Newer phones don't need it. -->
+    <uses-permission
+        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="28" />
+
+    <!-- The apps that the share options name, to know if they're here, and the installed games. -->
     <queries>
+        <package android:name="com.zhiliaoapp.musically" />
+        <package android:name="com.ss.android.ugc.trill" />
+        <package android:name="com.google.android.youtube" />
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
@@ -46,7 +54,7 @@
             android:name=".UploadJob"
             android:exported="false"
             android:permission="android.permission.BIND_JOB_SERVICE" />
-        <!-- Hands a downloaded video to the app the user chose, and nothing else. -->
+        <!-- Hands a video to the app the user chose, and nothing else. -->
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.share"
