@@ -9,6 +9,8 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
+    <!-- Uploads go on after the phone was turned off. -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <!-- To list the installed games. -->
     <queries>
@@ -40,6 +42,10 @@
             android:exported="false"
             android:foregroundServiceType="mediaProjection|microphone"
             android:process=":recorder" />
+        <service
+            android:name=".UploadJob"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
         <!-- Hands a downloaded video to the app the user chose, and nothing else. -->
         <provider
             android:name="androidx.core.content.FileProvider"

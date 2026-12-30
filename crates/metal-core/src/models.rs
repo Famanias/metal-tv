@@ -345,6 +345,11 @@ pub enum DriveActivity {
         #[serde(default)]
         clip: String,
     },
+    /// Getting a video that was added on the phone.
+    Downloading {
+        title: String,
+        percent: u8,
+    },
     /// Goes on by itself. Completes "Waiting …", such as "until your game closes".
     Waiting {
         why: String,
@@ -371,6 +376,8 @@ pub struct DriveStatus {
     pub used_bytes: Option<u64>,
     /// `None` if the account has no limit.
     pub limit_bytes: Option<u64>,
+    /// Videos from the phone that came into the library since the recorder started.
+    pub arrived: u64,
 }
 
 /// New clips that are posted to Discord by themselves.

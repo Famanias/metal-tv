@@ -1,5 +1,6 @@
 package io.github.famanias.metaltv
 
+import android.app.job.JobScheduler
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
@@ -9,6 +10,10 @@ import androidx.test.core.app.ApplicationProvider
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -25,8 +30,10 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowNetworkCapabilities
 import org.robolectric.shadows.ShadowSystemClock
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.IOException
+import java.io.InterruptedIOException
 import java.net.InetSocketAddress
 import java.time.Duration
 import java.time.Instant
@@ -37,7 +44,7 @@ import java.util.concurrent.Executors
 
 /** A Drive on this computer, with two files on a page. */
 private class PretendDrive {
-    class Item(val kind: String, val clip: String, val bytes: ByteArray, val at: Instant, val by: String = "pc")
+    class Item(val kind: String, val clip: String, val bytes: ByteArray, val at: Instant, val by: String = "pc", val name: String = "x")
     class Asked(val what: String, val token: String?, val range: String?)
 
     val files = ConcurrentHashMap<String, Item>()
@@ -46,6 +53,11 @@ private class PretendDrive {
     @Volatile var account = "account-1"
     /** Answers in its own way, if it returns true. */
     @Volatile var instead: (HttpExchange) -> Boolean = { false }
+    val trash = ConcurrentHashMap<String, Item>()
+    /** An upload that isn't finished: its description, the size it will have, and what's there. */
+    @Volatile var unfinished: Triple<JsonObject, Int, ByteArray>? = null
+    /** Hang up after this many bytes of a piece, once. Google keeps whole blocks of 256 KB. */
+    @Volatile var cutAt: Int? = null
     private var clock = Instant.parse("2026-12-23T07:00:00Z")
 
     private val server = HttpServer.create(InetSocketAddress("localhost", 0), 0).apply {
@@ -60,6 +72,12 @@ private class PretendDrive {
     fun put(id: String, kind: String, clip: String, bytes: ByteArray, by: String = "pc") {
         clock = clock.plusSeconds(60)
         files[id] = Item(kind, clip, bytes, clock, by)
+    }
+
+    private fun make(about: JsonObject, bytes: ByteArray, id: String = about["id"]!!.jsonPrimitive.content) {
+        clock = clock.plusSeconds(60)
+        val properties = about["appProperties"]!!.jsonObject.mapValues { it.value.jsonPrimitive.content }
+        files[id] = Item(properties["metal"]!!, properties["clip"].orEmpty(), bytes, clock, properties["by"]!!, about["name"]!!.jsonPrimitive.content)
     }
 
     /** A whole clip, as the PC uploads it. */
@@ -78,18 +96,26 @@ private class PretendDrive {
     }
 
     private fun answer(x: HttpExchange) {
-        val query = x.requestURI.query.orEmpty()
+        val query = x.requestURI.query.orEmpty().replace('+', ' ')
         asked += Asked("${x.requestURI.path}?$query", x.requestHeaders.getFirst("Authorization"), x.requestHeaders.getFirst("Range"))
         if (instead(x)) return
+        if (x.requestURI.path == "/session") return session(x)
         if (x.requestHeaders.getFirst("Authorization") != "Bearer $token") return x.send(401, "{}")
         val id = x.requestURI.path.substringAfter("/files/", "")
         val file = files[id]
+        val method = x.requestHeaders.getFirst("X-HTTP-Method-Override") ?: x.requestMethod
+        if (id == "generateIds") {
+            val count = Regex("count=(\\d+)").find(query)!!.groupValues[1].toInt()
+            return x.send(200, """{"ids":[${(1..count).joinToString { "\"new-${made++}\"" }}]}""")
+        }
+        if (method != "GET") return change(x, method, query, id, file)
         when {
             x.requestURI.path.endsWith("/about") -> x.send(200, """{"user":{"permissionId":"$account","emailAddress":"player@example.com"},
                 "storageQuota":{"limit":"15000","usage":"900"}}""")
             id.isEmpty() -> {
                 val clip = Regex("key='clip' and value='([^']+)'").find(query)?.groupValues?.get(1)
-                val all = files.keys.filter { clip == null || files[it]!!.clip == clip }.sorted()
+                val folder = "value='folder'" in query
+                val all = files.keys.filter { (files[it]!!.kind == "folder") == folder && (clip == null || files[it]!!.clip == clip) }.sorted()
                 val from = Regex("pageToken=(\\d+)").find(query)?.groupValues?.get(1)?.toInt() ?: 0
                 val next = if (from + 2 < all.size) "\"nextPageToken\":\"${from + 2}\"," else ""
                 x.send(200, "{$next\"files\":[${all.drop(from).take(2).joinToString { describe(it) }}]}")
@@ -104,8 +130,63 @@ private class PretendDrive {
         }
     }
 
+    private var made = 1
+
+    private fun change(x: HttpExchange, method: String, query: String, id: String, file: Item?) {
+        val body = x.requestBody.readBytes()
+        fun json(bytes: ByteArray) = Json.parseToJsonElement(bytes.decodeToString()).jsonObject
+        when {
+            "uploadType=resumable" in query -> {
+                val about = json(body)
+                if (about["id"]!!.jsonPrimitive.content in files.keys) return x.send(409, "{}")
+                unfinished = Triple(about, x.requestHeaders.getFirst("X-Upload-Content-Length").toInt(), ByteArray(0))
+                x.responseHeaders.add("Location", "$base/session?upload_id=secret")
+                x.send(200, "")
+            }
+            "uploadType=multipart" in query -> {
+                val edge = x.requestHeaders.getFirst("Content-Type").substringAfter("boundary=")
+                val parts = body.toString(Charsets.ISO_8859_1).split("--$edge").map { it.substringAfter("\r\n\r\n").removeSuffix("\r\n").toByteArray(Charsets.ISO_8859_1) }
+                val about = json(parts[1])
+                if (method == "POST" && about["id"]!!.jsonPrimitive.content in files.keys) return x.send(409, "{}")
+                if (method == "POST") make(about, parts[2]) else make(about, parts[2], id)
+                x.send(200, "{}")
+            }
+            method == "POST" -> {
+                make(json(body), ByteArray(0), "the-folder")
+                x.send(200, """{"id":"the-folder"}""")
+            }
+            file == null -> x.send(404, "{}")
+            method == "DELETE" -> { files.remove(id); x.sendResponseHeaders(204, -1) }
+            else -> {
+                val change = json(body)
+                if (change["trashed"] != null) trash[id] = files.remove(id)!!
+                change["appProperties"]?.jsonObject?.get("by")?.let { files[id] = Item(file.kind, file.clip, file.bytes, file.at, it.jsonPrimitive.content, file.name) }
+                x.send(200, "{}")
+            }
+        }
+    }
+
+    /** A piece of an upload, which needs no token. */
+    private fun session(x: HttpExchange) {
+        val (about, size, there) = unfinished ?: return x.send(404, "{}")
+        val range = x.requestHeaders.getFirst("Content-Range").removePrefix("bytes ").substringBefore("/")
+        if (range != "*") assertEquals("goes on where it stopped", there.size, range.substringBefore("-").toInt())
+        val cut = cutAt.takeIf { range != "*" }
+        var now = there + if (cut == null) x.requestBody.readBytes() else x.requestBody.readNBytes(cut)
+        if (now.size < size) now = now.copyOf(now.size / 262_144 * 262_144)
+        unfinished = Triple(about, size, now)
+        if (cut != null) { cutAt = null; return }
+        if (now.size == size) {
+            unfinished = null
+            make(about, now)
+            return x.send(200, "{}")
+        }
+        if (now.isNotEmpty()) x.responseHeaders.add("Range", "bytes=0-${now.size - 1}")
+        x.sendResponseHeaders(308, -1)
+    }
+
     private fun describe(id: String) = files[id]!!.let {
-        """{"id":"$id","name":"$id.x","size":"${it.bytes.size}","md5Checksum":"${md5(it.bytes)}","createdTime":"${it.at}",
+        """{"id":"$id","name":"${it.name}","size":"${it.bytes.size}","md5Checksum":"${md5(it.bytes)}","createdTime":"${it.at}",
             "modifiedTime":"${it.at}","trashed":false,"appProperties":{"metal":"${it.kind}","by":"${it.by}","clip":"${it.clip}"}}"""
     }
 }
@@ -177,7 +258,7 @@ class DriveStoreTest {
         drive.clip("b", "Second")
         drive.put("video-c", "clip", "c", ByteArray(5))
         drive.put("lonely", "details", "d", ByteArray(5))
-        drive.put("note", "clip", "e", ByteArray(5), by = "phone")
+        drive.put("note", "change", "e", ByteArray(5), by = "phone")
         drive.put("older", "picture", "a", ByteArray(5))
         val store = signedIn()
 
@@ -208,6 +289,67 @@ class DriveStoreTest {
         wait("a problem") { later.state.value.problem != null }
         assertEquals("There's no internet connection.", later.state.value.problem)
         assertEquals(3, later.state.value.clips.size)
+    }
+
+    @Test fun makes_changes_and_deletes_files() {
+        val api = DriveApi(drive.base) { "token-1" }
+        assertEquals("the-folder", api.folder())
+        assertEquals("the-folder", api.folder())
+        assertEquals(1, drive.files.size)
+        val (id) = api.newIds(2)
+        val about = NewFile(id, "Ace é.json", "application/json", mapOf("metal" to "change", "by" to "phone"), "the-folder")
+        api.putSmall(about, "first é".toByteArray())
+        api.putSmall(about.copy(name = "New"), "second\r\n".toByteArray())
+        assertEquals("second\r\n", api.read(id).decodeToString())
+        val there = api.list().single()
+        assertEquals("New", there.name)
+        // One that isn't about a clip is in the list too.
+        assertEquals(mapOf("metal" to "change", "by" to "phone", "clip" to ""), there.appProperties)
+        api.setProperties(id, mapOf("by" to "pc"))
+        assertEquals("pc", api.list().single().appProperties["by"])
+
+        api.trash(id)
+        api.trash(id)
+        assertTrue(id in drive.trash.keys && id !in drive.files.keys)
+        api.putSmall(about, ByteArray(1))
+        api.delete(id)
+        api.delete(id)
+        assertEquals(setOf("the-folder"), drive.files.keys.toSet())
+    }
+
+    @Test fun a_broken_upload_goes_on_and_is_identical() {
+        val api = DriveApi(drive.base) { "token-1" }
+        val video = ByteArray(5_000_000) { (it * 7 + it / 256).toByte() }
+        val about = NewFile("v", "a.mp4", "video/mp4", mapOf("metal" to "clip", "by" to "phone", "clip" to "a"), "f")
+        fun from(at: Long) = ByteArrayInputStream(video, at.toInt(), video.size - at.toInt())
+        val address = api.startUpload(about, video.size.toLong())
+        // The user stops it in the second piece.
+        assertThrows(InterruptedIOException::class.java) {
+            api.upload(address, 5_000_000, ::from) { if (it > 2_200_000) throw InterruptedIOException() }
+        }
+        wait("the first piece") { drive.unfinished!!.third.size == 2_097_152 }
+        // Then the line breaks.
+        drive.cutAt = 600_000
+        assertThrows(IOException::class.java) { api.upload(address, 5_000_000, ::from) {} }
+        assertEquals(2_097_152 + 524_288, drive.unfinished!!.third.size)
+        val progress = mutableListOf<Long>()
+        api.upload(address, 5_000_000, ::from) { progress += it }
+        assertEquals(2_621_440L, progress.first())
+        assertEquals(5_000_000L, progress.last())
+        assertArrayEquals(video, drive.files["v"]!!.bytes)
+
+        assertEquals(409, assertThrows(DriveError::class.java) { api.startUpload(about, 5) }.status)
+        assertEquals(404, assertThrows(DriveError::class.java) { api.upload(address, 5_000_000, ::from) {} }.status)
+        drive.instead = { x -> x.send(403, """{"error":{"errors":[{"reason":"storageQuotaExceeded"}]}}"""); true }
+        val full = assertThrows(DriveError::class.java) { api.startUpload(about, 5) }
+        assertEquals(FULL to "Google Drive is full.", full.status to full.message)
+    }
+
+    @Test fun clips_that_a_phone_made_are_in_the_list() {
+        drive.clip("a")
+        drive.put("video-b", "clip", "b", ByteArray(5), by = "phone")
+        drive.details("b", "From the phone", null)
+        assertEquals("From the phone", signedIn().clip("b").details!!.title)
     }
 
     @Test fun the_newest_of_two_counts() {
@@ -511,6 +653,120 @@ class DriveStoreTest {
         drive.stop()
         val offline = assertThrows(IOException::class.java) { runBlocking { store.latest(bare) } }
         assertEquals("There's no internet connection.", offline.message)
+    }
+
+    private fun video(name: String, bytes: ByteArray): NewVideo {
+        val file = File(context.filesDir, "$name.mp4").apply { writeBytes(bytes) }
+        return NewVideo(
+            Uri.fromFile(file).toString(), "Triple / $name", "Mobile Legends", listOf("ranked"), "2026-12-29T20:00:00Z", 38.0, 1600, 720,
+            tracks = listOf(Track("mix", 0)), id = name,
+        )
+    }
+    private fun DriveStore.waits(id: String, what: UploadState) =
+        try { wait("$what") { state.value.uploads.find { it.id == id }?.state == what } }
+        catch (e: AssertionError) { throw AssertionError("${e.message}, not ${state.value.uploads}") }
+
+    @Test fun uploads_a_video_once() {
+        val store = signedIn()
+        val bytes = ByteArray(3_000_000) { (it * 7).toByte() }
+        store.upload(video("p1", bytes))
+        wait("the clip") { store.state.value.clips.isNotEmpty() && store.state.value.uploads.isEmpty() }
+        val clip = store.clip("p1")
+        assertEquals("Triple / p1", clip.heading)
+        assertEquals("Triple _ p1.mp4", clip.fileName)
+        assertEquals(listOf("ranked"), clip.tags)
+        assertNull(notShareable(clip))
+        assertArrayEquals(bytes, drive.files[clip.videoId]!!.bytes)
+        assertTrue(drive.files.values.all { it.by == "phone" })
+        // The details are there first, because the PC starts as soon as it sees the video.
+        assertTrue(drive.files.values.single { it.kind == "details" }.at < drive.files[clip.videoId]!!.at)
+
+        // Again, also after the clip was taken over by the PC.
+        store.upload(video("p1", bytes))
+        store.again()
+        assertEquals(1, store.state.value.clips.size)
+        assertEquals(1, drive.files.values.count { it.kind == "clip" })
+        assertFalse(File(folder, "uploads.json").exists())
+        assertTrue(File(context.filesDir, "p1.mp4").exists())
+    }
+
+    @Test fun an_upload_waits_for_wifi_and_goes_on_after_a_restart() {
+        val store = signedIn()
+        wifi(false)
+        val bytes = ByteArray(5_000_000) { (it * 7).toByte() }
+        store.upload(video("p1", bytes))
+        store.waits("p1", UploadState.Waiting("Waiting for Wi-Fi"))
+        val job = context.getSystemService(JobScheduler::class.java).allPendingJobs.single()
+        assertTrue(job.isPersisted)
+        assertEquals(0, drive.files.size)
+
+        // Wi-Fi is there, and lost again in the second piece.
+        wifi(true)
+        drive.cutAt = null
+        drive.instead = { x ->
+            if (x.requestURI.path == "/session" && x.requestHeaders.getFirst("Content-Range").startsWith("bytes 2097152-")) wifi(false)
+            false
+        }
+        store.refresh()
+        wait("a break") { drive.unfinished?.third?.size == 2_097_152 && store.state.value.uploads.single().state is UploadState.Waiting }
+        drive.instead = { false }
+        wifi(true)
+
+        val next = open()
+        wait("the clip") { next.state.value.clips.any { it.id == "p1" } && next.state.value.uploads.isEmpty() }
+        assertArrayEquals(bytes, drive.files[next.clip("p1").videoId]!!.bytes)
+        assertEquals(1, drive.count("uploadType=resumable"))
+    }
+
+    @Test fun a_lost_answer_does_not_make_a_second_video() {
+        val store = signedIn()
+        // It arrives, but the phone doesn't hear it.
+        var lost = false
+        drive.instead = { x ->
+            if (!lost && x.requestURI.path.startsWith("/drive/v3/files/new-") && x.requestMethod == "GET") { lost = true; x.send(500, "{}"); true } else false
+        }
+        store.upload(video("p1", ByteArray(1000) { 5 }))
+        store.waits("p1", UploadState.Waiting("Waiting for Google Drive"))
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(31))
+        runBlocking { assertFalse(store.finishUploads()) }
+        assertEquals(1, drive.files.values.count { it.kind == "clip" })
+        assertEquals(listOf("p1"), store.state.value.clips.map { it.id })
+    }
+
+    @Test fun an_upload_that_needs_the_user_holds_up_no_other() {
+        val store = signedIn()
+        val gone = video("gone", ByteArray(10))
+        File(context.filesDir, "gone.mp4").delete()
+        store.upload(gone)
+        store.waits("gone", UploadState.Failed("This video isn't on this phone anymore, or Metal TV can't open it."))
+        store.upload(video("p1", ByteArray(10)))
+        wait("the other") { store.state.value.clips.any { it.id == "p1" } }
+
+        drive.instead = { x -> ("uploadType=resumable" in x.requestURI.query.orEmpty()).also { if (it) { x.requestBody.readBytes(); x.send(403, """{"reason":"storageQuotaExceeded"}""") } } }
+        store.upload(video("p2", ByteArray(10)))
+        store.waits("p2", UploadState.Failed("Google Drive is full. Make room there, then try again."))
+        assertEquals(setOf("p1"), store.state.value.clips.map { it.id }.toSet())
+        drive.instead = { false }
+        store.retryUpload("p2")
+        wait("the retry") { store.state.value.clips.any { it.id == "p2" } }
+
+        store.cancelUpload("gone")
+        wait("an empty list") { store.state.value.uploads.isEmpty() }
+    }
+
+    @Test fun a_canceled_upload_leaves_nothing() {
+        val store = signedIn()
+        val held = CountDownLatch(1)
+        drive.instead = { x -> if (x.requestURI.path == "/session") held.await(); false }
+        store.upload(video("p1", ByteArray(3_000_000)))
+        wait("the start") { drive.count("/session") > 0 }
+        store.cancelUpload("p1")
+        wait("canceling") { store.state.value.uploads.isEmpty() }
+        held.countDown()
+        wait("deleting") { drive.files.values.all { it.kind == "folder" } }
+        Thread.sleep(200)
+        assertTrue(drive.files.values.none { it.kind == "clip" })
+        assertEquals(emptyList<Clip>(), store.state.value.clips)
     }
 
     private fun play(store: DriveStore, uri: Uri, from: Long = 0): ByteArray {

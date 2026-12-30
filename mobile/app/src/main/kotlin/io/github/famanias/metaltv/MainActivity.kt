@@ -21,7 +21,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 class App : Application() {
     // Lazy, because the recorder's process has an App too, and needs none of this.
-    private val clips by lazy { PhoneClipStore(this, DriveStore(this)) }
+    val drive by lazy { DriveStore(this) }
+    private val clips by lazy { PhoneClipStore(this, drive) }
     val store: ClipStore get() = clips
     val recorder by lazy { PhoneRecorder(this, clips::reload) }
 

@@ -68,6 +68,32 @@ class PhoneClipStoreTest {
         assertFalse(folder.video("mine").exists())
     }
 
+    @Test fun `it goes to Drive once there's an account, and only once`() {
+        drive.state.value = StoreState(Account.None())
+        record("mine")
+        val store = PhoneClipStore(context, drive)
+        store.with("mine")
+        Thread.sleep(200)
+        assertEquals(0, drive.calls.count { it.startsWith("upload") })
+
+        drive.state.value = StoreState(Account.Connected("player@example.com"))
+        waitFor { drive.calls.any { it.startsWith("upload") } }
+        // It arrives, and is deleted on the PC later.
+        drive.state.update { it.copy(clips = listOf(sampleClip(sampleDetails("mine", "Phone Clip", "Mobile Legends")))) }
+        waitFor { folder.list().single().sent }
+        val before = drive.calls.count { it.startsWith("upload") }
+        drive.state.update { it.copy(clips = emptyList()) }
+        store.wait { state -> state.clips.any { it.onlyHere } }
+        store.reload()
+        Thread.sleep(300)
+        assertEquals(before, drive.calls.count { it.startsWith("upload") })
+    }
+
+    private fun waitFor(what: () -> Boolean) {
+        val end = System.nanoTime() + 5_000_000_000
+        while (!what()) { assertTrue("Waited too long", System.nanoTime() < end); Thread.sleep(20) }
+    }
+
     @Test fun `removing downloads never takes the only copy`() {
         record("mine")
         val store = PhoneClipStore(context, drive)
@@ -78,7 +104,7 @@ class PhoneClipStoreTest {
         Thread.sleep(300)
         assertTrue(folder.video("mine").exists())
         assertEquals("mine", store.with("mine").id)
-        assertEquals(listOf("remove all"), drive.calls)
+        assertEquals(listOf("remove all"), drive.calls.filterNot { it.startsWith("upload") })
     }
 
     @Test fun `details change here, and deleting deletes`() {

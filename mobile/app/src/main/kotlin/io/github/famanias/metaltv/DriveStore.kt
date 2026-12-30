@@ -86,7 +86,7 @@ private class Found(val id: String, val video: RemoteFile, val details: RemoteFi
 
         /** Newest first. A video without a size and an MD5 isn't complete. */
         fun join(files: List<RemoteFile>): List<Found> = files
-            .filter { it.appProperties["by"] == "pc" && !it.trashed && SAFE.matches(it.id) && SAFE.matches(it.appProperties["clip"].orEmpty()) }
+            .filter { it.appProperties["by"] in setOf("pc", "phone") && !it.trashed && SAFE.matches(it.id) && SAFE.matches(it.appProperties["clip"].orEmpty()) }
             .groupBy { it.appProperties["clip"]!! }
             .mapNotNull { (id, all) ->
                 val kinds = all.groupBy { it.appProperties["metal"] }
@@ -151,6 +151,7 @@ class DriveStore(
         } else {
             begin(kept, refreshing = false, wifiOnly)
             session?.tidy()
+            session?.uploadNow()
         }
     }
 
@@ -162,7 +163,7 @@ class DriveStore(
         session = new
         state.update {
             if (session !== new) it // disconnected meanwhile
-            else StoreState(Account.Connected(kept.email), kept.clips.map { it.clip }, refreshing, null, kept.space, downloads, wifiOnly, it.pictures + 1)
+            else StoreState(Account.Connected(kept.email), kept.clips.map { it.clip }, refreshing, null, kept.space, downloads, wifiOnly, it.pictures + 1, uploads = new.uploads.shown)
         }
     }
 
@@ -246,6 +247,7 @@ class DriveStore(
     override fun refresh(byHand: Boolean) {
         scope.launch {
             loading.join()
+            session?.uploadNow()
             session?.refresh(byHand)
         }
     }
@@ -253,6 +255,7 @@ class DriveStore(
     override fun setWifiOnly(on: Boolean) {
         state.update { it.copy(wifiOnly = on) }
         settings.edit { putBoolean("wifiOnly", on) }
+        session?.uploadNow()
     }
 
     override fun download(clip: Clip) { session?.download(clip) }
@@ -291,13 +294,29 @@ class DriveStore(
     override fun renameBookmark(clip: Clip, atMs: Long, label: String) {}
     override fun removeBookmark(clip: Clip, atMs: Long) {}
 
-    /** @throws DriveError if a download has to wait for a better connection. */
-    private fun checkNetwork() {
+    private enum class Net { None, OnlyMetered, Good }
+
+    private fun net(): Net {
         val network = context.getSystemService(ConnectivityManager::class.java)
-        val can = network.getNetworkCapabilities(network.activeNetwork) ?: throw DriveError("There's no internet connection.")
-        if (state.value.wifiOnly && !can.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)) {
-            throw DriveError("Downloads wait for Wi-Fi. Connect to it, or turn off \"Download only on Wi-Fi\" in Settings.")
-        }
+        val can = network.getNetworkCapabilities(network.activeNetwork) ?: return Net.None
+        return if (state.value.wifiOnly && !can.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)) Net.OnlyMetered else Net.Good
+    }
+
+    /** @throws DriveError if a download has to wait for a better connection. */
+    private fun checkNetwork() = when (net()) {
+        Net.None -> throw DriveError("There's no internet connection.")
+        Net.OnlyMetered -> throw DriveError("Downloads wait for Wi-Fi. Connect to it, or turn off \"Download only on Wi-Fi\" in Settings.")
+        Net.Good -> {}
+    }
+
+    override fun upload(video: NewVideo) { session?.upload(video) }
+    override fun cancelUpload(id: String) { session?.cancelUpload(id) }
+    override fun retryUpload(id: String) { session?.run { scope.launch { uploads.retry(id); uploadNow() } } }
+
+    /** For the time that the app is closed. True if something is left that has to wait. */
+    suspend fun finishUploads(): Boolean {
+        loading.join()
+        return session?.uploads?.run() ?: false
     }
 
     /** One account, from signing in to signing out. */
@@ -316,6 +335,53 @@ class DriveStore(
         private val few = Dispatchers.IO.limitedParallelism(4)
         private val jobs = HashMap<String, Job>()
         private val turn = Mutex()
+
+        val uploads: Uploads = Uploads(
+            context, File(folder, "uploads.json"), api,
+            waitFor = {
+                when (net()) {
+                    Net.None -> "Waiting for internet"
+                    Net.OnlyMetered -> "Waiting for Wi-Fi"
+                    Net.Good -> null
+                }
+            },
+            write = { file, bytes -> synchronized(this@DriveStore) { if (session === this) file.writeWhole(bytes) } },
+            onChange = ::showUploads,
+            onDone = ::uploaded,
+        )
+
+        private fun showUploads() = show { it.copy(uploads = uploads.shown) }
+
+        fun upload(video: NewVideo) {
+            scope.launch {
+                if (kept.clips.any { it.clip.id == video.id }) return@launch
+                uploads.add(video)
+                uploadNow()
+            }
+        }
+
+        fun cancelUpload(id: String) {
+            scope.launch {
+                // Without a video, the PC takes no notice of any that stay.
+                for (file in uploads.cancel(id)) try { api.delete(file) } catch (_: IOException) { }
+            }
+        }
+
+        /** Also leaves it to Android to go on when the app is closed. */
+        fun uploadNow() {
+            UploadJob.plan(context, uploads.left, state.value.wifiOnly)
+            if (uploads.left) scope.launch { uploads.run() }
+        }
+
+        private fun uploaded(id: String, ids: List<String>, remove: () -> Unit) {
+            // A search can miss a file for a moment.
+            val files = api.list(id).toMutableList()
+            for (file in ids) if (files.none { it.id == file }) api.file(file)?.let(files::add)
+            val found = Found.join(files).find { it.id == id } ?: throw DriveError("The upload can't be found on Google Drive yet.")
+            val new = withPicture(if (found.details == null) found.known(null)!! else read(found))
+            commit { now -> now.copy(clips = now.clips.filter { it.clip.id != id } + new) }
+            remove()
+        }
 
         private fun show(change: (StoreState) -> StoreState) = state.update { if (session === this) change(it) else it }
 
@@ -386,7 +452,9 @@ class DriveStore(
                 val gone = now.clips.filter { it.clip.id !in ready && (downloads[it.clip.id] ?: Download.Failed("")) !is Download.Failed }
                 now.copy(
                     email = about.email, used = about.space.used, limit = about.space.limit,
-                    clips = found.mapNotNull { quicker[it.id] ?: placed(it.id) } + gone.map { it.copy(gone = true) },
+                    clips = found.mapNotNull { quicker[it.id] ?: placed(it.id) } + gone.map { it.copy(gone = true) } +
+                        // Uploaded from here since the list was asked for.
+                        quicker.values.filter { it.clip.id !in ready && it.clip.id !in before },
                 )
             }
             show { it.copy(account = Account.Connected(about.email)) }

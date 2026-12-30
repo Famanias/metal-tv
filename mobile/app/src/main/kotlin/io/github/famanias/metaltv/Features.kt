@@ -10,7 +10,7 @@ enum class Feature(private val ready: Boolean) {
     Import(false),
     /** Making a new video of a clip and sending it anywhere. Without it, Share sends the file as it is. */
     Export(false),
-    Record(false),
+    Record(true),
     Edit(false),
     Join(false),
     Montage(false),

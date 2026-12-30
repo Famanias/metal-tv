@@ -18,7 +18,8 @@ import java.io.IOException
 
 /**
  * The clips on [drive] together with those recorded on this phone. One that is on Drive too is
- * shown once, with what Drive says about it, and counts as downloaded.
+ * shown once, with what Drive says about it, and counts as downloaded. While there's an account,
+ * clips from here go to Drive by themselves, once each.
  */
 class PhoneClipStore(
     context: Context,
@@ -34,7 +35,58 @@ class PhoneClipStore(
     override val state: StateFlow<StoreState> =
         combine(drive.state, here, ::together).stateIn(scope, SharingStarted.Eagerly, drive.state.value)
 
-    init { reload() }
+    init {
+        reload()
+        scope.launch { drive.state.collect { turn.withLock { send() } } }
+    }
+
+    /** Hands clips to Drive that were never there, and remembers which ones arrived. */
+    private fun send() {
+        val there = drive.state.value
+        val arrived = there.clips.associateBy { it.id }
+        val going = there.uploads.map { it.id }.toSet()
+        for (clip in here.value.clips.values) {
+            val id = clip.details.id
+            val now = arrived[id]
+            if (clip.sent) continue
+            if (now != null) {
+                if (!markSent(clip)) continue
+                // It may have been changed on its way, and an upload has no note, favorite or bookmarks.
+                val mine = clip.details
+                val theirs = now.details ?: continue
+                if (mine.title != theirs.title || mine.tags != theirs.tags || mine.note != theirs.note || mine.favorite != theirs.favorite) {
+                    drive.edit(now, mine.title, mine.tags, mine.note, mine.favorite)
+                }
+                mine.bookmarks.filter { it !in theirs.bookmarks }.forEach { drive.addBookmark(now, it.atMs, it.label) }
+            } else if (there.account is Account.Connected && id !in going) drive.upload(
+                NewVideo(
+                    uri = Uri.fromFile(folder.video(id)).toString(), title = clip.details.title, game = clip.details.game, tags = clip.details.tags,
+                    createdAt = clip.details.createdAt, durationSecs = clip.details.durationSecs, width = clip.details.width,
+                    height = clip.details.height, fps = clip.fps, tracks = clip.details.tracks,
+                    picture = folder.picture(id).takeIf { it.exists() }?.let { Uri.fromFile(it).toString() }, id = id,
+                ),
+            )
+        }
+    }
+
+    /** False if the phone is too full to remember it. Then it's tried again. */
+    private fun markSent(clip: PhoneClip): Boolean = try {
+        folder.write(clip.copy(sent = true))
+        here.value = here.value.let { it.copy(clips = it.clips + (clip.details.id to clip.copy(sent = true))) }
+        true
+    } catch (_: IOException) {
+        false
+    }
+
+    /** The clip stays on this phone, and isn't sent by itself anymore. */
+    override fun cancelUpload(id: String) {
+        scope.launch {
+            turn.withLock {
+                here.value.clips[id]?.let(::markSent)
+                drive.cancelUpload(id)
+            }
+        }
+    }
 
     private fun together(there: StoreState, here: Here): StoreState {
         if (here.clips.isEmpty()) return there.copy(pictures = there.pictures + here.changes)
@@ -59,6 +111,7 @@ class PhoneClipStore(
             turn.withLock {
                 look()
                 for (clip in here.value.clips.values) if (folder.makePicture(clip)) look()
+                send()
             }
         }
     }
@@ -105,7 +158,10 @@ class PhoneClipStore(
         if (clips.isEmpty()) return
         scope.launch {
             turn.withLock {
-                clips.forEach { folder.delete(it.id) }
+                for (clip in clips) {
+                    if (clip.onlyHere) drive.cancelUpload(clip.id)
+                    folder.delete(clip.id)
+                }
                 look()
             }
         }

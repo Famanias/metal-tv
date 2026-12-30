@@ -73,7 +73,7 @@ fun SettingsScreen(store: ClipStore, state: StoreState, onConnect: () -> Unit, o
             }
             Column(Modifier.fillMaxWidth().padding(bottom = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(
-                    "Recording, clipping and editing are in Metal TV on your PC.\nVersion ${appVersion()}",
+                    "PC games are recorded and edited with Metal TV on your PC.\nVersion ${appVersion()}",
                     style = Metal.Small, textAlign = TextAlign.Center,
                 )
                 PrivacyLink()
