@@ -119,6 +119,12 @@ class DriveApi(
 
     fun media(id: String) = mediaAddress(base, id)
 
+    /** The links for a clip. They're in no other list, so that nobody takes them for clips. */
+    fun links(clip: String): List<RemoteFile> {
+        val query = encode("appProperties has { key='link' and value='$clip' } and trashed=false")
+        return json("$files?q=$query&orderBy=createdTime desc&pageSize=100&fields=${encode("files($FILE)")}".replace(" ", "+"), FilePage.serializer()).files
+    }
+
     /** For files to make. */
     fun newIds(count: Int): List<String> =
         json("$files/generateIds?count=$count&space=drive&fields=ids", Ids.serializer()).ids

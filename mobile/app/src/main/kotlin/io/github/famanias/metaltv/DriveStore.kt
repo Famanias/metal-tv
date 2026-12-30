@@ -433,8 +433,9 @@ class DriveStore(
             }
         }
 
-        /** The video goes first: once it's gone, the PC leaves the others alone. */
+        /** Links to the clip stop working at once. Of the rest, the video goes first: once it's gone, the PC leaves the others alone. */
         private fun trash(clip: String) {
+            api.links(clip).filter { it.appProperties["link"] == clip }.forEach { api.delete(it.id) }
             val old = kept.clips.find { it.clip.id == clip }
             val parts = listOf("clip", "details", "picture")
             val found = api.list(clip).filter { it.appProperties["clip"] == clip && it.appProperties["metal"] in parts }.sortedBy { parts.indexOf(it.appProperties["metal"]) }.map { it.id }

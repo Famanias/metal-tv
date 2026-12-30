@@ -44,7 +44,7 @@ import java.util.concurrent.Executors
 
 /** A Drive on this computer, with two files on a page. */
 internal class PretendDrive {
-    class Item(val kind: String, val clip: String, val bytes: ByteArray, val at: Instant, val by: String = "pc", val name: String = "x")
+    class Item(val kind: String, val clip: String, val bytes: ByteArray, val at: Instant, val by: String = "pc", val name: String = "x", val link: String = "")
     class Asked(val what: String, val token: String?, val range: String?)
 
     val files = ConcurrentHashMap<String, Item>()
@@ -115,9 +115,11 @@ internal class PretendDrive {
             x.requestURI.path.endsWith("/about") -> x.send(200, """{"user":{"permissionId":"$account","emailAddress":"player@example.com"},
                 "storageQuota":{"limit":"15000","usage":"900"}}""")
             id.isEmpty() -> {
+                val link = Regex("key='link' and value='([^']+)'").find(query)?.groupValues?.get(1)
                 val clip = Regex("key='clip' and value='([^']+)'").find(query)?.groupValues?.get(1)
                 val folder = "value='folder'" in query
-                val all = files.keys.filter { (files[it]!!.kind == "folder") == folder && (clip == null || files[it]!!.clip == clip) }.sorted()
+                val all = files.keys.filter { (files[it]!!.kind == "folder") == folder && (clip == null || files[it]!!.clip == clip) }
+                    .filter { (files[it]!!.kind == "link") == (link != null) && (link == null || files[it]!!.link == link) }.sorted()
                 val from = Regex("pageToken=(\\d+)").find(query)?.groupValues?.get(1)?.toInt() ?: 0
                 val next = if (from + 2 < all.size) "\"nextPageToken\":\"${from + 2}\"," else ""
                 x.send(200, "{$next\"files\":[${all.drop(from).take(2).joinToString { describe(it) }}]}")
@@ -189,7 +191,7 @@ internal class PretendDrive {
 
     private fun describe(id: String) = files[id]!!.let {
         """{"id":"$id","name":"${it.name}","size":"${it.bytes.size}","md5Checksum":"${md5(it.bytes)}","createdTime":"${it.at}",
-            "modifiedTime":"${it.at}","trashed":false,"appProperties":{"metal":"${it.kind}","by":"${it.by}","clip":"${it.clip}"}}"""
+            "modifiedTime":"${it.at}","trashed":false,"appProperties":{"metal":"${it.kind}","by":"${it.by}","clip":"${it.clip}"${if (it.link == "") "" else ",\"link\":\"${it.link}\""}}}"""
     }
 }
 
@@ -451,9 +453,11 @@ class DriveStoreTest {
         store.download(store.clip("a"))
         store.end("a")
         val file = store.video(store.clip("a"))!!
+        for (id in listOf("a", "b")) drive.files["link-$id"] = PretendDrive.Item("link", "", ByteArray(3), Instant.now(), "link", link = id)
         store.delete(listOf(store.clip("a")), alsoFromPc = true)
         assertEquals(listOf("b"), store.state.value.clips.map { it.id })
         wait("the trash") { drive.trash.keys == setOf("video-a", "details-a", "picture-a") }
+        assertEquals("its public link doesn't work anymore", setOf("link-b"), drive.files.keys.filter { it.startsWith("link") }.toSet())
         assertEquals(DeleteFrom.DriveAndPc, changes().single().delete)
         val order = drive.asked.map { it.what }
         assertTrue(order.indexOfFirst { "multipart" in it } < order.indexOfFirst { it.startsWith("/drive/v3/files/video-a?fields") })
