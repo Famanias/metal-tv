@@ -755,3 +755,27 @@ Use your slowest phone, and clips that are on both the phone and the PC.
 - [ ] **M3. Edited on both**
   1. Turn on flight mode, trim a clip on the phone and save it. Then trim it in another way on the PC. Turn flight mode off.
   - **Expect:** the PC's edit stays, and the phone shows it after a refresh.
+
+## N. Auto montage and stats
+
+You need clips with kills on Google Drive, uploaded by this version of Metal TV, and a few with a tag.
+
+- [ ] **N1. Auto montage**
+  1. On the phone, tap **+**, then **Auto montage**. Choose a game, an album and a period, and go through the lengths.
+  - **Expect:** the picked clips change with it. The biggest multi-kills come first, and nothing is in it twice.
+  2. Tap **Make Montage**.
+  - **Expect:** the clips download if they have to, and the editor opens with short parts around the kills. It's about as long as you chose, or shorter if there aren't enough clips.
+  3. Hide a part of one of these clips on the PC first, and cut a kill out of another. Make the montage again after a minute.
+  - **Expect:** the hidden part is covered, and the kill that you cut out isn't in it.
+  4. Change something, go through it to the end and save it to the phone.
+  - **Expect:** the video is as in the preview.
+
+- [ ] **N2. Stats**
+  1. Tap the stats icon in the library, and choose a game. On the PC, choose the same game and **Clips**.
+  - **Expect:** for the weeks shown, the phone counts the same clips as the PC, if all of them are on Google Drive.
+  2. Tap **Timeline**, open a clip and go back.
+  - **Expect:** all clips by day, also sessions and exports. You're back at the same place with the same game.
+
+- [ ] **N3. Map in Counter-Strike 2**
+  1. Turn on automatic clips for Counter-Strike 2 and restart the game. Save a clip in a match, and one in the main menu a few minutes later.
+  - **Expect:** the first has the map beside the game's name in the clip's details, on the PC and on the phone, and searching for the map finds it. The second has none.

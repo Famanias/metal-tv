@@ -411,6 +411,37 @@ class NewScreensTest {
         compose.onNodeWithText("Make Montage").assertIsNotEnabled()
     }
 
+    @Test fun a_montage_opens_in_the_editor() {
+        app()
+        tapIcon("New")
+        tap("Auto montage")
+        tap("This month"); tap("Any time")
+        tap("All Games"); compose.onAllNodesWithText("VALORANT").onLast().performClick()
+        compose.onNodeWithText("2 clips").assertExists()
+        shot("16-app")
+        tap("Make Montage")
+        compose.onNodeWithText("Edit clip").assertIsDisplayed()
+        tapIcon("Back")
+        // What was chosen is still there.
+        compose.onNodeWithText("Any time").assertIsDisplayed()
+        compose.onNodeWithText("2 clips").assertExists()
+    }
+
+    @Test fun stats_and_timeline_follow_the_chosen_game() {
+        app()
+        tapIcon("Stats")
+        shot("17-app")
+        compose.onNodeWithText("Final Ring Wipe").assertDoesNotExist()
+        tap("Timeline")
+        tap("All Games"); compose.onAllNodesWithText("Apex Legends").onLast().performClick()
+        compose.onNodeWithText("Ascent 1v4 Clutch").assertDoesNotExist()
+        tap("Final Ring Wipe")
+        tapIcon("Back")
+        // Back at the same tab, with the same game.
+        compose.onNodeWithText("Final Ring Wipe").assertIsDisplayed()
+        compose.onNodeWithText("Ascent 1v4 Clutch").assertDoesNotExist()
+    }
+
     @Test fun shows_stats() {
         val from = LocalDate.of(2026, 11, 23)
         val state = StatsState(

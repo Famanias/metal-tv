@@ -236,3 +236,28 @@ fn the_smallest_multi_kill_chosen_in_0_4_7_becomes_the_choices_of_each_game() {
     let games = toml::from_str::<AppConfig>(one).unwrap().auto_clip.games;
     assert!(!games.cs2.on && games.rivals.kills == [2, 3, 4, 5, 6, 7]);
 }
+
+#[test]
+fn a_clip_gets_the_last_map_it_shows() {
+    let named = |name: &str| map_in(&json!({"provider": {"appid": 730}, "map": {"name": name}}));
+    assert_eq!(map_in(&cs2("", "competitive", 0, 0)).as_deref(), Some("Mirage"));
+    assert_eq!(named("de_dust2").as_deref(), Some("Dust II"));
+    assert_eq!(named("cs_office").as_deref(), Some("Office"));
+    assert_eq!(named("workshop/3070284539/de_old_town").as_deref(), Some("Old Town"));
+    assert_eq!(named("de_"), None);
+    assert_eq!(map_in(&json!({"provider": {"appid": 730}})), None, "the main menu");
+    assert_eq!(map_in(&json!({"provider": {"appid": 570}, "map": {"name": "start"}})), None, "Dota 2");
+
+    let start = Instant::now();
+    let mut maps = Maps::default();
+    assert_eq!(maps.between(start, start + secs(10)), None);
+    for (at, map) in [(100, Some("Nuke")), (150, Some("Nuke")), (200, None), (300, Some("Mirage"))] {
+        maps.set(start + secs(at), map.map(str::to_string));
+    }
+    let between = |from, to| maps.between(start + secs(from), start + secs(to)).map(str::to_string);
+    assert_eq!(between(0, 50), None);
+    assert_eq!(between(180, 210).as_deref(), Some("Nuke"), "saved just after the match");
+    assert_eq!(between(210, 290), None);
+    assert_eq!(between(150, 310).as_deref(), Some("Mirage"));
+    assert_eq!(between(500, 510).as_deref(), Some("Mirage"), "still going on");
+}

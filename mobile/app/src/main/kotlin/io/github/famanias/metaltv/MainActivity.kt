@@ -106,8 +106,9 @@ fun MetalApp(store: ClipStore, features: Set<Feature> = Feature.here, onConnect:
                     is Place.Edit -> if (clip != null) EditRoute(store, clip, back)
                     is Place.NewVideo -> NewVideoRoute(store, place.cuts, back)
                     is Place.Join -> JoinRoute(store, state, find(place.clips), { places.go(Place.NewVideo(it.flatMap(::cutsOf))) }, back)
-                    Place.Montage -> MontageRoute(store, state, back)
-                    Place.Stats -> StatsRoute(store, state, { places.go(Place.Watch(it.id)) }, back)
+                    // Both keep what's chosen while something else is open over them.
+                    Place.Montage -> kept.SaveableStateProvider("montage") { MontageRoute(store, state, { places.go(Place.NewVideo(it)) }, back) }
+                    Place.Stats -> kept.SaveableStateProvider("stats") { StatsRoute(store, state, { places.go(Place.Watch(it.id)) }, back) }
                 }
                 // Deleted meanwhile, here or on the PC.
                 if (clip == null && (place is Place.Watch || place is Place.Details || place is Place.Edit)) LaunchedEffect(place) { places.back() }

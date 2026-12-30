@@ -26,6 +26,7 @@ class ClipTest {
         assertEquals(Volume("mic", 0f, true), details.edit.volumes.single())
         assertEquals(listOf(1.0, 9.5), details.edit.trim)
         assertEquals(Kind.Clip, details.kind)
+        assertEquals("from before it was added", "", details.map)
         assertEquals(Kind.Export, readDetails(json.replace("\"id\"", "\"kind\":\"export\",\"id\"")).first!!.kind)
     }
 
@@ -57,6 +58,9 @@ class ClipTest {
         val now = ZonedDateTime.of(2026, 12, 23, 15, 42, 0, 0, ZoneOffset.UTC)
         assertEquals("Ascent 1v4 Clutch", clip.heading)
         assertEquals("VALORANT • Today 07:34", clip.subline(now))
+        val mirage = clip.copy(details = readDetails(json.replace("\"id\"", "\"map\":\"Mirage\",\"id\"")).first)
+        assertEquals("VALORANT • Mirage • Today 07:34", mirage.subline(now))
+        assertEquals(listOf(mirage), filterClips(listOf(clip, mirage), Filters("mirage clutch")))
         val auto = clip.copy(details = clip.details!!.copy(title = "VALORANT_2026-12-23_07-34-00"))
         assertEquals("VALORANT", auto.heading)
         assertEquals("Today 07:34", auto.subline(now))

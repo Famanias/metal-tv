@@ -19,6 +19,7 @@ fn details_name_clips_by_id_and_say_when_an_edit_cannot_be_read() {
         let clip = ClipMetadata {
             id: id.into(),
             title: "Ace".into(),
+            map: "Mirage".into(),
             file_path: dir.path().join(format!("{id}.mp4")),
             events: vec![event("bookmark"), event("kill")],
             ..ClipMetadata::default()
@@ -43,6 +44,7 @@ fn details_name_clips_by_id_and_say_when_an_edit_cannot_be_read() {
     assert_eq!(parts, [Some("clip"), Some("joined"), None]);
     assert_eq!(details.bookmarks, [event("bookmark")]);
     assert_eq!(details.events, clip.events, "kills as well");
+    assert_eq!(details.map, "Mirage");
     assert!(!details.edit_unreadable);
     let json = serde_json::to_string(&details).unwrap();
     let folder = dir.path().file_name().unwrap().to_str().unwrap();
@@ -67,6 +69,7 @@ fn details_say_what_kind_of_clip_it_is() {
     let read = |json| serde_json::from_value::<ClipDetails>(json).unwrap().kind;
     assert_eq!(read(details.clone()), Some(ClipKind::Export));
     details.as_object_mut().unwrap().remove("kind");
+    details.as_object_mut().unwrap().remove("map");
     assert_eq!(read(details), None, "from before it was added");
 }
 

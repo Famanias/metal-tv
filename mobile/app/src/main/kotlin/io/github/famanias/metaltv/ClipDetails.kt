@@ -36,6 +36,8 @@ data class ClipDetails(
     val kind: Kind = Kind.Clip,
     /** Bookmarks, kills and steals, sorted by time. An older Metal TV only sends [bookmarks]. */
     @SerialName("events") val moments: List<Moment> = emptyList(),
+    /** As its players say it: `Mirage`. Empty if the game doesn't tell the PC, or an older Metal TV didn't ask. */
+    val map: String = "",
 ) {
     init {
         Instant.parse(createdAt) // or it can't be sorted

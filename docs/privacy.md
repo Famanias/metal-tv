@@ -23,7 +23,7 @@ You sign in with Google so the app can show the clips that Metal TV on your PC u
 
 **What it uses, and why**
 
-- **Your clips on Google Drive:** the videos, preview pictures and details such as title, game, tags, notes, favorites, bookmarks, kills and other moments, and edits. It uses these to show, play, download, share, organize and delete your clips.
+- **Your clips on Google Drive:** the videos, preview pictures and details such as title, game, map, tags, notes, favorites, bookmarks, kills and other moments, and edits. It uses these to show, play, download, share, organize and delete your clips.
 - **Videos you import:** the app only sees the ones you pick. It uploads them to your Google Drive with a preview picture and the title, game and tags you enter. Metal TV on your PC then downloads them into its library.
 - **What you change on the phone:** a new title, tags, albums, note, favorite, bookmark or edit (cuts, crop, volumes and hidden areas), and which clips you delete. Each change is saved as a small file in the **Metal TV** folder on your Google Drive. Metal TV on your PC makes the same change in its library and then deletes that file. The app only changes or deletes something on your Drive when you ask it to.
 - **Your Google account's email address and ID:** to show which account is connected and to keep accounts apart.
@@ -49,7 +49,7 @@ Recordings, clips, settings and everything the app works out about them stay on 
 
 The app only uses the internet for:
 
-- **Google Drive, if you connect it.** New clips upload to your own Drive by themselves, with their details, such as title, tags, notes, bookmarks and kills, and a preview picture. You can choose to upload only the videos, or only favorites, and you can add other videos yourself. The video on Drive is the original, so it still has the parts you hid or muted. The app uses your email address, account ID and Drive storage in the same way as the phone app. It also looks on your Drive for changes you made on your phone and makes them on this PC. If you chose "Also delete from my PC" on the phone, it moves that clip to the Recycle Bin.
+- **Google Drive, if you connect it.** New clips upload to your own Drive by themselves, with their details, such as title, game, map, tags, notes, bookmarks and kills, and a preview picture. You can choose to upload only the videos, or only favorites, and you can add other videos yourself. The video on Drive is the original, so it still has the parts you hid or muted. The app uses your email address, account ID and Drive storage in the same way as the phone app. It also looks on your Drive for changes you made on your phone and makes them on this PC. If you chose "Also delete from my PC" on the phone, it moves that clip to the Recycle Bin.
 - **Sharing, if you set it up.** Clips go to the Discord channel, storage or server you chose. New clips go to Discord by themselves only if you turn that on.
 - **Updates.** The app asks GitHub once a day for a new version. GitHub sees your IP address, as any website does. You can turn this off in Settings.
 

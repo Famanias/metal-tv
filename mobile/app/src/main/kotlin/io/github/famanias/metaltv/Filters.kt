@@ -36,7 +36,7 @@ fun filterClips(clips: List<Clip>, filters: Filters): List<Clip> {
             (clip.favorite || !filters.favorites) && run {
                 // Every word has to be somewhere, so "valorant clutch" finds a game and a tag.
                 val title = clip.details?.title ?: clip.heading
-                val text = (listOf(title, clip.game, clip.details?.note.orEmpty()) + clip.tags).joinToString("\n").lowercase()
+                val text = (listOf(title, clip.game, clip.details?.map.orEmpty(), clip.details?.note.orEmpty()) + clip.tags).joinToString("\n").lowercase()
                 words.all { it in text }
             }
     }

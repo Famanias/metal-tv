@@ -161,6 +161,7 @@ pub fn show_details(
         let game = if FsLibraryStore::is_auto_title(&clip.title) { "" } else { &clip.game };
         for text in [
             game.to_owned(),
+            clip.map.clone(),
             format_when(clip.created_at, chrono::Local::now()),
             format!("{}p, {} fps", clip.height, clip.fps),
             format_bytes(clip.size_bytes),
