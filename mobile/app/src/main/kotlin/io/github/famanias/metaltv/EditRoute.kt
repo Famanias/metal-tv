@@ -3,6 +3,7 @@ package io.github.famanias.metaltv
 import android.content.Context
 import android.net.Uri
 import android.view.TextureView
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -14,6 +15,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -22,16 +24,18 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.LifecycleStartEffect
+import java.io.File
+import java.io.IOException
+import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
-import java.io.File
-import java.io.IOException
-import java.util.UUID
 
 /** All that the editor needs, on this phone. */
 class Gathered(val project: Project, val clips: List<Clip>, val sources: Map<String, EditSource>)
@@ -114,20 +118,25 @@ class EditTools(
     val preview: ((Map<String, EditSource>) -> EditPreview)? = null,
 )
 
-/** Changes the edit saved with [clip]. */
+/** Changes the edit saved with [clip]. [onSaved] is once the clip has it, or its player would start with the old one. */
 @Composable
-fun EditRoute(store: ClipStore, clip: Clip, onBack: () -> Unit, tools: EditTools = EditTools()) =
-    Editing(store, listOf(clip.id), { all -> projectOf(all.first { it.id == clip.id }, all) }, tools, onBack) { project, clips, _ ->
+fun EditRoute(store: ClipStore, clip: Clip, onBack: () -> Unit, tools: EditTools = EditTools(), onSaved: () -> Unit = onBack) =
+    Editing(store, listOf(clip.id), { all -> projectOf(all.first { it.id == clip.id }, all) }, tools, onBack, onSaved = onSaved) { project, clips, _ ->
         val now = clips.first { it.id == clip.id }
-        store.saveEdit(now, project.toEdit(now))
-        onBack()
+        val edit = project.toEdit(now)
+        fun here() = store.state.value.clips.find { it.id == clip.id }?.details?.edit
+        val old = here()
+        store.saveEdit(now, edit)
+        val there = old == null || edit.keeping(old) == old ||
+            withTimeoutOrNull(5_000) { store.state.first { here() != old } } != null
+        if (there) null else "The edit couldn't be saved. Check that there's enough room on this phone."
     }
 
 /** Makes a new video of [cuts]. Nothing is saved with the clips they're from. */
 @Composable
 fun NewVideoRoute(store: ClipStore, cuts: List<Cut>, onBack: () -> Unit, tools: EditTools = EditTools()) {
     var sharing by remember { mutableStateOf<ShareWhat.NewVideo?>(null) }
-    Editing(store, cuts.map { it.clip }, { all -> newVideo(cuts, all) }, tools, onBack, paused = sharing != null) { project, clips, name -> sharing = ShareWhat.NewVideo(name, project, titleOf(project, clips)) }
+    Editing(store, cuts.map { it.clip }, { all -> newVideo(cuts, all) }, tools, onBack, paused = sharing != null) { project, clips, name -> sharing = ShareWhat.NewVideo(name, project, titleOf(project, clips)); null }
     sharing?.let { ShareRoute(store, it) { sharing = null } }
 }
 
@@ -141,7 +150,9 @@ fun titleOf(project: Project, clips: List<Clip>): String {
 @Composable
 private fun Editing(
     store: ClipStore, clips: List<String>, make: (List<Clip>) -> Project, tools: EditTools, onBack: () -> Unit,
-    paused: Boolean = false, onSave: (Project, List<Clip>, name: String) -> Unit,
+    paused: Boolean = false, onSaved: () -> Unit = {},
+    /** Says why it didn't work, or null. */
+    onSave: suspend (Project, List<Clip>, name: String) -> String?,
 ) {
     val context = LocalContext.current
     val session = rememberSaveable(saver = Session.Saver) { Session(null, UUID.randomUUID().toString()) }
@@ -168,17 +179,32 @@ private fun Editing(
                 ProgressLine(work.fraction)
             }
         }
-        else -> Ready(here, tools, session, onBack, paused) { onSave(it, here.clips, session.name) }
+        else -> Ready(here, tools, session, onBack, paused, onSaved) { onSave(it, here.clips, session.name) }
     }
 }
 
 @Composable
-private fun Ready(here: Gathered, tools: EditTools, session: Session, onBack: () -> Unit, paused: Boolean, onSave: (Project) -> Unit) = key(here) {
+private fun Ready(here: Gathered, tools: EditTools, session: Session, onBack: () -> Unit, paused: Boolean, onSaved: () -> Unit, onSave: suspend (Project) -> String?) = key(here) {
     val context = LocalContext.current
     val scope: CoroutineScope = rememberCoroutineScope()
     val preview = remember { tools.preview?.invoke(here.sources) ?: EditPlayer(context.applicationContext, here.sources, scope) }
-    val editor = remember { Editor(here.project, here.clips, preview, onSave, onBack).also { session.editor = it } }
     val player = preview as? EditPlayer
+    // The next screen may start a player at once, and this one's decoders have to be free by then.
+    fun leave(to: () -> Unit) { player?.stop(); to() }
+    val save by rememberUpdatedState(onSave)
+    val editor = remember {
+        lateinit var made: Editor
+        made = Editor(here.project, here.clips, preview, { project ->
+            made.saving()
+            scope.launch {
+                val problem = save(project)
+                made.saved(problem)
+                if (problem == null) leave(onSaved)
+            }
+        }) { leave(onBack) }
+        made.also { session.editor = it }
+    }
+    BackHandler(onBack = editor::close)
     if (player != null) {
         DisposableEffect(player) {
             player.onChange = editor::follow

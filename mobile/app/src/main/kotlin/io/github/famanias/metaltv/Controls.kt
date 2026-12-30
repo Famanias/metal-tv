@@ -1,6 +1,10 @@
 package io.github.famanias.metaltv
 
 import androidx.annotation.DrawableRes
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -26,6 +30,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -66,9 +71,12 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalAccessibilityManager
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
@@ -79,6 +87,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.io.File
+import kotlinx.coroutines.delay
 
 // ---- Pages ----
 
@@ -398,4 +407,31 @@ fun ProgressLine(fraction: Float?, modifier: Modifier = Modifier) {
     val line = modifier.fillMaxWidth().height(4.dp).clip(CircleShape)
     if (fraction == null) LinearProgressIndicator(line, Metal.Amber, Metal.BorderStrong, gapSize = 0.dp)
     else LinearProgressIndicator({ fraction }, line, Metal.Amber, Metal.BorderStrong, gapSize = 0.dp, drawStopIndicator = {})
+}
+
+/** Something that was done, for [SaidBar]. Not a data class: the same words can be said again. */
+class Said(val what: String)
+
+/** Says for a moment that something was done, over the screen that comes next. Taps go through it. */
+@Composable
+fun SaidBar(said: Said, modifier: Modifier = Modifier, onGone: () -> Unit) {
+    val time = LocalAccessibilityManager.current?.calculateRecommendedTimeoutMillis(3_000, containsIcons = true, containsText = true) ?: 3_000
+    val shown = remember(said) { MutableTransitionState(false) }
+    LaunchedEffect(said) {
+        shown.targetState = true
+        delay(time)
+        shown.targetState = false
+        delay(400)
+        onGone()
+    }
+    AnimatedVisibility(shown, modifier.safeDrawingPadding().padding(Metal.Margin), fadeIn(), fadeOut()) {
+        Row(
+            Modifier.background(Metal.Control, RoundedCornerShape(Metal.Radius)).border(1.dp, Metal.BorderStrong, RoundedCornerShape(Metal.Radius))
+                .padding(horizontal = 14.dp, vertical = 11.dp).semantics { liveRegion = LiveRegionMode.Polite },
+            Arrangement.spacedBy(9.dp), Alignment.CenterVertically,
+        ) {
+            MetalIcon(R.drawable.ic_check, null, Metal.Amber, 20.dp)
+            Text(said.what, style = Metal.Body)
+        }
+    }
 }

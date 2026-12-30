@@ -19,6 +19,8 @@ class SamplePlayer(private val durationMs: Long = 120_000, private val size: Vid
     /** Every video it was given, with where it started. */
     val loaded = mutableListOf<Pair<MediaItem, Long>>()
     var released = false
+    /** Loads forever. */
+    var stalls = false
     var video: TextureView? = null
     private var play = false
     private var at = 0L
@@ -60,7 +62,7 @@ class SamplePlayer(private val durationMs: Long = 120_000, private val size: Vid
         return done()
     }
 
-    override fun handlePrepare(): ListenableFuture<*> { phase = STATE_READY; error = null; return done() }
+    override fun handlePrepare(): ListenableFuture<*> { phase = if (stalls) STATE_BUFFERING else STATE_READY; error = null; return done() }
     override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> { play = playWhenReady; return done() }
     override fun handleSeek(mediaItemIndex: Int, positionMs: Long, seekCommand: Int): ListenableFuture<*> {
         at = positionMs

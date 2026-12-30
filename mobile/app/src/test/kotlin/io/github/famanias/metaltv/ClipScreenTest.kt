@@ -294,12 +294,11 @@ class ClipScreenTest {
         tap("Forward 10 seconds")
         assertEquals(1 to 4_000L, player.currentMediaItemIndex to player.currentPosition)
         // Changed on the PC meanwhile.
-        val before = player
-        player = SamplePlayer()
         update(ascent.copy(details = ascent.details.copy(edit = sampleEdit(trim = listOf(1.0, 26.0)))))
         says("00:00 / 00:25")
-        assertTrue(before.released)
-        assertEquals(2, made)
+        // Another player beside this one could be one too many for the phone.
+        assertFalse(player.released)
+        assertEquals(1, made)
     }
 
     @Test fun downloads_and_removes() {
@@ -416,5 +415,26 @@ class ClipScreenTest {
         open(baron)
         compose.onNodeWithText("Share").performScrollTo().performClick()
         compose.shot("clip-small-refused")
+    }
+
+    @Test fun a_downloaded_video_that_does_not_start_gets_another_player_and_then_a_sentence() {
+        val made = mutableListOf<SamplePlayer>()
+        lateinit var playback: Playback
+        compose.mainClock.autoAdvance = false
+        compose.setContent { playback = rememberPlayback({ SamplePlayer().also { new -> made += new; new.stalls = true } }, android.net.Uri.parse("file:///a.mp4"), 60_000) }
+        fun wait(ms: Long) = repeat((ms / 100).toInt()) {
+            org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(100))
+            compose.mainClock.advanceTimeBy(100)
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            compose.waitForIdle()
+        }
+        wait(3_000)
+        assertEquals(1, made.size)
+        wait(10_000)
+        assertEquals(listOf(true, false), made.map { it.released })
+        assertEquals("The video couldn't be played.", playback.problem)
+        playback.retry(android.net.Uri.parse("file:///a.mp4"))
+        org.robolectric.shadows.ShadowLooper.idleMainLooper()
+        assertEquals(null, playback.problem)
     }
 }

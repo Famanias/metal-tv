@@ -14,7 +14,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -45,6 +49,7 @@ fun MetalApp(store: ClipStore, features: Set<Feature> = Feature.here, onConnect:
     val places = rememberPlaces()
     val kept = rememberSaveableStateHolder()
     val pickVideos = rememberVideoPicker { places.go(Place.Import(it)) }
+    var said by remember { mutableStateOf<Said?>(null) }
     fun find(ids: List<String>) = ids.mapNotNull { id -> state.clips.find { it.id == id } }
 
     Box(Modifier.fillMaxSize().background(Metal.Canvas)) {
@@ -83,7 +88,7 @@ fun MetalApp(store: ClipStore, features: Set<Feature> = Feature.here, onConnect:
                     is Place.Album -> AlbumRoute(store, state, place, back)
                     is Place.Import -> ImportRoute(store, state, place.videos, back)
                     Place.Record -> {}
-                    is Place.Edit -> if (clip != null) EditRoute(store, clip, back)
+                    is Place.Edit -> if (clip != null) EditRoute(store, clip, back, onSaved = { said = Said("Edit saved"); back() })
                     is Place.NewVideo -> NewVideoRoute(store, place.cuts, back)
                     is Place.Join -> JoinRoute(store, state, find(place.clips), { places.go(Place.NewVideo(it.flatMap(::cutsOf))) }, back)
                     Place.Montage -> MontageRoute(store, state, back)
@@ -110,5 +115,6 @@ fun MetalApp(store: ClipStore, features: Set<Feature> = Feature.here, onConnect:
                 )
             }
         }
+        said?.let { SaidBar(it, Modifier.align(Alignment.BottomCenter)) { said = null } }
     }
 }
