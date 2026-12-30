@@ -39,7 +39,8 @@ class PlayerTest {
 
     @Test fun a_tap_close_to_a_bookmark_means_the_bookmark() {
         val marks = listOf(Bookmark(75_000), Bookmark(78_000), Bookmark(500_000))
-        fun at(x: Float, marks: List<Bookmark>, ms: Long = 120_000) = bookmarkAt(x, 1200f, 48f, ms, marks)?.atMs
+        fun at(x: Float, marks: List<Bookmark>, ms: Long = 120_000) =
+            markAt(x, 1200f, 48f, ms, markMoments(marks.map { Moment(it.atMs, "bookmark") }, ms, 1200f, 10f))?.atMs
         assertEquals(75_000L, at(710f, marks))
         assertEquals(78_000L, at(770f, marks))
         assertNull(at(600f, marks))

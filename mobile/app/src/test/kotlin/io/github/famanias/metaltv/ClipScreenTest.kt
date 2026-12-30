@@ -300,7 +300,7 @@ class ClipScreenTest {
     /** Gone from Drive, and then its download is removed too. */
     @Test fun closes_by_itself_when_the_clip_is_gone() {
         store.set(ascent, Download.Done(1))
-        compose.show { MetalApp(store) {} }
+        compose.show { MetalApp(store, emptySet()) {} }
         compose.onNodeWithText(ascent.heading).performClick()
         compose.waitForIdle()
         compose.onNodeWithText("Downloaded").performClick()

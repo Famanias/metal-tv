@@ -67,13 +67,21 @@ fun MetalApp(store: ClipStore, features: Set<Feature> = Feature.here, onConnect:
                 }
                 when (place) {
                     Place.Settings -> SettingsScreen(store, state, onConnect, back)
-                    is Place.Watch -> if (clip != null) kept.SaveableStateProvider("watch ${clip.id}") { ClipScreen(store, state, clip, back) }
+                    is Place.Watch -> if (clip != null) kept.SaveableStateProvider("watch ${clip.id}") { ClipScreen(
+                            store, state, clip, back,
+                            ClipActions(
+                                onDetails = if (Feature.Manage in features) ({ places.go(Place.Details(clip.id)) }) else null,
+                                onAlbum = if (Feature.Manage in features) ({ places.go(it) }) else null,
+                                onEdit = if (Feature.Edit in features) ({ places.go(Place.Edit(listOf(clip.id))) }) else null,
+                                share = if (Feature.Export in features) ({ close -> ShareRoute(store, clip, close) }) else null,
+                            ),
+                        ) }
                     is Place.Details -> if (clip != null) DetailsRoute(store, state, clip, back)
                     is Place.Album -> AlbumRoute(store, state, place, back)
                     is Place.Import -> ImportRoute(state, back)
                     Place.Record -> {}
                     is Place.Edit -> EditRoute(find(place.clips), back)
-                    is Place.Join -> JoinRoute(store, find(place.clips), { places.go(Place.Edit(it.map(Clip::id))) }, back)
+                    is Place.Join -> JoinRoute(store, state, find(place.clips), { places.go(Place.Edit(it.map(Clip::id))) }, back)
                     Place.Montage -> MontageRoute(store, state, back)
                     Place.Stats -> StatsRoute(store, state, { places.go(Place.Watch(it.id)) }, back)
                 }
@@ -82,7 +90,18 @@ fun MetalApp(store: ClipStore, features: Set<Feature> = Feature.here, onConnect:
             }
             // Keeps the place in the list, the search and the filters.
             else -> kept.SaveableStateProvider("library") {
-                LibraryScreen(store, state, onConnect, onOpen = { places.go(Place.Watch(it.id)) }, onSettings = { places.go(Place.Settings) })
+                fun go(feature: Feature, to: Place): (() -> Unit)? = if (feature in features) ({ places.go(to) }) else null
+                LibraryScreen(
+                    store, state, onConnect, { places.go(Place.Watch(it.id)) }, { places.go(Place.Settings) },
+                    LibraryActions(
+                        onStats = go(Feature.Stats, Place.Stats),
+                        onRecord = go(Feature.Record, Place.Record),
+                        onImport = go(Feature.Import, Place.Import(emptyList())),
+                        onJoin = if (Feature.Join in features) ({ clips -> places.go(Place.Join(clips.map { it.id })) }) else null,
+                        onMontage = go(Feature.Montage, Place.Montage),
+                        onAlbum = if (Feature.Manage in features) ({ places.go(it) }) else null,
+                    ),
+                )
             }
         }
     }
