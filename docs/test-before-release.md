@@ -656,3 +656,24 @@ You need an Android phone (Android 8 or newer) and the Google account that's con
   - **Expect:** every button can be read and reached.
   2. Fling through the whole library.
   - **Expect:** it doesn't stutter, and every picture belongs to its clip.
+
+## L. Changing clips on the phone
+
+Use a clip on both the phone and the PC that you can miss, and a second one for the last test.
+
+- [ ] **L1. Changes made while the PC is off**
+  1. Close Metal TV on the PC, also from the icon by the clock.
+  2. On the phone, open the clip. Under the three dots, tap **Edit details**, change the title and tap **Save**. Then put it in a new album, and tap **Add Bookmark**.
+  - **Expect:** the phone shows it all at once, and "Your changes wait for your PC."
+  3. Start Metal TV on the PC and wait two minutes.
+  - **Expect:** the clip has the new title, the album and the bookmark. After pulling down the library on the phone, the line about waiting is gone.
+
+- [ ] **L2. Changes on both sides**
+  1. Turn on flight mode and mark the clip as a favorite on the phone. Rename it on the PC. Then turn flight mode off and pull down the library.
+  - **Expect:** after two minutes, both the phone and the PC show the PC's title and the star.
+
+- [ ] **L3. Delete**
+  1. Delete the first clip on the phone, without **Also delete from my PC**.
+  - **Expect:** it's gone from the phone, and its files are in Google Drive's trash. The PC still has it, and doesn't upload it again.
+  2. Delete the second clip with **Also delete from my PC**.
+  - **Expect:** within two minutes it's gone from the PC's library, and its file is in the Recycle Bin.
