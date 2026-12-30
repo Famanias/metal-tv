@@ -389,7 +389,7 @@ fun PickThumb(clip: Clip, file: File?, width: Int, on: Boolean, modifier: Modifi
     modifier.toggleable(on, role = Role.Checkbox, onValueChange = onPick).semantics { contentDescription = clip.heading }, on,
 ) {
     Tick(on, Modifier.align(Alignment.TopEnd).padding(7.dp))
-    clip.details?.let { DurationPill(it.durationSecs, Modifier.align(Alignment.BottomEnd)) }
+    if (clip.details != null) DurationPill(clip.editedSecs, Modifier.align(Alignment.BottomEnd))
 }
 
 /** How far something is, or with null only that it's still going. */

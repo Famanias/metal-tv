@@ -15,6 +15,42 @@ fun cutsOf(clip: Clip): List<Cut> {
         .filter { it.endMs > it.startMs }.ifEmpty { listOf(Cut(clip.id, 0, length)) }
 }
 
+/** What the clip's own cuts leave of its video, to play here. Empty if that's all of it, or if other clips are in it. */
+fun playedCuts(clip: Clip): List<Cut> =
+    if (clip.details?.edit?.parts.orEmpty().any { it.clip != clip.id }) emptyList()
+    else cutsOf(clip).takeIf { it != listOf(Cut(clip.id, 0, clip.lengthMs)) }.orEmpty()
+
+/** How long the clip is with its edit. */
+val Clip.editedSecs: Double
+    get() = details?.edit?.parts.orEmpty().ifEmpty { null }?.sumOf { it.end - it.start }
+        ?: playedCuts(this).ifEmpty { null }?.sumOf { it.endMs - it.startMs }?.div(1000.0)
+        ?: details?.durationSecs ?: 0.0
+
+/** Where [ms] of the whole video is after [this], or null if it was cut away. */
+fun List<Cut>.shownAt(ms: Long): Long? {
+    if (isEmpty()) return ms
+    var from = 0L
+    for (cut in this) {
+        if (ms in cut.startMs..cut.endMs) return from + ms - cut.startMs
+        from += cut.endMs - cut.startMs
+    }
+    return null
+}
+
+/** Which of these plays at [ms], and where in it. */
+fun List<Cut>.placeOf(ms: Long): Pair<Int, Long> {
+    var left = ms.coerceAtLeast(0)
+    for ((i, cut) in withIndex()) {
+        val length = cut.endMs - cut.startMs
+        if (left < length || i == lastIndex) return i to left.coerceAtMost(length)
+        left -= length
+    }
+    return 0 to left
+}
+
+/** The moment of the whole video that's shown at [ms]. */
+fun List<Cut>.sourceAt(ms: Long): Long = if (isEmpty()) ms else placeOf(ms).let { (i, at) -> this[i].startMs + at }
+
 val Clip.lengthMs: Long get() = (details?.durationSecs ?: 0.0).ms
 
 /** A stretch of [clip]'s own video. */

@@ -272,11 +272,34 @@ class ClipScreenTest {
         val edit = sampleEdit(parts = listOf(Part(null, 0.0, 3.0)), trim = listOf(1.0, 2.0))
         open(ascent.copy(details = ascent.details!!.copy(edit = edit, tracks = listOf(Track("game", 0), Track("mic", 1)))))
         says("The microphone isn't in this clip's sound.")
-        says("This clip is cut. It plays whole here, but not where you share it.")
+        says("This clip has parts of other clips in it. Here it plays whole and without them, but not where you share it.")
         compose.shot("clip-remarks")
-        update(ascent.copy(details = ascent.details.copy(edit = sampleEdit(trim = listOf(1.0, 2.0)))))
-        says("This clip is trimmed. It plays whole here, but not where you share it.")
+        update(ascent.copy(details = ascent.details.copy(edit = sampleEdit(volumes = listOf(Volume("game", 0.5f, false, phone = true))))))
+        says("You changed the sound of this clip.")
         compose.onNodeWithText("The microphone isn't in this clip's sound.").assertDoesNotExist()
+    }
+
+    @Test fun plays_the_clip_as_it_was_edited() {
+        // Two parts of it, with the bookmark at 01:15 in the second, and cropped to its right side.
+        val edit = sampleEdit(parts = listOf(Part(ascent.id, 10.0, 20.0), Part(ascent.id, 70.0, 90.0))).copy(crop = Crop(CropTo.Tall, 1f))
+        open(ascent.copy(details = ascent.details!!.copy(edit = edit)))
+        says("00:00 / 00:30")
+        assertEquals(listOf(10_000L to 20_000L, 70_000L to 90_000L), player.items.map { it.clippingConfiguration.startPositionMs to it.clippingConfiguration.endPositionMs })
+        tap("Pause")
+        compose.runOnIdle { player.seekTo(1, 4_000) }
+        says("00:14 / 00:30")
+        compose.shot("clip-edited")
+        tap("Back 10 seconds")
+        assertEquals(0 to 4_000L, player.currentMediaItemIndex to player.currentPosition)
+        tap("Forward 10 seconds")
+        assertEquals(1 to 4_000L, player.currentMediaItemIndex to player.currentPosition)
+        // Changed on the PC meanwhile.
+        val before = player
+        player = SamplePlayer()
+        update(ascent.copy(details = ascent.details.copy(edit = sampleEdit(trim = listOf(1.0, 26.0)))))
+        says("00:00 / 00:25")
+        assertTrue(before.released)
+        assertEquals(2, made)
     }
 
     @Test fun downloads_and_removes() {

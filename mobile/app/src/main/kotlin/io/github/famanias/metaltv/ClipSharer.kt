@@ -83,7 +83,7 @@ class ClipSharer(
     private val post: (URL, File, String, (Float) -> Unit) -> Unit = { to, video, title, onProgress -> postToDiscord(to, video, title, onProgress = onProgress) },
 ) {
     private val clip = (what as? ShareWhat.Saved)?.clip
-    private var shown by mutableStateOf(ShareState(qualities = listOf(Quality(), Quality(720)), available = ShareTo.entries.filterTo(mutableSetOf(), ::can)))
+    private var shown by mutableStateOf(ShareState(qualities = listOf(Quality(), Quality(1080, 60), Quality(720)), available = ShareTo.entries.filterTo(mutableSetOf(), ::can)))
     var state: ShareState
         get() = shown
         private set(new) {
