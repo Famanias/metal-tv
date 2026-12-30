@@ -48,5 +48,6 @@ fun StartScreen(account: Account, onConnect: () -> Unit) = Column(
             "Use the same Google account as in Metal TV on your PC. Metal TV only sees the files it made.",
             style = Metal.Small, textAlign = TextAlign.Center,
         )
+        PrivacyLink()
     }
 }

@@ -8,6 +8,16 @@ plugins {
 // registered for the test app, in the gradle.properties of your Gradle home.
 val testKeystore = providers.gradleProperty("metaltv.testKeystore").orNull
 
+// The key of public releases. Only the release workflow sets this: see docs/release-android.md.
+val releaseKeystore = providers.environmentVariable("ANDROID_KEYSTORE").orNull
+
+// The only place to change the version. Android and Google Play compare the number made from it.
+val appVersion = "0.1.0"
+val versionNumber = appVersion.split(".").map(String::toInt).let { (major, minor, patch) ->
+    require(minor < 100 && patch < 100) { "The version $appVersion has a part over 99" }
+    major * 10_000 + minor * 100 + patch
+}
+
 android {
     namespace = "io.github.famanias.metaltv"
     compileSdk = 36
@@ -15,8 +25,8 @@ android {
         applicationId = "io.github.famanias.metaltv"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = versionNumber
+        versionName = appVersion
     }
     if (testKeystore != null) {
         signingConfigs.getByName("debug") {
@@ -26,7 +36,18 @@ android {
             keyPassword = "android"
         }
     }
+    if (releaseKeystore != null) {
+        signingConfigs.create("release") {
+            val password = providers.environmentVariable("ANDROID_KEYSTORE_PASSWORD").get()
+            storeFile = file(releaseKeystore)
+            storePassword = password
+            keyAlias = "metaltv"
+            keyPassword = password
+        }
+    }
     buildTypes {
+        // Without the key, a release comes out unsigned, and phones refuse it.
+        release { signingConfig = signingConfigs.findByName("release") }
         debug { applicationIdSuffix = ".test" }
         // To try on a phone: as fast as a release, but signed and named as the test app.
         create("trial") {

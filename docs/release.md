@@ -1,5 +1,7 @@
 # Making a public release
 
+This is about the desktop app. The phone app is in [release-android.md](release-android.md).
+
 Nothing here has run for real yet: no release has been made, and the workflows have never run. Plan for one private trial first (below).
 
 ## Decide first

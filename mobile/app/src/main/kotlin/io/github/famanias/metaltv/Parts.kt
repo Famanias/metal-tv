@@ -25,10 +25,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -50,6 +52,21 @@ fun IconTap(@DrawableRes icon: Int, says: String, tint: Color = Metal.TextSecond
         Modifier.size(48.dp).clip(RoundedCornerShape(24.dp)).clickable(role = Role.Button, onClick = onTap),
         Alignment.Center,
     ) { MetalIcon(icon, says, tint, size) }
+
+const val PRIVACY_POLICY = "https://github.com/Famanias/metal-tv/blob/main/docs/privacy.md"
+
+/** Google Play wants the policy to be found in the app too. */
+@Composable
+fun PrivacyLink() {
+    val browser = LocalUriHandler.current
+    Box(
+        Modifier.heightIn(min = 48.dp).clip(Rounded)
+            // Without a browser there's nothing to open it with.
+            .clickable(role = Role.Button) { runCatching { browser.openUri(PRIVACY_POLICY) } }
+            .padding(horizontal = 12.dp),
+        Alignment.Center,
+    ) { Text("Privacy policy", style = Metal.Small.copy(textDecoration = TextDecoration.Underline)) }
+}
 
 /** [main] is the solid amber one: at most one on a screen. */
 @Composable
