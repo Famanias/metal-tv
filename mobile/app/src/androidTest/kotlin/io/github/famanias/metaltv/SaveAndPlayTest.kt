@@ -91,8 +91,7 @@ class SaveAndPlayTest {
                 tap("Edit")
                 waitFor("editor") { all().firstOrNull { it.says == "Save" } }
                 tap("Play")
-                waitFor("preview") { all().firstOrNull { it.says == "Pause" } }
-                Thread.sleep(700)
+                waitFor("preview") { all().firstOrNull { Regex("00:0[1-9] / .*").matches(it.says) } }
                 tap("Save")
                 watch("00:03")
             }
