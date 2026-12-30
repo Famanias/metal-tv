@@ -15,7 +15,7 @@ You can record games on your phone, with or without Google Drive. Recording only
 - **Your installed games:** the app looks at which games are on your phone to list them with a Play button. This list isn't saved or sent anywhere.
 - **The Clip button:** it floats over other apps, if you allow it. It doesn't read what's in them.
 
-Your recorded clips are saved in the app's private storage.
+Your recorded clips are saved in the app's private storage. While Google Drive is connected, they also upload to it by themselves, and Metal TV on your PC downloads them into its library. You can cancel an upload in the app.
 
 **Your clips from your PC**
 
@@ -36,7 +36,7 @@ The clips you recorded on it and your recorder settings, the list of your clips,
 
 Only over encrypted connections, and only to:
 
-- **Google**, to sign you in, to read your clips, and to upload the videos you import and the links you make.
+- **Google**, to sign you in, to read your clips, and to upload the clips you record, the videos you import and the links you make.
 - **Discord**, if you post a clip there. It gets the video and the clip's title.
 - **The app you share a clip with.** It gets that video, and its own privacy policy applies.
 

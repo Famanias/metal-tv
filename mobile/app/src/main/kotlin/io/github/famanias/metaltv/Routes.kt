@@ -33,9 +33,6 @@ fun AlbumRoute(store: ClipStore, state: StoreState, place: Place.Album, onBack: 
 }
 
 @Composable
-}
-
-@Composable
 fun EditRoute(clips: List<Clip>, onBack: () -> Unit) {
     val editing = remember { SketchEditor(clips, onBack) }
     EditorScreen(editing.state, editing) {}

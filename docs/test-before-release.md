@@ -677,7 +677,7 @@ You need an Android phone (Android 8 or newer) and the Google account that's con
   4. Import another one with Wi-Fi off.
   - **Expect:** it waits for Wi-Fi, and goes on by itself once it's back.
 
-- [ ] **K9. Clip a game**
+- [ ] **K10. Clip a game**
 
   Install a game first, such as Mobile Legends: Bang Bang.
   1. Tap **+**, then **Record a game**. Tap **Play** beside the game, and allow what Android asks for: sound, notifications, and showing over other apps. If it asks what to share, choose the whole screen.
@@ -695,7 +695,7 @@ You need an Android phone (Android 8 or newer) and the Google account that's con
   7. Record again and lock the phone, then unlock it.
   - **Expect:** either it still records, or a notification says that it stopped. It never pretends to record.
 
-- [ ] **K10. The recorder's memory**
+- [ ] **K11. The recorder's memory**
 
   Needs a PC with `adb`, and USB debugging on the phone. The test app is called `io.github.famanias.metaltv.test`.
   1. Start recording at 30 s, 720p and 30 fps. After 2 minutes in a game, run `adb shell dumpsys meminfo io.github.famanias.metaltv.test:recorder`.
@@ -705,7 +705,7 @@ You need an Android phone (Android 8 or newer) and the Google account that's con
   3. Stop the recorder and run it again.
   - **Expect:** `No process found`.
 
-- [ ] **K11. Phone clips on the PC**
+- [ ] **K12. Phone clips on the PC**
   1. Without internet, record a clip. Connect to Wi-Fi and open Metal TV on the phone.
   - **Expect:** the clip goes to Google Drive by itself, and is in the library once, not twice.
   2. Look in Metal TV on your PC a few minutes later.
