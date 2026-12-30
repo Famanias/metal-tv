@@ -93,7 +93,7 @@ class SaveAndPlayTest {
     private fun watch(length: String) {
         waitFor("playing of $length") { all().firstOrNull { Regex("00:0[1-9] / $length").matches(it.says) } }
         val picture = test.uiAutomation.takeScreenshot()
-        val bright = (picture.height / 10 until picture.height / 2 step 20).count { y -> picture.getPixel(picture.width / 3, y).let { Color.red(it) + Color.green(it) + Color.blue(it) } > 200 }
+        val bright = (picture.height / 10 until picture.height / 2 step 20).count { y -> picture.getPixel(picture.width / 2, y).let { Color.red(it) + Color.green(it) + Color.blue(it) } > 200 }
         assertTrue("There's no picture", bright > 3)
     }
 
