@@ -1,19 +1,21 @@
 //! Changes to clips made on the phone. It leaves each as a small file on Drive, and the recorder
 //! applies them to the library. When a detail was changed in both places, the newest change wins.
 
+use crate::edit::{keep_hidden, keep_silent, BlurBox, Crop, EditList, Segment, TrackVolume};
 use crate::models::{ClipMetadata, SessionEvent};
 use crate::tags::{add_tag, same_tag, tidy_tag};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 
 /// Goes up when an older PC would get something wrong. It leaves such a change alone then.
-pub const CHANGE_VERSION: u32 = 1;
+pub const CHANGE_VERSION: u32 = 2;
 pub const MAX_TITLE_CHARS: usize = 200;
 /// Every clip's details are read whenever the library opens, so a note can't be a whole book.
 pub const MAX_NOTE_CHARS: usize = 10_000;
 
-/// When the user last changed each detail: `title`, `note`, `favorite`, `tag:<in lowercase>` and
+/// When the user last changed each detail: `title`, `note`, `favorite`, `edit`, `tag:<in lowercase>` and
 /// `bookmark:<at_ms>`, also for a tag or bookmark that's gone since.
 pub type Changed = BTreeMap<String, DateTime<Utc>>;
 
@@ -40,6 +42,74 @@ pub struct PhoneChange {
     pub remove_bookmarks: Vec<u64>,
     /// The clips were deleted on the phone, which has taken them off Drive.
     pub delete: Option<DeleteFrom>,
+    /// All of it: the newest edit wins as a whole. What this PC hides or mutes stays that way.
+    pub edit: Option<ClipEdit>,
+}
+
+/// `EditList` as it goes to and from the phone, with clip IDs for paths.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ClipEdit {
+    pub parts: Vec<Part>,
+    pub blur: Vec<BlurBox>,
+    pub volumes: Vec<TrackVolume>,
+    pub trim: Option<(f64, f64)>,
+    pub thumbnail_at: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub crop: Option<Crop>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Part {
+    /// `None` if the PC doesn't have that clip any more.
+    pub clip: Option<String>,
+    /// In seconds from the start of that clip.
+    pub start: f64,
+    pub end: f64,
+}
+
+impl ClipEdit {
+    /// Only `false` for something the phone never makes.
+    fn makes_sense(&self) -> bool {
+        let stretch = |start: f64, end: f64| start.is_finite() && end.is_finite() && 0.0 <= start && start < end;
+        self.parts.iter().all(|p| stretch(p.start, p.end))
+            && self.trim.is_none_or(|(start, end)| stretch(start, end))
+            && self.blur.iter().all(|b| {
+                [b.x, b.y, b.w, b.h].iter().all(|v| v.is_finite()) && b.during.is_none_or(|(start, end)| stretch(start, end))
+            })
+            && self.volumes.iter().all(|v| v.gain.is_finite() && v.gain >= 0.0)
+            && self.crop.is_none_or(|c| c.at.is_finite())
+    }
+
+    /// This edit from the phone, for a clip that has `old` now.
+    pub fn keeping(&self, old: &Self) -> Self {
+        Self {
+            blur: keep_hidden(&old.blur, &self.blur),
+            volumes: keep_silent(&old.volumes, &self.volumes),
+            thumbnail_at: old.thumbnail_at,
+            ..self.clone()
+        }
+    }
+
+    /// The same for an edit on this PC. Without a file for every part, the clip keeps the parts it has.
+    pub fn onto(&self, old: &EditList, file: impl Fn(&str) -> Option<PathBuf>) -> EditList {
+        let parts = self.parts.iter().map(|part| {
+            let file = file(part.clip.as_deref()?)?;
+            Some(Segment::new(file, part.start, part.end))
+        });
+        let (segments, trim) = match parts.collect::<Option<Vec<_>>>() {
+            Some(segments) => (segments, self.trim),
+            None => (old.segments.clone(), old.trim),
+        };
+        EditList {
+            segments,
+            trim,
+            blur: keep_hidden(&old.blur, &self.blur),
+            volumes: keep_silent(&old.volumes, &self.volumes),
+            thumbnail_at: old.thumbnail_at,
+            crop: self.crop,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -82,7 +152,17 @@ impl PhoneChange {
             || self.renamed_album.as_ref().is_some_and(|album| tags.iter().any(|t| same_tag(t, album)))
     }
 
-    /// Changes what was last changed before this. Doing it twice changes nothing more. Returns
+    /// The edit in it, unless the clip was edited after this.
+    pub fn newer_edit(&self, changed: &mut Changed) -> Option<&ClipEdit> {
+        let edit = self.edit.as_ref().filter(|edit| edit.makes_sense())?;
+        if changed.get("edit").is_some_and(|last| *last >= self.at) {
+            return None;
+        }
+        changed.insert("edit".into(), self.at);
+        Some(edit)
+    }
+
+    /// Changes what was last changed before this, apart from the edit, which is kept elsewhere. Doing it twice changes nothing more. Returns
     /// whether anything is different now.
     pub fn apply(&self, to: &mut Details) -> bool {
         let at = self.at;

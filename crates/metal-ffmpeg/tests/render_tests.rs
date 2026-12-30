@@ -1,4 +1,4 @@
-use metal_core::edit::{BlurBox, BlurStyle, EditList, FrameShape, Segment, TrackVolume};
+use metal_core::edit::{BlurBox, BlurStyle, Crop, CropShape, EditList, FrameShape, Segment, TrackVolume};
 use metal_core::library::FsLibraryStore;
 use metal_core::models::{AudioTrack, ClipMetadata, EncoderKind, ExportRequest, ExportTarget, TrackKind};
 use metal_core::traits::LibraryStore;
@@ -255,6 +255,7 @@ fn no_exported_frame_shows_what_the_blur_hides() {
                     FrameShape::Original => ((240, 224), (150, 224)),
                     // The picture is 1080x608, 656 down.
                     FrameShape::Vertical => ((405, 656 + 380), (255, 656 + 380)),
+                    FrameShape::Cropped(_) => unreachable!(),
                 };
                 let at = |(x, y): (usize, usize)| frames[30][y * size.0 + x];
                 assert!(at(mid) < 24 && at(out) > 110, "{shape:?}: {} {}", at(mid), at(out));
@@ -421,5 +422,67 @@ fn a_clip_with_only_one_track_can_be_muted_whatever_the_file_calls_it() {
         req.segments.remove(0);
         rig.export(&req).unwrap();
         assert_eq!(rig.beeps_if_any(&req.output_path, 7000), 0);
+    }
+}
+
+#[test]
+fn what_is_hidden_for_a_while_is_hidden_then_and_nowhere_else() {
+    let rig = Rig::new();
+    let clip = rig.clip("secret.mp4", STRIPES, 4, &[]);
+    let timed = BlurBox { during: Some((1.0, 2.0)), phone: true, ..SECRET };
+    // Out of order, so the times must go by the clip and not by the export.
+    let mut req = rig.request(vec![Segment::new(&clip, 1.5, 3.0), Segment::new(&clip, 0.5, 1.5)]);
+    req.tracks.clear();
+    req.blur = vec![timed];
+    let seen = |req: &ExportRequest| -> Vec<bool> {
+        rig.export(req).unwrap();
+        let frames = rig.frames(&req.output_path, (640, 360));
+        frames.iter().map(|f| detail(f, 640, (170, 190, 310, 260)) > 45).collect()
+    };
+    // Whose times they are isn't known: hidden all the time.
+    assert!(seen(&req).iter().all(|seen| !seen));
+
+    EditList { blur: vec![timed], ..EditList::default() }.save(&clip).unwrap();
+    for style in [BlurStyle::Heavy, BlurStyle::Solid] {
+        let timed = BlurBox { style, ..timed };
+        EditList { blur: vec![timed], ..EditList::default() }.save(&clip).unwrap();
+        req.blur = vec![timed];
+        let seen = seen(&req);
+        assert_eq!(seen.len(), 75);
+        for (i, seen) in seen.iter().enumerate() {
+            let at = if i < 45 { 1.5 + i as f64 / 30.0 } else { 0.5 + (i - 45) as f64 / 30.0 };
+            if (1.0..=2.0).contains(&at) {
+                assert!(!seen, "{style:?}: shown at {at}");
+            } else if !(0.9..=2.1).contains(&at) {
+                assert!(seen, "{style:?}: still hidden at {at}");
+            }
+        }
+    }
+
+    // Another clip in the same export has nothing to do with it.
+    let other = rig.clip("other.mp4", STRIPES, 3, &[]);
+    req.segments = vec![Segment::new(&clip, 1.0, 2.0), Segment::new(&other, 1.0, 2.0)];
+    let seen = seen(&req);
+    assert!(seen[..30].iter().all(|s| !s) && seen[33..].iter().all(|s| *s), "{seen:?}");
+}
+
+#[test]
+fn a_cropped_export_has_only_that_part() {
+    let rig = Rig::new();
+    let clip = rig.clip("halves.mp4", "color=s=640x360:r=30,format=yuv420p,geq=lum='if(lt(X,320),40,200)':cb=128:cr=128", 1, &[]);
+    let mut req = rig.request(vec![Segment::new(&clip, 0.0, 1.0)]);
+    req.tracks.clear();
+    for (shape, at, size, lit) in [
+        (CropShape::Tall, 0.0, (202, 360), false),
+        (CropShape::Tall, 1.0, (202, 360), true),
+        (CropShape::Square, 1.0, (360, 360), true),
+    ] {
+        req.frame = FrameShape::Cropped(Crop { shape, at });
+        rig.export(&req).unwrap();
+        let out = probe_media(&rig.paths, &req.output_path).unwrap();
+        assert_eq!((out.width, out.height), (size.0 as u32, size.1 as u32));
+        let frame = &rig.frames(&req.output_path, size)[10];
+        let right = frame[180 * size.0 + size.0 - 10];
+        assert_eq!(right > 120, lit, "{shape:?} {at}: {right}");
     }
 }

@@ -3,7 +3,7 @@
 use chrono::{Duration as Age, Utc};
 use metal_cloud::drive::{About, Drive, DriveError, FileKind, NewFile, PhoneFile, RemoteFile};
 use metal_cloud::state::{CloudClip, CloudState};
-use metal_core::changes::{DeleteFrom, PhoneBookmark, PhoneChange};
+use metal_core::changes::{ClipEdit, DeleteFrom, PhoneBookmark, PhoneChange};
 use metal_core::config::AppConfig;
 use metal_core::edit::{BlurBox, BlurStyle, EditList};
 use metal_core::library::FsLibraryStore;
@@ -1063,6 +1063,38 @@ fn a_change_from_the_phone_arrives_in_the_library_and_on_drive() {
     let calls = rig.calls();
     let place = |what: &str| calls.iter().position(|c| c.starts_with(what)).unwrap();
     assert!(place("details clip") < place("delete change-1"), "or the phone would show the old title: {calls:?}");
+}
+
+#[test]
+fn an_edit_from_the_phone_arrives_and_goes_back_with_the_details() {
+    let mut rig = Rig::new();
+    let path = rig.add("clip", |_| {});
+    let hidden = BlurBox::new(0.1, 0.1, 0.2, 0.2, BlurStyle::Solid);
+    EditList { blur: vec![hidden], ..EditList::default() }.save(&path).unwrap();
+    rig.after(60);
+    let phones = BlurBox { during: Some((1.0, 2.0)), phone: true, ..hidden };
+    let edit = ClipEdit { blur: vec![phones], trim: Some((1.0, 4.0)), ..ClipEdit::default() };
+    rig.phone("change-1", &PhoneChange { edit: Some(edit), ..change(&["clip"]) });
+    rig.after(60);
+    let saved = EditList::load(&path).unwrap();
+    assert_eq!((saved.blur, saved.trim), (vec![hidden, phones], Some((1.0, 4.0))));
+    let details = rig.details("clip");
+    assert_eq!(details["edit"]["trim"][1], 4.0);
+    assert_eq!(details["edit"]["blur"][1]["during"][0], 1.0);
+    assert_eq!(details["edit"]["blur"][1]["phone"], true);
+    assert_eq!(details["edit"]["blur"][0].get("phone"), None);
+    assert!(!rig.has("change-1"));
+
+    // Off this PC, only the details on Drive change. What was hidden here stays hidden.
+    std::fs::remove_file(&path).unwrap();
+    rig.after(60);
+    let edit = ClipEdit { trim: Some((2.0, 3.0)), ..ClipEdit::default() };
+    rig.phone("change-2", &PhoneChange { edit: Some(edit), ..change(&["clip"]) });
+    rig.after(60);
+    let details = rig.details("clip");
+    assert_eq!(details["edit"]["trim"][0], 2.0);
+    assert_eq!(details["edit"]["blur"].as_array().unwrap().len(), 1);
+    assert!(details["picture"].is_null(), "it was made for the other boxes");
 }
 
 #[test]

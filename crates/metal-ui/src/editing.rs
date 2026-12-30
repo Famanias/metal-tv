@@ -193,13 +193,30 @@ impl ViewerState {
     }
 
     /// Puts back a saved edit, with the volumes and the trim it was saved with.
-    pub fn restore(&mut self, edit: EditList) {
+    /// `clips` is the library: joined clips can have tracks this one doesn't.
+    pub fn restore(&mut self, edit: EditList, clips: &[ClipMetadata]) {
         self.frame = edit.crop.map_or(FrameShape::Original, FrameShape::Cropped);
         self.edit = edit;
         for track in &mut self.tracks {
             *track = self.edit.with_volume(*track);
         }
+        let joined: Vec<_> = self.edit.segments.iter().map(|s| s.source.clone()).collect();
+        clips.iter().filter(|c| joined.contains(&c.file_path)).for_each(|other| self.hear(other));
         self.restore_trim();
+    }
+
+    /// Puts another edit in the place of the one that's open, as if the clip was opened again.
+    pub fn take_over(&mut self, clip: &ClipMetadata, edit: EditList, clips: &[ClipMetadata]) {
+        self.tracks = clip.tracks.clone();
+        (self.trim_start_secs, self.trim_end_secs) = (0.0, clip.duration_secs.max(0.2));
+        let at = self.playhead_secs;
+        self.restore(edit.clone(), clips);
+        self.playhead_secs = at;
+        self.undo.clear();
+        self.after_change();
+        self.saved_edit = Some(edit);
+        // Asks for a new one. What it shows may be hidden now.
+        self.thumbnail_of = Some((Vec::new(), None));
     }
 
     fn restore_trim(&mut self) {

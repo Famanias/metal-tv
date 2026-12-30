@@ -159,8 +159,9 @@ impl TrackVolume {
 pub fn keep_silent(old: &[TrackVolume], volumes: &[TrackVolume]) -> Vec<TrackVolume> {
     let locked = |v: &&TrackVolume| v.is_silent() && !v.phone;
     let mut kept: Vec<_> = old.iter().filter(locked).copied().collect();
-    let new = volumes.iter().filter(|v| !old.iter().filter(locked).any(|o| o.kind == v.kind));
-    kept.extend(new);
+    let new = volumes.iter().filter(|v| v.muted || v.gain != 1.0).filter(|v| !old.iter().filter(locked).any(|o| o.kind == v.kind));
+    // The phone muted these, or this PC let go of them meanwhile. Either way the phone can undo it.
+    kept.extend(new.map(|v| TrackVolume { phone: v.is_silent(), ..*v }));
     kept.sort_by_key(|v| v.kind as u8);
     kept
 }

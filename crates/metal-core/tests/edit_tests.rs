@@ -128,3 +128,17 @@ fn a_clip_with_muted_sound_is_never_shareable_and_a_restored_one_neither() {
         assert!(!original_is_shareable(&video));
     }
 }
+
+#[test]
+fn a_crop_keeps_the_chosen_part_of_the_picture() {
+    use metal_core::edit::{Crop, CropShape};
+    let near = |a: (f32, f32, f32, f32), b: [f32; 4]| {
+        assert!([a.0, a.1, a.2, a.3].iter().zip(b).all(|(a, b)| (a - b).abs() < 0.001), "{a:?} {b:?}");
+    };
+    let tall = 81.0 / 256.0;
+    let crop = |shape, at| Crop { shape, at };
+    near(crop(CropShape::Tall, 0.5).area((1920, 1080)), [(1.0 - tall) / 2.0, 0.0, tall, 1.0]);
+    near(crop(CropShape::Tall, 1.0).area((1920, 1080)), [1.0 - tall, 0.0, tall, 1.0]);
+    near(crop(CropShape::Square, 0.0).area((1080, 1920)), [0.0, 0.0, 1.0, 0.5625]);
+    near(crop(CropShape::Square, f32::NAN).area((100, 100)), [0.0, 0.0, 1.0, 1.0]);
+}

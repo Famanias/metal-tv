@@ -1556,3 +1556,29 @@ fn videos_can_be_dropped_on_any_page() {
     let input = RawInput { dropped_files: vec![dropped], ..Default::default() };
     assert_eq!(frame(input), (false, vec!["ace".to_owned()]));
 }
+
+#[test]
+fn an_edit_from_the_phone_shows_in_the_open_clip() {
+    use metal_core::changes::{ClipEdit, Part, PhoneChange};
+    use metal_core::edit::{Crop, CropShape, EditList, FrameShape};
+    let dir = tempdir().unwrap();
+    let (_ctx, mut app) = open_first_clip(dir.path());
+    let clip = app.clips[0].clone();
+    let part = |start, end| Part { clip: Some(clip.id.clone()), start, end };
+    let crop = Crop { shape: CropShape::Tall, at: 1.0 };
+    let edit = ClipEdit { parts: vec![part(0.0, 0.5), part(1.0, 1.5)], crop: Some(crop), ..ClipEdit::default() };
+    let change = PhoneChange { at: chrono::Utc::now(), edit: Some(edit), ..PhoneChange::default() };
+    assert!(app.store.apply_phone_change(&clip.file_path, &change).unwrap());
+    app.refresh_library();
+    let vs = app.viewer.as_ref().unwrap();
+    assert_eq!((vs.edit.segments.len(), vs.frame), (2, FrameShape::Cropped(crop)));
+
+    // Cut on this PC afterwards: that isn't lost when the library is read again.
+    app.viewer.as_mut().unwrap().delete_selected();
+    app.refresh_library();
+    assert_eq!(app.viewer.as_ref().unwrap().edit.segments.len(), 1);
+    app.open_clip_viewer(&clip.id);
+    let saved = EditList::load(&clip.file_path).unwrap();
+    assert_eq!((saved.segments.len(), saved.crop), (1, Some(crop)));
+    assert!(!app.store.apply_phone_change(&clip.file_path, &change).unwrap(), "the PC's is newer");
+}

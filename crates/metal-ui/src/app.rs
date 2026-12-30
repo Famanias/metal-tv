@@ -524,6 +524,14 @@ impl MetalApp {
                 clip.id.clone_from(id);
             }
         }
+        // The pictures of clips that were edited on the phone since the last time are other ones now.
+        let edited: HashMap<&PathBuf, _> =
+            self.clips.iter().map(|c| (&c.file_path, c.changed.get("edit"))).collect();
+        for clip in &clips {
+            if edited.get(&clip.file_path).is_some_and(|before| *before != clip.changed.get("edit")) {
+                self.thumbs.remove(&FsLibraryStore::thumbnail_path_for(&clip.file_path));
+            }
+        }
         tell_copies_apart(&mut clips);
         self.clips = clips;
         self.new_titles = true;
@@ -545,6 +553,7 @@ impl MetalApp {
             self.route = ActiveRoute::Library;
         }
         if matches!(self.route, ActiveRoute::Viewer(_)) {
+            self.follow_edit();
             return;
         }
         let can = |c: &&ClipMetadata| {
@@ -561,6 +570,20 @@ impl MetalApp {
             }
             self.notice = notice;
         }
+    }
+
+    /// Shows what the phone made of the open clip, unless it's being edited here: then the edit that
+    /// is saved last wins.
+    fn follow_edit(&mut self) {
+        let Some(vs) = self.viewer.as_mut().filter(|vs| !vs.edit_failed && vs.drag.is_none()) else { return };
+        let Some(clip) = self.clips.iter().find(|c| c.id == vs.clip_id).cloned() else { return };
+        let Ok(edit) = EditList::load(&clip.file_path) else { return };
+        let kept = vs.saved_edit.as_ref().is_some_and(|saved| *saved == vs.edit_to_save(&clip));
+        if !kept || vs.saved_edit.as_ref() == Some(&edit) {
+            return;
+        }
+        vs.take_over(&clip, edit, &self.clips);
+        self.open_player(&clip);
     }
 
     /// Follows what the library shows. A clip that no longer fits the filter since it was opened
@@ -751,12 +774,7 @@ impl MetalApp {
             let mut viewer = ViewerState::for_clip(&clip);
             match EditList::load(&clip.file_path) {
                 Ok(edit) => {
-                    viewer.restore(edit.clone());
-                    // Joined clips can have tracks this one doesn't.
-                    let joined = edit.segments.iter().map(|s| &s.source);
-                    let joined: Vec<&PathBuf> = joined.collect();
-                    let others = self.clips.iter().filter(|c| joined.contains(&&c.file_path));
-                    others.for_each(|other| viewer.hear(other));
+                    viewer.restore(edit.clone(), &self.clips);
                     viewer.saved_edit = Some(edit);
                 }
                 Err(_) => {
@@ -885,7 +903,7 @@ impl MetalApp {
             let open = self.viewer.as_ref().map(|vs| &vs.clip_id);
             let clip = self.clips.iter().find(|c| Some(&c.id) == open).cloned();
             if let Some((clip, vs)) = clip.zip(self.viewer.as_mut()) {
-                match vs.edit_to_save(&clip).save(&clip.file_path) {
+                match self.store.save_edit(&clip.file_path, &clip.id, &vs.edit_to_save(&clip)) {
                     Ok(()) => vs.edit_failed = false,
                     Err(e) => {
                         self.notice = Some(format!(
@@ -910,7 +928,7 @@ impl MetalApp {
         if current {
             return;
         }
-        let saved = edit.save(&clip.file_path);
+        let saved = self.store.save_edit(&clip.file_path, &clip.id, &edit);
         vs.edit_failed = saved.is_err();
         if let Err(e) = saved {
             vs.status_message = Some(format!("Your edit couldn't be saved: {e}"));

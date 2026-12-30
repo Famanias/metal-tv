@@ -28,7 +28,7 @@ use egui::{
 use metal_core::edit::{BlurBox, BlurPreset, Crop, EditList, FrameShape, Segment};
 use metal_core::models::{AudioTrack, ClipMetadata, EncoderKind, ExportTarget, TrackKind};
 use metal_ffmpeg::animation::{AnimationFormat, MAX_ANIMATION_SECS};
-use metal_ffmpeg::render::fit;
+use metal_ffmpeg::render::{cropped_size, fit};
 use std::collections::HashMap;
 use std::path::PathBuf;
 

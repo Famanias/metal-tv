@@ -10,6 +10,8 @@ use metal_core::library::FsLibraryStore;
 use metal_core::models::ClipMetadata;
 use metal_core::sanitize::sanitize_filename_segment;
 use metal_core::traits::{LibraryStore, StoreError};
+use metal_ffmpeg::job_object::JobObject;
+use metal_ffmpeg::thumbnail::{drop_stale_thumbnail, generate_thumbnail};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -128,12 +130,27 @@ impl Queue {
         let store = FsLibraryStore::new(self.watch.clips_dir.clone());
         match at_normal_priority(|| store.apply_phone_change(&clip.file_path, change)) {
             Ok(changed) => {
+                if changed && change.edit.is_some() {
+                    self.follow_edit(clip);
+                }
                 work.changed |= changed;
                 true
             }
             Err(e) => {
                 at_normal_priority(|| tracing::warn!("Clip {} not changed yet: {e}", clip.id));
                 false
+            }
+        }
+    }
+
+    /// Makes the clip's thumbnail again: something may be hidden now, or shown again.
+    fn follow_edit(&self, clip: &ClipMetadata) {
+        let jpg = FsLibraryStore::thumbnail_path_for(&clip.file_path);
+        drop_stale_thumbnail(&clip.file_path, &jpg);
+        if let (Some(paths), Ok(job)) = (&self.ffmpeg, JobObject::new()) {
+            let at = (clip.duration_secs * 0.1).min(2.0);
+            if let Err(e) = generate_thumbnail(paths, &job, &clip.file_path, &jpg, at) {
+                at_normal_priority(|| tracing::warn!("No thumbnail of clip {} after its edit: {e}", clip.id));
             }
         }
     }

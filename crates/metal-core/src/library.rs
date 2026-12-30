@@ -416,13 +416,48 @@ impl FsLibraryStore {
         Ok(clip)
     }
 
+    /// Saves an edit that was made on this PC, and notes when: one from the phone that's older
+    /// doesn't replace it then.
+    pub fn save_edit(&self, video_path: &Path, id: &str, edit: &EditList) -> std::io::Result<()> {
+        let _one_at_a_time = lock_clips();
+        let before = EditList::load(video_path).ok();
+        edit.save(video_path)?;
+        // The phone doesn't change the moment for the thumbnail.
+        let same = before.is_some_and(|b| EditList { thumbnail_at: edit.thumbnail_at, ..b } == *edit);
+        if !same {
+            // What's hidden is saved by now. Without the note, the worst is that an older edit wins.
+            let _ = self.load_for_change(video_path).and_then(|mut clip| {
+                clip.id = id.to_string();
+                clip.changed.insert("edit".into(), Utc::now());
+                self.save_sidecar(&clip)
+            });
+        }
+        Ok(())
+    }
+
     /// Makes a change from the phone, except for what was changed here later. Returns whether
     /// anything was. The file keeps its name for now: see `ClipMetadata::rename_file`.
     pub fn apply_phone_change(&self, video_path: &Path, change: &PhoneChange) -> Result<bool, StoreError> {
         let _one_at_a_time = lock_clips();
         let mut clip = self.load_for_change(video_path)?;
         let title = clip.title.clone();
-        if !change.apply(&mut clip.details_mut()) {
+        let mut done = change.apply(&mut clip.details_mut());
+        // An edit that can't be read may say what has to stay hidden, so it isn't replaced.
+        if let Ok(old) = EditList::load(video_path) {
+            if let Some(new) = change.newer_edit(&mut clip.changed) {
+                let joined = new.parts.iter().any(|part| part.clip.as_ref() != Some(&clip.id));
+                let others = if joined { self.list_clips()? } else { Vec::new() };
+                let edit = new.onto(&old, |id| match id == clip.id {
+                    true => Some(video_path.to_path_buf()),
+                    false => others.iter().find(|c| c.id == id).map(|c| c.file_path.clone()),
+                });
+                if edit != old {
+                    edit.save(video_path)?;
+                }
+                done = true;
+            }
+        }
+        if !done {
             return Ok(false);
         }
         clip.rename_file |= clip.title != title;

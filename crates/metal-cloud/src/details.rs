@@ -3,7 +3,8 @@
 
 use chrono::{DateTime, Utc};
 use metal_core::changes::{Changed, Details, PhoneChange};
-use metal_core::edit::{BlurBox, Crop, EditList, TrackVolume};
+pub use metal_core::changes::{ClipEdit, Part};
+use metal_core::edit::EditList;
 use metal_core::library::FsLibraryStore;
 use metal_core::models::{AudioTrack, ClipKind, ClipMetadata, SessionEvent};
 use serde::{Deserialize, Serialize};
@@ -49,27 +50,6 @@ pub struct ClipDetails {
     /// ID of the preview picture on Drive. `None` while there's none with everything covered that
     /// the edit hides: an older picture must not be shown then.
     pub picture: Option<String>,
-}
-
-/// `EditList` with clip IDs for paths.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ClipEdit {
-    pub parts: Vec<Part>,
-    pub blur: Vec<BlurBox>,
-    pub volumes: Vec<TrackVolume>,
-    pub trim: Option<(f64, f64)>,
-    pub thumbnail_at: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub crop: Option<Crop>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Part {
-    /// `None` if the PC doesn't have that clip any more.
-    pub clip: Option<String>,
-    /// In seconds from the start of that clip.
-    pub start: f64,
-    pub end: f64,
 }
 
 impl ClipDetails {
@@ -139,6 +119,15 @@ impl ClipDetails {
                 duration_secs: self.duration_secs,
                 changed: &mut changed,
             });
+            // One that can't be read may hide something, so it isn't replaced.
+            let old = self.edit.as_ref().filter(|_| !self.edit_unreadable);
+            if let Some((old, new)) = old.and_then(|old| Some((old, change.newer_edit(&mut changed)?))) {
+                let edit = new.keeping(old);
+                if edit.blur != old.blur {
+                    self.picture = None;
+                }
+                self.edit = Some(edit);
+            }
         }
         self.bookmarks = self.events.iter().filter(|e| e.kind == "bookmark").cloned().collect();
     }

@@ -1,7 +1,8 @@
 use chrono::{DateTime, Duration, Utc};
 use metal_core::changes::{DeleteFrom, PhoneBookmark, PhoneChange};
+use metal_core::edit::{BlurBox, BlurStyle, Crop, CropShape, EditList, Segment, TrackVolume};
 use metal_core::library::FsLibraryStore;
-use metal_core::models::{ClipMetadata, SessionEvent};
+use metal_core::models::{ClipMetadata, SessionEvent, TrackKind};
 use metal_core::traits::LibraryStore;
 use std::path::PathBuf;
 use tempfile::TempDir;
@@ -152,4 +153,101 @@ fn another_spelling_of_an_album_is_kept() {
     };
     assert!(rig.apply(change));
     assert_eq!(rig.saved().tags, ["ace", "RANKED"]);
+}
+
+const HERE: BlurBox = BlurBox::new(0.1, 0.1, 0.2, 0.2, BlurStyle::Solid);
+
+/// An edit as the phone writes it.
+fn phone_edit(at: DateTime<Utc>, parts: &str) -> PhoneChange {
+    let json = format!(
+        r#"{{"version":2,"at":"{}","clips":["clip"],"edit":{{"parts":[{parts}],
+        "blur":[{{"x":0.5,"y":0.5,"w":0.25,"h":0.25,"during":[2.0,4.5],"phone":true}}],
+        "volumes":[{{"kind":"game","gain":1.0,"muted":true,"phone":true}},{{"kind":"mic","gain":2.0,"muted":false,"phone":true}}],
+        "trim":null,"crop":{{"shape":"tall","at":0.25}}}}}}"#,
+        at.to_rfc3339()
+    );
+    PhoneChange::read(json.as_bytes(), Utc::now() + Duration::days(1)).unwrap()
+}
+
+#[test]
+fn an_edit_from_the_phone_keeps_what_this_pc_hides_and_mutes() {
+    let rig = rig();
+    let old = EditList {
+        blur: vec![HERE],
+        volumes: vec![TrackVolume::new(TrackKind::Mic, 1.0, true)],
+        trim: Some((1.0, 9.0)),
+        thumbnail_at: Some(3.0),
+        ..EditList::default()
+    };
+    rig.store.save_edit(&rig.clip, "clip", &old).unwrap();
+    let parts = r#"{"clip":"clip","start":1.0,"end":3.0},{"clip":"clip","start":5.0,"end":8.0}"#;
+    assert!(rig.apply(phone_edit(at(1), parts)));
+    let edit = EditList::load(&rig.clip).unwrap();
+    assert_eq!(edit.segments, [Segment::new(&rig.clip, 1.0, 3.0), Segment::new(&rig.clip, 5.0, 8.0)]);
+    assert_eq!((edit.trim, edit.thumbnail_at), (None, Some(3.0)));
+    assert_eq!(edit.crop, Some(Crop { shape: CropShape::Tall, at: 0.25 }));
+    let phones = BlurBox { during: Some((2.0, 4.5)), phone: true, ..BlurBox::new(0.5, 0.5, 0.25, 0.25, BlurStyle::default()) };
+    let mut kinds = edit.silent();
+    assert_eq!(edit.blur, [HERE, phones]);
+    kinds.sort_by_key(|k| *k as u8);
+    let mut both = vec![TrackKind::Game, TrackKind::Mic];
+    both.sort_by_key(|k| *k as u8);
+    assert_eq!(kinds, both);
+
+    // What the phone hid and muted, it can bring back.
+    let mut change = phone_edit(at(2), "");
+    let new = change.edit.as_mut().unwrap();
+    new.blur.clear();
+    new.volumes.clear();
+    assert!(rig.apply(change));
+    let edit = EditList::load(&rig.clip).unwrap();
+    assert_eq!((&edit.blur, edit.silent()), (&vec![HERE], vec![TrackKind::Mic]));
+    assert!(edit.segments.is_empty());
+}
+
+#[test]
+fn the_newest_edit_wins() {
+    let rig = rig();
+    let here = EditList { trim: Some((1.0, 2.0)), ..EditList::default() };
+    rig.store.save_edit(&rig.clip, "clip", &here).unwrap();
+    assert!(!rig.apply(phone_edit(at(-1), "")));
+    assert_eq!(EditList::load(&rig.clip).unwrap(), here);
+
+    // Another picture for the library isn't an edit of the clip.
+    let other = self::rig();
+    let picture = EditList { thumbnail_at: Some(1.0), ..EditList::default() };
+    other.store.save_edit(&other.clip, "clip", &picture).unwrap();
+    assert!(other.saved().changed.is_empty());
+    assert!(other.apply(phone_edit(at(-1), "")));
+    assert_eq!(EditList::load(&other.clip).unwrap().thumbnail_at, Some(1.0));
+}
+
+#[test]
+fn an_edit_from_the_phone_finds_the_clips_it_joins() {
+    let rig = rig();
+    let other = rig.clip.with_file_name("Other.mp4");
+    std::fs::write(&other, "video").unwrap();
+    rig.store.save_sidecar(&ClipMetadata { id: "other".into(), file_path: other.clone(), ..ClipMetadata::default() }).unwrap();
+    let parts = r#"{"clip":"clip","start":0.0,"end":3.0},{"clip":"other","start":5.0,"end":8.0}"#;
+    assert!(rig.apply(phone_edit(at(1), parts)));
+    let joined = EditList::load(&rig.clip).unwrap().segments;
+    assert_eq!(joined, [Segment::new(&rig.clip, 0.0, 3.0), Segment::new(&other, 5.0, 8.0)]);
+
+    // Without one of them, the parts stay and the rest is done.
+    let mut change = phone_edit(at(2), &parts.replace("other", "gone"));
+    change.edit.as_mut().unwrap().crop = None;
+    assert!(rig.apply(change));
+    let edit = EditList::load(&rig.clip).unwrap();
+    assert_eq!((edit.segments, edit.crop), (joined, None));
+}
+
+#[test]
+fn an_edit_that_cannot_be_read_or_used_replaces_nothing() {
+    let rig = rig();
+    let backwards = r#"{"clip":"clip","start":3.0,"end":1.0}"#;
+    assert!(!rig.apply(phone_edit(at(1), backwards)));
+    assert_eq!(EditList::load(&rig.clip).unwrap(), EditList::default());
+    std::fs::write(EditList::path_for(&rig.clip), "{ half").unwrap();
+    assert!(!rig.apply(phone_edit(at(1), "")));
+    assert_eq!(std::fs::read_to_string(EditList::path_for(&rig.clip)).unwrap(), "{ half");
 }

@@ -510,7 +510,7 @@ fn a_joined_clips_volume_outlives_the_join() {
     let other = ClipMetadata { file_path: "other.mp4".into(), tracks, ..main.clone() };
     let edit = EditList { volumes: vec![volume(TrackKind::Mic, 1.0, true)], ..EditList::default() };
     let mut vs = ViewerState::for_clip(&main);
-    vs.restore(edit.clone());
+    vs.restore(edit.clone(), &[]);
     assert!(vs.tracks.is_empty());
     assert_eq!(vs.edit_to_save(&main), edit);
 
@@ -528,7 +528,7 @@ fn a_length_found_out_later_keeps_the_saved_trim() {
     for trim in [None, Some((2.0, 8.0))] {
         let edit = EditList { trim, ..EditList::default() };
         let mut vs = ViewerState::for_clip(&unknown);
-        vs.restore(edit.clone());
+        vs.restore(edit.clone(), &[]);
         assert_eq!(vs.edit_to_save(&unknown), edit, "nothing to compare it with yet");
         assert_eq!(vs.edit_to_save(&main), edit);
         vs.follow_length(&main);
