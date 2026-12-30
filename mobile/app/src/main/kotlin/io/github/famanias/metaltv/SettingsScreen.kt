@@ -56,7 +56,7 @@ fun SettingsScreen(store: ClipStore, state: StoreState, onConnect: () -> Unit, o
                     AccountRow(state.account, onConnect) { disconnecting = true }
                     state.space?.let { SpaceRow(it) }
                 }
-                Section("Downloads") {
+                Section("Downloads and uploads") {
                     SettingRow(
                         "On this phone",
                         if (downloads.isEmpty()) Modifier
@@ -66,7 +66,7 @@ fun SettingsScreen(store: ClipStore, state: StoreState, onConnect: () -> Unit, o
                     }
                     HorizontalDivider(Modifier.padding(horizontal = Inside), color = Metal.Border)
                     SettingRow(
-                        "Download only on Wi-Fi",
+                        "Use only Wi-Fi",
                         Modifier.toggleable(state.wifiOnly, role = Role.Switch, onValueChange = store::setWifiOnly),
                     ) { Switch(state.wifiOnly) }
                 }

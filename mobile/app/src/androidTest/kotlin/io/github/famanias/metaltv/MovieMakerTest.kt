@@ -1,13 +1,16 @@
 package io.github.famanias.metaltv
 
 import android.graphics.Color
+import android.graphics.PixelFormat
 import android.media.AudioFormat
+import android.media.ImageReader
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.net.Uri
-import android.view.Surface
+import android.os.Handler
+import android.os.Looper
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
@@ -126,7 +129,8 @@ class MovieMakerTest {
 
     @Test
     fun it_fits_in_a_small_file() {
-        val most = 300_000L
+        // The file's index alone gets 400 KB.
+        val most = 600_000L
         make(Movie(listOf(Piece(clip, 0, 4000, sounds = listOf(Sound(0))))), maxBytes = most)
         assertTrue("${out.length()}", out.length() in 1..most)
     }
@@ -134,29 +138,32 @@ class MovieMakerTest {
     @Test
     fun a_player_can_show_it_without_making_it() = runBlocking {
         val movie = Movie(listOf(Piece(clip, 0, 600, sounds = listOf(Sound(1), Sound(2))), Piece(tall, 0, 600, sounds = listOf(Sound(0))), Piece(clip, 3000, 3600)))
-        val composition = compositionOf(movie, factsOf(context, movie), Quality())
-        withContext(Dispatchers.Main) {
+        val composition = previewOf(movie, factsOf(context, movie), 1080)
+        // It has to reach the end every time, not only when the timing is right.
+        repeat(5) { withContext(Dispatchers.Main) {
             val end = CompletableDeferred<Unit>()
-            val texture = android.graphics.SurfaceTexture(false)
-            val surface = Surface(texture)
+            // Something has to take the pictures, or the player waits for room.
+            val screen = ImageReader.newInstance(640, 360, PixelFormat.RGBA_8888, 3)
+            var pictures = 0
+            screen.setOnImageAvailableListener({ it.acquireLatestImage()?.run { pictures++; close() } }, Handler(Looper.getMainLooper()))
             val player = CompositionPlayer.Builder(context).setMediaSourceFactory(OneSound(context)).build()
             try {
                 player.addListener(object : Player.Listener {
                     override fun onPlaybackStateChanged(state: Int) { if (state == Player.STATE_ENDED) end.complete(Unit) }
                     override fun onPlayerError(error: PlaybackException) { end.completeExceptionally(error) }
                 })
-                player.setVideoSurface(surface, androidx.media3.common.util.Size(640, 360))
+                player.setVideoSurface(screen.surface, androidx.media3.common.util.Size(640, 360))
                 player.setComposition(composition)
                 player.prepare()
                 player.play()
-                withTimeout(60_000) { end.await() }
+                withTimeout(20_000) { end.await() }
+                assertTrue("$pictures pictures", pictures > 5)
                 assertEquals(1800.0, player.duration.toDouble(), 20.0)
             } finally {
                 player.release()
-                surface.release()
-                texture.release()
+                screen.close()
             }
-        }
+        } }
     }
 
     private fun <T> look(what: (MediaMetadataRetriever) -> T): T = MediaMetadataRetriever().run {

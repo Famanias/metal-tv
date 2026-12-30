@@ -69,7 +69,7 @@ class SettingsScreenTest {
 
     @Test fun the_whole_row_is_the_switch() {
         val store = settings(full.copy(downloads = emptyMap(), space = DriveSpace(3L shl 30, null)))
-        compose.onNodeWithText("Download only on Wi-Fi").assertIsOn().performClick().assertIsOff()
+        compose.onNodeWithText("Use only Wi-Fi").assertIsOn().performClick().assertIsOff()
         assertEquals(listOf("wifiOnly false"), store.calls)
         compose.onNodeWithText("3 GB used").assertIsDisplayed()
         compose.shot("settings-off")

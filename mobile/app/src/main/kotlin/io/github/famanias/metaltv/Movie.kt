@@ -2,7 +2,7 @@ package io.github.famanias.metaltv
 
 /**
  * A video to be made: pieces of other videos one after another, with everything that's hidden or
- * muted left out. [makeVideo] makes it, and [compositionOf] lets a player show it without making it.
+ * muted left out. [makeVideo] makes it, and [previewOf] lets a player show it without making it.
  */
 data class Movie(
     val pieces: List<Piece>,
