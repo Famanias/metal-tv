@@ -1,6 +1,6 @@
 # Metal TV on your phone
 
-Watch, download and share the clips that Metal TV on your PC uploads to your own Google Drive. Recording, clipping and editing stay on the PC. Android 8 or newer.
+Watch, download, share, organize and delete the clips that Metal TV on your PC uploads to your own Google Drive. Recording, clipping and editing stay on the PC. Android 8 or newer.
 
 The app talks to Google Drive and nothing else, and only sees the files that Metal TV made. There's no server of ours, no account of ours and no tracking.
 
@@ -8,7 +8,10 @@ The app talks to Google Drive and nothing else, and only sees the files that Met
 
 - `ClipDetails.kt` reads the details file beside each video, as `crates/metal-cloud/src/details.rs` writes it. What can't be read is never guessed: it may say what has to stay hidden.
 - `ClipStore.kt` is what the screens know and can do. `DriveStore.kt` is the real one. Tests use the made-up clips of `SampleStore.kt`.
-- `Theme.kt` and `Parts.kt` have the desktop app's colours, fonts and controls.
+- `Change.kt` is a change to a clip's details, or a deletion. It waits on the phone until there's internet, and then as a small file on Drive until the PC has made the same change (`crates/metal-core/src/changes.rs`). Only the PC writes the details files. The newest change of each detail wins.
+- `Theme.kt`, `Parts.kt` and `Controls.kt` have the desktop app's colours, fonts and controls. `Moments.kt` has the same Moment icons as `crates/metal-ui/src/moment_icons.rs`.
+- Screens only show state and call back. `Routes.kt` connects them to what's behind them, and `Places.kt` says which one is open.
+- `Features.kt` has what's still being built. Only debug builds can reach a feature that isn't `ready`.
 - Hidden parts are covered while you watch, and a clip with something hidden, muted or cut can't be shared from here, because the file on Drive is the original.
 
 ## Build and test

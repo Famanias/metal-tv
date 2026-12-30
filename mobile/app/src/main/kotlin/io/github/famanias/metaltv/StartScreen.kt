@@ -21,9 +21,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-/** Before signing in. */
+/** Before signing in. [onRecord] is for recording games on this phone, which works without Drive. */
 @Composable
-fun StartScreen(account: Account, onConnect: () -> Unit) = Column(
+fun StartScreen(account: Account, onRecord: (() -> Unit)? = null, onConnect: () -> Unit) = Column(
     Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(horizontal = Metal.Margin),
     Arrangement.SpaceBetween,
     Alignment.CenterHorizontally,
@@ -44,6 +44,7 @@ fun StartScreen(account: Account, onConnect: () -> Unit) = Column(
             if (busy) "Connecting…" else "Connect Google Drive",
             Modifier.fillMaxWidth(), main = true, enabled = !busy, onTap = onConnect,
         )
+        if (onRecord != null) MetalButton("Record a Game", Modifier.fillMaxWidth(), R.drawable.ic_record, onTap = onRecord)
         Text(
             "Use the same Google account as in Metal TV on your PC. Metal TV only sees the files it made.",
             style = Metal.Small, textAlign = TextAlign.Center,

@@ -61,15 +61,15 @@ fun Clip.with(change: Change): Clip {
     val tags = now.tags.filterNot { tag -> change.removeTags.any { sameTag(it, tag) } }.toMutableList()
     for (tag in change.addTags) if (tags.none { sameTag(it, tag) }) tags += tag
     val named = change.bookmarks.associateBy { it.atMs }
-    val kept = now.moments.filterNot { it.kind == BOOKMARK && it.atMs in change.removeBookmarks }
-        .map { if (it.kind == BOOKMARK) it.copy(label = named[it.atMs]?.label ?: it.label) else it }
-    val there = kept.filter { it.kind == BOOKMARK }.map { it.atMs }.toSet()
-    val new = change.bookmarks.filter { it.atMs !in there }.map { Moment(it.atMs, BOOKMARK, "phone", it.label) }
-    val moments = (kept + new).sortedBy { it.atMs }
+    val kept = moments.filterNot { it.isBookmark && it.atMs in change.removeBookmarks }
+        .map { if (it.isBookmark) it.copy(label = named[it.atMs]?.label ?: it.label) else it }
+    val there = kept.filter { it.isBookmark }.map { it.atMs }.toSet()
+    val new = change.bookmarks.filter { it.atMs !in there }.map { Moment(it.atMs, "bookmark", "phone", it.label) }
+    val marks = (kept + new).sortedBy { it.atMs }
     return copy(
         details = now.copy(
             title = change.title ?: now.title, note = change.note ?: now.note, favorite = change.favorite ?: now.favorite,
-            tags = tags, events = moments, bookmarks = moments.filter { it.kind == BOOKMARK }.map { Bookmark(it.atMs, it.label) },
+            tags = tags, moments = marks, bookmarks = marks.filter { it.isBookmark }.map { Bookmark(it.atMs, it.label) },
         ),
     )
 }
@@ -91,7 +91,7 @@ fun Clip.edited(at: String, title: String, tags: List<String>, note: String, fav
 }
 
 fun bookmark(clip: Clip, at: String, atMs: Long, label: String): Change {
-    val there = clip.details?.moments.orEmpty().filter { it.kind == BOOKMARK }.map { it.atMs }.toSet()
+    val there = clip.moments.filter { it.isBookmark }.map { it.atMs }.toSet()
     var free = atMs.coerceAtLeast(0)
     // A bookmark goes by its time.
     while (free in there) free++
