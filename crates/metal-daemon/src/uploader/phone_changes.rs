@@ -67,6 +67,10 @@ impl Queue {
         let mut elsewhere: BTreeMap<String, Vec<PhoneChange>> = BTreeMap::new();
         let mut used = Vec::new();
         for (file, change) in changes {
+            // Without the video of a part, the clip would keep its old parts. This one comes right after.
+            if self.waits_for_a_part(&change) && created(file) > Utc::now() - Duration::days(WAITS_FOR_DAYS) {
+                continue;
+            }
             let mut done = true;
             let named: HashSet<&String> = change.clips.iter().collect();
             let here: Vec<ClipMetadata> =
@@ -113,6 +117,17 @@ impl Queue {
             self.scan()?;
         }
         Ok(used)
+    }
+
+    /// Whether its edit has a part of a clip that's still on its way here from the phone, or not even on
+    /// Drive yet.
+    fn waits_for_a_part(&self, change: &PhoneChange) -> bool {
+        let parts = change.edit.iter().flat_map(|edit| &edit.parts);
+        parts.filter_map(|part| part.clip.as_deref()).any(|id| {
+            !self.clips.iter().any(|f| f.clip.id == id)
+                && (self.entry_of(id).is_none()
+                    || self.phone_files.iter().any(|f| f.property("metal") == "clip" && f.property("clip") == id))
+        })
     }
 
     /// Takes changes off Drive that are done.

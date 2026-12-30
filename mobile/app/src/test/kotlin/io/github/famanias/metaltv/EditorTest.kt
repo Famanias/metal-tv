@@ -13,6 +13,8 @@ import org.junit.Test
 class SamplePreview(private val picture: () -> ImageBitmap? = { null }) : EditPreview {
     val movies = mutableListOf<Movie>()
     val calls = mutableListOf<String>()
+    val added = mutableSetOf<String>()
+    override fun add(more: Map<String, EditSource>) { added += more.keys }
     override fun show(movie: Movie, atMs: Long) { movies += movie }
     override fun play() { calls += "play" }
     override fun pause() { calls += "pause" }
@@ -28,8 +30,8 @@ class EditorTest {
     private fun clip(id: String, edit: Edit = sampleEdit(), seconds: Double = 60.0, tracks: List<Track>? = null, width: Int = 1920, height: Int = 1080) =
         sampleClip(sampleDetails(id, id, "VALORANT", edit = edit, seconds = seconds).let { it.copy(tracks = tracks ?: it.tracks, width = width, height = height) })
 
-    private fun open(vararg clips: Clip) = Editor(projectOf(clips[0], clips.toList()), clips.toList(), preview, { saved = it }, {})
-    private fun join(vararg clips: Clip) = Editor(newVideo(clips.flatMap(::cutsOf), clips.toList()), clips.toList(), preview, { saved = it }, {})
+    private fun open(vararg clips: Clip) = Editor(projectOf(clips[0], clips.toList()), clips.toList(), preview, { saved = it }) {}
+    private fun join(vararg clips: Clip) = Editor(newVideo(clips.flatMap(::cutsOf), clips.toList()), clips.toList(), preview, { saved = it }) {}
     private fun Editor.splitAt(ms: Long) { seek(ms); split() }
     private fun Editor.lengths() = state.parts.map { it.startMs to it.endMs }
 
@@ -82,6 +84,81 @@ class EditorTest {
         assertEquals("paused", "Fine", look(17_000, null))
         assertEquals("Fine", look(30_000, 12_000))
         assertEquals("Again", look(33_000, 12_000))
+    }
+
+    @Test fun times_go_by_what_the_cuts_leave() {
+        val clip = clip("a", sampleEdit(parts = listOf(Part("a", 10.0, 20.0), Part("a", 40.0, 45.0))))
+        val cuts = playedCuts(clip)
+        assertEquals(15.0, clip.editedSecs, 0.001)
+        assertEquals(listOf(null, 5_000L, null, 12_000L), listOf(5_000L, 15_000L, 30_000L, 42_000L).map { cuts.shownAt(it) })
+        assertEquals(listOf(10_000L, 15_000L, 40_000L, 42_000L, 45_000L), listOf(0L, 5_000L, 10_000L, 12_000L, 99_000L).map(cuts::sourceAt))
+        assertEquals(emptyList<Cut>(), playedCuts(clip("a")))
+        assertEquals(60.0, clip("a").editedSecs, 0.001)
+        assertEquals(25.0, clip("a", sampleEdit(trim = listOf(5.0, 30.0))).editedSecs, 0.001)
+        val joined = clip("a", sampleEdit(parts = listOf(Part("a", 0.0, 10.0), Part("b", 0.0, 5.0))))
+        assertEquals("its other clip isn't here to play", emptyList<Cut>(), playedCuts(joined))
+        assertEquals(15.0, joined.editedSecs, 0.001)
+    }
+
+    private fun Editor.add(vararg clips: Clip) = (all + clips).let { now -> add(with(clips.map { it.id }, now), clips.toList()) }
+
+    @Test fun adds_other_clips_after_the_chosen_part_and_moves_them() {
+        val b = clip("b", sampleEdit(trim = listOf(10.0, 20.0), blur = listOf(box)))
+        val editor = open(clip("a"))
+        editor.splitAt(20_000)
+        editor.choosePart(editor.state.parts[0].id)
+        editor.crop(CropTo.Tall)
+        editor.addArea()
+        val area = editor.state.chosenArea!!
+        editor.moveArea(area, box.copy(x = 0.5f))
+        editor.timeArea(area, 0, 5_000)
+        editor.settle()
+        editor.add(b, clip("c", seconds = 5.0))
+        assertEquals(listOf("a", "b", "c", "a"), editor.state.parts.map { it.clip })
+        assertEquals("with its own cuts", 10_000L to 20_000L, editor.lengths()[1])
+        assertEquals("where to look", 20_000L to editor.state.parts[1].id, editor.state.positionMs to editor.state.chosenPart)
+        assertEquals(CropTo.Tall, editor.state.crop)
+        assertTrue(editor.state.problem!!, "all the time" in editor.state.problem!!)
+        val made = editor.project.movie(editor.all) { it.id }
+        assertTrue("what was hidden for a while is now hidden in all parts", made.pieces.all { it.hidden.any { h -> h.x == 0.5f } })
+        assertTrue("and what the other clip hides stays hidden", made.pieces[1].hidden.any { it.x == 0.1f })
+        assertEquals(listOf(Part("a", 0.0, 20.0), Part("b", 10.0, 20.0), Part("c", 0.0, 5.0), Part("a", 20.0, 60.0)), editor.project.toEdit(clip("a")).parts)
+
+        editor.movePart(-1)
+        assertEquals(listOf("b", "a", "c", "a"), editor.state.parts.map { it.clip })
+        assertEquals(0L, editor.state.positionMs)
+        editor.movePart(-1)
+        assertEquals("it's the first already", "b", editor.state.parts[0].clip)
+        editor.undo()
+        editor.undo()
+        assertEquals(listOf("a", "a"), editor.state.parts.map { it.clip })
+        assertEquals("its times are back", 5_000L, editor.state.areas.single().toMs)
+        editor.redo()
+        assertEquals(4, editor.state.parts.size)
+    }
+
+    @Test fun a_clip_whose_sound_cannot_follow_is_not_added() {
+        val editor = open(clip("a"))
+        editor.setMuted("mic", true)
+        val phone = clip("p", tracks = listOf(Track("mix", 0)))
+        val why = org.junit.Assert.assertThrows(CannotMake::class.java) { editor.add(phone) }
+        assertTrue(why.message, "all its sounds in one" in why.message)
+        assertEquals(1, editor.state.parts.size)
+        editor.setMuted("mic", false)
+        editor.add(phone)
+        assertEquals(2, editor.state.parts.size)
+    }
+
+    @Test fun boxes_of_both_clips_cover_the_moment_between_them() {
+        val other = clip("b", sampleEdit(blur = listOf(box)), seconds = 5.0)
+        val mine = box.copy(x = 0.5f, during = listOf(2.0, 3.0))
+        val joined = clip("a", sampleEdit(parts = listOf(Part("a", 0.0, 10.0), Part("b", 0.0, 5.0)), blur = listOf(mine)))
+        val movie = joinedOf(joined, listOf(joined, other))!!
+        fun at(ms: Long) = movie.hiddenAt(ms).map { it.x }
+        assertEquals(listOf(emptyList(), listOf(0.5f), listOf(0.1f), listOf(0.1f)), listOf(1_000L, 2_500L, 9_800L, 14_000L).map(::at))
+        assertEquals(listOf("a", "b"), listOf(9_999L, 10_000L).map { movie.cuts.clipAt(it) })
+        assertEquals("a moment of the other clip isn't one of this", null, movie.cuts.shownAt(11_000, "a"))
+        assertEquals(null, joinedOf(joined, listOf(joined)))
     }
 
     @Test fun an_edit_is_saved_and_opened_as_it_was() {

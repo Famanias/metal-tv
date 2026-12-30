@@ -3,6 +3,8 @@ package io.github.famanias.metaltv
 import android.content.Context
 import android.content.pm.ActivityInfo
 import android.net.Uri
+import android.os.SystemClock
+import android.util.Log
 import android.util.Pair
 import android.view.TextureView
 import androidx.activity.compose.BackHandler
@@ -49,15 +51,18 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -87,6 +92,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -105,9 +111,11 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.trackselection.ExoTrackSelection
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
+import kotlin.math.roundToInt
 
 /** Plays the first sound track and never another one: the first is everything together. */
 @UnstableApi
@@ -138,9 +146,14 @@ fun clipPlayer(context: Context, source: DataSource.Factory): Player = ExoPlayer
     .setHandleAudioBecomingNoisy(true)
     .build()
 
-/** What the screen shows of a [Player], and what it can do with it. */
+/** What the screen shows of a [Player], and what it can do with it. With [cuts] it only plays those, as one video. */
 @Stable
-class Playback(private val player: Player, uri: Uri, private val guessedMs: Long) : Player.Listener {
+class Playback(
+    private val player: Player, uri: Uri, private val wholeMs: Long, cuts: List<Cut> = emptyList(), fromMs: Long = 0,
+    /** Where the videos of other clips in the cuts are, by [Clip.id]. */
+    private var others: Map<String, Uri> = emptyMap(),
+) : Player.Listener {
+    private var cuts = cuts
     /** The user wants it to play, though it may still be loading. */
     var playing by mutableStateOf(false); private set
     var loading by mutableStateOf(false); private set
@@ -148,36 +161,76 @@ class Playback(private val player: Player, uri: Uri, private val guessedMs: Long
     var speed by mutableFloatStateOf(1f); private set
     /** Width divided by height. Null until the video says. */
     var shape by mutableStateOf<Float?>(null); private set
+    private val guessedMs get() = if (cuts.isEmpty()) wholeMs else cuts.sumOf { it.endMs - it.startMs }
     var durationMs by mutableLongStateOf(guessedMs); private set
     private var playedMs by mutableLongStateOf(0)
     private var draggedTo by mutableStateOf<Long?>(null)
     val positionMs: Long get() = draggedTo ?: playedMs
     val dragging: Boolean get() = draggedTo != null
     private var uri = uri
+    private var gaveUp = false
 
     init {
         player.addListener(this)
-        load(uri, play = true)
+        load(uri, play = true, fromMs)
     }
 
-    private fun load(from: Uri, play: Boolean) {
+    private fun load(from: Uri, play: Boolean, atMs: Long = now()) {
         uri = from
-        player.setMediaItem(MediaItem.fromUri(from), player.currentPosition.coerceAtLeast(0))
+        gaveUp = false
+        val whole = MediaItem.fromUri(from)
+        val (item, at) = cuts.placeOf(atMs)
+        val items = cuts.map { cut ->
+            val clipping = MediaItem.ClippingConfiguration.Builder().setStartPositionMs(cut.startMs).setEndPositionMs(cut.endMs).build()
+            whole.buildUpon().setUri(others[cut.clip] ?: from).setClippingConfiguration(clipping).build()
+        }
+        player.setMediaItems(items.ifEmpty { listOf(whole) }, item, at)
         player.playWhenReady = play
         player.prepare()
     }
 
+    /** Where it is in all of the cuts together. */
+    private fun now(): Long = cuts.take(player.currentMediaItemIndex).sumOf { it.endMs - it.startMs } + player.currentPosition.coerceAtLeast(0)
+
     /** Try Again. The video may be somewhere else by now. */
-    fun retry(from: Uri) = load(from, play = true)
+    fun retry(from: Uri, others: Map<String, Uri> = emptyMap()) {
+        this.others = others
+        load(from, play = true)
+    }
 
     /** After its download was removed. */
     fun moveTo(from: Uri) {
         if (from != uri) load(from, player.playWhenReady)
     }
 
+    /** After its edit was changed. It goes on at the same moment of the clip, if that's still there. */
+    fun playOnly(new: List<Cut>, others: Map<String, Uri> = emptyMap()) {
+        if (new == cuts) return
+        val moment = cuts.sourceAt(now())
+        // Without cuts it was the clip itself.
+        val of = cuts.clipAt(now()) ?: new.firstOrNull { it.clip !in others }?.clip
+        cuts = new
+        this.others = others
+        durationMs = guessedMs
+        load(uri, player.playWhenReady, new.shownAt(moment, of) ?: 0)
+        tick()
+    }
+
+    /** Loads a video that's on this phone, which never takes long. */
+    val shouldBeQuick get() = loading && playing && (others.values + uri).all { it.scheme == "file" }
+
+    /** It's no use to go on waiting. */
+    fun giveUp() {
+        gaveUp = true
+        player.pause()
+        problem = CANNOT_START
+        playing = false
+        loading = false
+    }
+
     override fun onEvents(player: Player, events: Player.Events) {
         val state = player.playbackState
-        problem = player.playerError?.let(::sentenceFor) ?: CANNOT_PLAY.takeIf {
+        problem = player.playerError?.let(::sentenceFor) ?: CANNOT_START.takeIf { gaveUp } ?: CANNOT_PLAY.takeIf {
             // Otherwise only the sound would play.
             player.currentTracks.containsType(C.TRACK_TYPE_VIDEO) &&
                 !player.currentTracks.isTypeSupported(C.TRACK_TYPE_VIDEO, true)
@@ -186,27 +239,30 @@ class Playback(private val player: Player, uri: Uri, private val guessedMs: Long
         playing = problem == null && player.playWhenReady && (state == Player.STATE_READY || state == Player.STATE_BUFFERING)
         loading = problem == null && state == Player.STATE_BUFFERING
         speed = player.playbackParameters.speed
-        durationMs = player.duration.takeIf { it != C.TIME_UNSET } ?: guessedMs
+        durationMs = player.duration.takeIf { it != C.TIME_UNSET && cuts.isEmpty() } ?: guessedMs
         val size = player.videoSize
         if (size.width > 0 && size.height > 0) shape = size.width * size.pixelWidthHeightRatio / size.height
         tick()
     }
 
     fun tick() {
-        playedMs = player.currentPosition
+        playedMs = now()
     }
 
     fun toggle() {
         if (playing) return player.pause()
-        if (player.playbackState == Player.STATE_ENDED) player.seekTo(0)
+        if (player.playbackState == Player.STATE_ENDED) goTo(0)
         player.play()
     }
 
     fun pause() = player.pause()
 
-    fun goTo(ms: Long) = player.seekTo(ms.coerceIn(0, durationMs.coerceAtLeast(0)))
+    fun goTo(ms: Long) {
+        val (item, at) = cuts.placeOf(ms.coerceIn(0, durationMs.coerceAtLeast(0)))
+        player.seekTo(item, at)
+    }
 
-    fun skip(ms: Long) = goTo(player.currentPosition + ms)
+    fun skip(ms: Long) = goTo(now() + ms)
 
     fun playAt(speed: Float) = player.setPlaybackSpeed(speed)
 
@@ -238,6 +294,7 @@ class Playback(private val player: Player, uri: Uri, private val guessedMs: Long
 }
 
 private const val CANNOT_PLAY = "This phone can't play this video."
+private const val CANNOT_START = "The video couldn't be played."
 
 fun sentenceFor(error: PlaybackException): String {
     val cause = error.cause
@@ -248,24 +305,38 @@ fun sentenceFor(error: PlaybackException): String {
         // Something's wrong with the file (3xxx), or with playing it (4xxx).
         error.errorCode in 3000..4999 -> CANNOT_PLAY
         error.errorCode in 2000..2999 && cause != null -> sentence(cause)
-        else -> "The video couldn't be played."
+        else -> CANNOT_START
     }
 }
 
-/** One player for as long as the clip is open, in full screen too. */
+/** One player for as long as the clip is open, in full screen too, unless that one gets stuck. */
 @Composable
-fun rememberPlayback(newPlayer: (Context) -> Player, uri: Uri, guessedMs: Long): Playback {
+fun rememberPlayback(newPlayer: (Context) -> Player, uri: Uri, guessedMs: Long, cuts: List<Cut> = emptyList(), others: Map<String, Uri> = emptyMap()): Playback {
     val context = LocalContext.current
-    val playback = remember { Playback(newPlayer(context), uri, guessedMs) }
-    DisposableEffect(Unit) { onDispose { playback.release() } }
-    LifecycleStartEffect(Unit) {
+    // A new player each time this changes, to go on at that time.
+    var start by remember { mutableStateOf(0 to 0L) }
+    val playback = remember(start) { Playback(newPlayer(context), uri, guessedMs, cuts, start.second, others) }
+    LaunchedEffect(playback, cuts) { playback.playOnly(cuts, others) }
+    DisposableEffect(playback) { onDispose { playback.release() } }
+    LifecycleStartEffect(playback) {
         playback.comeBack()
         onStopOrDispose { playback.pause() }
     }
-    LaunchedEffect(playback.playing) {
-        while (playback.playing) {
-            playback.tick()
-            delay(50)
+    val stuck = remember { Stuck(4_000) }
+    LaunchedEffect(playback) {
+        snapshotFlow { playback.playing }.collectLatest { playing ->
+            while (playing) {
+                playback.tick()
+                when (stuck.look(SystemClock.elapsedRealtime(), playback.positionMs.takeIf { playback.shouldBeQuick })) {
+                    Stuck.Result.Fine -> {}
+                    Stuck.Result.Again -> {
+                        Log.w("MetalTv", "The video doesn't start, so it gets a new player")
+                        start = start.first + 1 to playback.positionMs
+                    }
+                    Stuck.Result.Hopeless -> playback.giveUp()
+                }
+                delay(50)
+            }
         }
     }
     return playback
@@ -289,15 +360,31 @@ fun Modifier.cover(boxes: List<HiddenBox>) = drawWithContent {
 }
 
 /**
- * The video in its real shape, as large as fits. It's a TextureView because that is drawn together
+ * The video in its real shape, or with [picture] as its shape in the middle of [shape], as large as fits. It's a TextureView because that is drawn together
  * with the boxes over it. A SurfaceView uses less power, but it's a window of its own behind the
  * app, and could be a frame ahead of the boxes while turning or resizing.
  */
 @Composable
-fun Video(playback: Playback, shape: Float, hidden: List<HiddenBox>, modifier: Modifier = Modifier) =
+fun Video(playback: Playback, shape: Float, hidden: List<HiddenBox>, modifier: Modifier = Modifier, crop: Crop? = null, picture: Float = shape) =
     Box(modifier.background(Color.Black), Alignment.Center) {
-        Box(Modifier.aspectRatio(shape).cover(hidden)) {
-            AndroidView({ TextureView(it).also(playback::show) }, Modifier.fillMaxSize())
+        val (w, h) = cropSize(shape, crop?.shape ?: CropTo.Original)
+        val at = crop?.at ?: 0f
+        // The whole video, with what isn't kept outside of the frame.
+        Layout(
+            {
+                Box(Modifier.fillMaxSize(), Alignment.Center) {
+                    // By fractions of the picture, whichever clip is in it.
+                    Box((if (picture == shape) Modifier.fillMaxSize() else Modifier.aspectRatio(picture, matchHeightConstraintsFirst = picture < shape)).cover(hidden)) {
+                        key(playback) { AndroidView({ TextureView(it).also(playback::show) }, Modifier.fillMaxSize()) }
+                    }
+                }
+            },
+            Modifier.aspectRatio(shape * w / h).clipToBounds(),
+        ) { content, limits ->
+            val (width, height) = limits.maxWidth to limits.maxHeight
+            val (allWide, allHigh) = (width / w).roundToInt() to (height / h).roundToInt()
+            val video = content.single().measure(Constraints.fixed(allWide, allHigh))
+            layout(width, height) { video.place(((width - allWide) * at).roundToInt(), ((height - allHigh) * at).roundToInt()) }
         }
     }
 

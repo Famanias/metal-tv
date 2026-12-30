@@ -16,8 +16,6 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.media3.common.AudioAttributes
-import androidx.media3.common.C
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.ExperimentalApi
@@ -78,13 +76,14 @@ class EditSource(val file: File, val facts: VideoFacts, val hidden: List<HiddenB
 
 /** Plays the edited video from the files in [sources], by [Clip.id]. For the main thread. */
 @androidx.annotation.OptIn(UnstableApi::class, ExperimentalApi::class)
-class EditPlayer(private val context: Context, private val sources: Map<String, EditSource>, scope: CoroutineScope) :
+class EditPlayer(private val context: Context, first: Map<String, EditSource>, scope: CoroutineScope) :
     EditPreview, Player.Listener, TextureView.SurfaceTextureListener {
     /** Says whether it plays, and where it is if that's known. */
     var onChange: (playing: Boolean, positionMs: Long?) -> Unit = { _, _ -> }
     var onProblem: () -> Unit = {}
+    private val sources = first.toMutableMap()
     private val frames = Frames(sources, scope)
-    private val facts = sources.values.associate { "${Uri.fromFile(it.file)}" to it.facts }
+    private val facts get() = sources.values.associate { "${Uri.fromFile(it.file)}" to it.facts }
     private var player: CompositionPlayer? = null
     private var movie: Movie? = null
     private var atMs = 0L
@@ -92,6 +91,8 @@ class EditPlayer(private val context: Context, private val sources: Map<String, 
     private val stuck = Stuck()
     private var texture: SurfaceTexture? = null
     private var surface: Surface? = null
+
+    override fun add(more: Map<String, EditSource>) { sources += more }
 
     override fun show(movie: Movie, atMs: Long) {
         this.movie = movie.copy(pieces = movie.pieces.map { it.copy(video = "${Uri.fromFile(sources.getValue(it.video).file)}") })
@@ -104,9 +105,7 @@ class EditPlayer(private val context: Context, private val sources: Map<String, 
     /** Also after [stop]. */
     fun start() {
         if (player != null) return
-        val new = CompositionPlayer.Builder(context).setMediaSourceFactory(OneSound(context))
-            .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(), true)
-            .build()
+        val new = previewPlayer(context)
         new.addListener(this)
         player = new
         load(new, play = false)
@@ -154,7 +153,8 @@ class EditPlayer(private val context: Context, private val sources: Map<String, 
     }
     override fun onSurfaceTextureUpdated(new: SurfaceTexture) {}
     override fun onSurfaceTextureDestroyed(old: SurfaceTexture): Boolean {
-        player?.clearVideoSurface()
+        // Not without naming it: this player takes that for a mistake, and throws.
+        surface?.let { player?.clearVideoSurface(it) }
         surface?.release()
         surface = null
         texture = null

@@ -78,15 +78,15 @@ fun whyWait(clip: Clip): String? {
 }
 
 /** What's different here from what the user may expect, in small lines. */
-private fun remarks(clip: Clip): List<String> {
+private fun remarks(clip: Clip, playsJoined: Boolean): List<String> {
     val details = clip.details ?: return emptyList()
     return listOfNotNull(
         "The microphone isn't in this clip's sound.".takeIf { details.tracks.isNotEmpty() && details.tracks.none { it.kind == "mix" } },
         when {
-            details.edit?.parts.orEmpty().isNotEmpty() -> "This clip is cut. It plays whole here, but not where you share it."
-            clip.trimmed -> "This clip is trimmed. It plays whole here, but not where you share it."
+            !playsJoined && details.edit?.parts.orEmpty().any { it.clip != clip.id } -> "This clip has parts of other clips in it. One of them can't be shown on this phone, so here it plays whole and without them."
             else -> null
         },
+        "You changed the sound of this clip. That isn't heard here, but it is where you share it.".takeIf { details.edit?.volumes.orEmpty().any { it.heard != 1f } },
     )
 }
 
@@ -116,15 +116,25 @@ fun ClipScreen(
     val wait = whyWait(clip)
     var anyway by rememberSaveable(wait) { mutableStateOf(false) }
     val details = clip.details
+    val joined = remember(clip, state.clips) { joinedOf(clip, state.clips) }
+    val cuts = remember(clip, joined) { joined?.cuts ?: playedCuts(clip) }
+    fun others() = cuts.map { it.clip }.distinct().filter { it != clip.id }
+        .mapNotNull { id -> state.clips.find { it.id == id } }.associate { it.id to store.videoUri(it) }
     val playback = if (wait != null && !anyway) null
-    else rememberPlayback(newPlayer, store.videoUri(clip), ((details?.durationSecs ?: 0.0) * 1000).toLong())
+    else rememberPlayback(newPlayer, store.videoUri(clip), clip.lengthMs, cuts, others())
 
     val saved = state.downloads[clip.id] is Download.Done
     LaunchedEffect(saved) { if (!saved) playback?.moveTo(store.videoUri(clip)) }
 
-    val shape = playback?.shape
+    // Clips of another shape are fitted into that of the first one, as where it's shared.
+    fun shapeOf(id: String?) = state.clips.find { it.id == id }?.let(::shapeOf)
+    val whole = joined?.let { shapeOf(it.pieces.first().video) } ?: playback?.shape
         ?: details?.takeIf { it.width > 0 && it.height > 0 }?.let { it.width.toFloat() / it.height } ?: (16 / 9f)
-    val moments = remember(clip) { clip.moments }
+    val crop = details?.edit?.crop
+    val shape = cropSize(whole, crop?.shape ?: CropTo.Original).let { (w, h) -> whole * w / h }
+    // By where they are after the cuts. What's changed is the one from the clip.
+    val shownMoments = remember(clip, cuts) { clip.moments.mapNotNull { moment -> cuts.shownAt(moment.atMs, clip.id)?.let { moment.copy(atMs = it) to moment } }.sortedBy { it.first.atMs }.toMap() }
+    val moments = remember(shownMoments) { shownMoments.keys.toList() }
     val manage = actions.onDetails != null && details != null
     var bookmark by remember { mutableStateOf<Moment?>(null) }
     var wantsFull by rememberSaveable { mutableStateOf(false) }
@@ -151,9 +161,11 @@ fun ClipScreen(
                     if (playback == null) VideoMessage(wait.orEmpty(), "Play Anyway") { anyway = true }
                     else {
                         Video(
-                            playback, shape, details?.edit?.blur.orEmpty().filter { it.isOn(playback.positionMs) },
+                            playback, whole,
+                            joined?.hiddenAt(playback.positionMs) ?: details?.edit?.blur.orEmpty().filter { it.isOn(cuts.sourceAt(playback.positionMs)) },
                             Modifier.fillMaxWidth().height(height)
                                 .then(if (playback.playing) Modifier.keepScreenOn() else Modifier),
+                            crop, joined?.let { shapeOf(cuts.clipAt(playback.positionMs)) } ?: whole,
                         )
                         if (playback.loading) Loading()
                         // The last picture may still be there.
@@ -164,23 +176,24 @@ fun ClipScreen(
                                 .clickable(null, null, onClickLabel = if (playback.playing) "Pause" else "Play") { playback.toggle() }
                                 .semantics { contentDescription = "Video" },
                         )
-                        playback.problem?.let { VideoMessage(it, "Try Again") { playback.retry(store.videoUri(clip)) } }
+                        playback.problem?.let { VideoMessage(it, "Try Again") { playback.retry(store.videoUri(clip), others()) } }
                     }
                 }
                 if (!full) {
                     if (playback != null) Controls(
                         playback, moments, full = false, onFull = { wantsFull = true },
-                        onBookmark = if (manage) ({ playback.pause(); bookmark = it }) else null,
+                        onBookmark = if (manage) ({ playback.pause(); bookmark = shownMoments[it] }) else null,
                     )
                     Column(Modifier.padding(horizontal = Metal.Margin, vertical = 12.dp), Arrangement.spacedBy(18.dp)) {
-                        if (manage && playback != null) MetalButton("Add Bookmark", Modifier.fillMaxWidth(), R.drawable.ic_bookmark) {
-                            store.addBookmark(clip, playback.positionMs)
+                        // A bookmark belongs to this clip, not to one that was added to it.
+                        if (manage && playback != null) MetalButton("Add Bookmark", Modifier.fillMaxWidth(), R.drawable.ic_bookmark, enabled = (cuts.clipAt(playback.positionMs) ?: clip.id) == clip.id) {
+                            store.addBookmark(clip, cuts.sourceAt(playback.positionMs))
                         }
                         Actions(store, state.downloads[clip.id], clip, actions, { playback?.pause() }) { ready ->
                             playback?.pause()
                             handOver(context, ready)
                         }
-                        About(clip, waiting = clip.id in state.waiting)
+                        About(clip, joined != null, waiting = clip.id in state.waiting)
                     }
                 }
             }
@@ -361,7 +374,7 @@ private fun CoveredPicture(store: ClipStore, refused: ShareEnd.Refused) {
 }
 
 @Composable
-private fun About(clip: Clip, waiting: Boolean) = Column(Modifier.fillMaxWidth().panel().padding(14.dp), Arrangement.spacedBy(10.dp)) {
+private fun About(clip: Clip, playsJoined: Boolean, waiting: Boolean) = Column(Modifier.fillMaxWidth().panel().padding(14.dp), Arrangement.spacedBy(10.dp)) {
     Text("${clip.subline()} • ${formatBytes(clip.sizeBytes)}", style = Metal.Small)
     if (clip.tags.isNotEmpty()) FlowRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -376,6 +389,6 @@ private fun About(clip: Clip, waiting: Boolean) = Column(Modifier.fillMaxWidth()
         note, Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).background(Metal.Control).padding(10.dp),
         style = Metal.Small.copy(color = Metal.Text),
     )
-    for (line in remarks(clip)) Text(line, style = Metal.Small)
+    for (line in remarks(clip, playsJoined)) Text(line, style = Metal.Small)
     if (waiting) Text("Your changes wait for your PC.", style = Metal.Small)
 }

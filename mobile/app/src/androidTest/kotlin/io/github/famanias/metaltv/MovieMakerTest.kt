@@ -16,7 +16,6 @@ import androidx.activity.ComponentActivity
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.transformer.CompositionPlayer
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -27,6 +26,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -194,6 +194,9 @@ class MovieMakerTest {
                 screen.onActivity { player.tick() }
                 Thread.sleep(50)
             }
+            // As when the editor closes: the picture goes first.
+            screen.onActivity { it.setContentView(android.view.View(it)) }
+            Thread.sleep(200)
             screen.onActivity { player.stop() }
         }
         scope.cancel()
@@ -212,32 +215,44 @@ class MovieMakerTest {
     @Test
     fun a_player_can_show_it_without_making_it() = runBlocking {
         val movie = Movie(listOf(Piece(clip, 0, 600, sounds = listOf(Sound(1), Sound(2))), Piece(tall, 0, 600, sounds = listOf(Sound(0))), Piece(clip, 3000, 3600)))
-        val composition = previewOf(movie, factsOf(context, movie), 1080)
         // It has to reach the end every time, not only when the timing is right.
-        repeat(5) { withContext(Dispatchers.Main) {
-            val end = CompletableDeferred<Unit>()
-            // Something has to take the pictures, or the player waits for room.
-            val screen = ImageReader.newInstance(640, 360, PixelFormat.RGBA_8888, 3)
-            var pictures = 0
-            screen.setOnImageAvailableListener({ it.acquireLatestImage()?.run { pictures++; close() } }, Handler(Looper.getMainLooper()))
-            val player = CompositionPlayer.Builder(context).setMediaSourceFactory(OneSound(context)).build()
-            try {
-                player.addListener(object : Player.Listener {
-                    override fun onPlaybackStateChanged(state: Int) { if (state == Player.STATE_ENDED) end.complete(Unit) }
-                    override fun onPlayerError(error: PlaybackException) { end.completeExceptionally(error) }
-                })
-                player.setVideoSurface(screen.surface, androidx.media3.common.util.Size(640, 360))
-                player.setComposition(composition)
-                player.prepare()
-                player.play()
-                withTimeout(20_000) { end.await() }
-                assertTrue("$pictures pictures", pictures > 5)
-                assertEquals(1800.0, player.duration.toDouble(), 20.0)
-            } finally {
-                player.release()
-                screen.close()
-            }
-        } }
+        repeat(5) { play(movie, 1800) }
+    }
+
+    @Test
+    fun a_player_goes_on_after_a_long_part() = runBlocking {
+        // The parts start between two keyframes, and are longer than what the phone keeps ready to play.
+        val sounds = listOf(Sound(1), Sound(2, 0.5f))
+        val movie = Movie(listOf(0L to 2500L, 1000L to 3500L, 1500L to 4000L).map { (from, to) -> Piece(clip, from, to, listOf(HiddenBox(0.1f, 0.1f, 0.2f, 0.2f)), sounds) })
+        repeat(2) { play(movie, 7500) }
+    }
+
+    private suspend fun play(movie: Movie, lengthMs: Int) = withContext(Dispatchers.Main) {
+        val end = CompletableDeferred<Unit>()
+        // Something has to take the pictures, or the player waits for room.
+        val screen = ImageReader.newInstance(640, 360, PixelFormat.RGBA_8888, 3)
+        var pictures = 0
+        screen.setOnImageAvailableListener({ it.acquireLatestImage()?.run { pictures++; close() } }, Handler(Looper.getMainLooper()))
+        val player = previewPlayer(context)
+        try {
+            player.addListener(object : Player.Listener {
+                override fun onPlaybackStateChanged(state: Int) {
+                    if (state == Player.STATE_ENDED) end.complete(Unit)
+                }
+                override fun onPlayerError(error: PlaybackException) { end.completeExceptionally(error) }
+            })
+            player.setVideoSurface(screen.surface, androidx.media3.common.util.Size(640, 360))
+            player.setComposition(previewOf(movie, factsOf(context, movie), 1080))
+            player.prepare()
+            player.play()
+            val ended = withTimeoutOrNull(lengthMs * 4L + 15_000) { end.await() }
+            assertTrue("Stopped at ${player.currentPosition} ms in state ${player.playbackState} after $pictures pictures", ended != null)
+            assertTrue("$pictures pictures", pictures > 5)
+            assertEquals(lengthMs.toDouble(), player.duration.toDouble(), 20.0)
+        } finally {
+            player.release()
+            screen.close()
+        }
     }
 
     private fun <T> look(what: (MediaMetadataRetriever) -> T): T = MediaMetadataRetriever().run {

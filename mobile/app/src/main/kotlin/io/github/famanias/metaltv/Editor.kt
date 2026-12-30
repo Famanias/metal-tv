@@ -7,6 +7,8 @@ import androidx.compose.ui.graphics.ImageBitmap
 
 /** Plays what's being edited. The areas and the crop are drawn over it, so it doesn't have them. */
 interface EditPreview {
+    /** More clips that a movie can have. */
+    fun add(more: Map<String, EditSource>) {}
     /** Shows [movie] from now on, at [atMs]. */
     fun show(movie: Movie, atMs: Long)
     fun play()
@@ -15,14 +17,18 @@ interface EditPreview {
     fun frame(clip: String, atMs: Long): ImageBitmap? = null
 }
 
-/** The real editor. [all] has every clip of [first], and what the clips hide. */
+/** The real editor. `all` has every clip of [first], and what the clips hide. */
 class Editor(
     first: Project,
-    private val all: List<Clip>,
+    all: List<Clip>,
     private val preview: EditPreview,
     private val onSave: (Project) -> Unit,
+    /** Finds out which clips to add, for [add]. */
+    private val onAdd: () -> Unit = {},
     private val onClose: () -> Unit,
 ) : EditorActions {
+    /** Also those that were taken out again: Undo brings them back. */
+    var all = all; private set
     var project = first; private set
     var state by mutableStateOf(stateOf(first)); private set
     private val before = ArrayDeque<Project>()
@@ -108,6 +114,12 @@ class Editor(
 
     private fun say(problem: String?) { state = state.copy(problem = problem) }
 
+    /** Nothing can be tapped twice meanwhile. */
+    fun saving() { state = state.copy(saving = true, problem = null) }
+
+    /** With why it didn't work, if it didn't. */
+    fun saved(problem: String?) { state = state.copy(saving = false, problem = problem) }
+
     override fun close() = onClose()
     override fun save() {
         settle()
@@ -133,7 +145,7 @@ class Editor(
 
     override fun split() {
         settle()
-        if (project.parts.size >= MOST_PARTS) return say("A video can have $MOST_PARTS parts at most.")
+        if (project.parts.size >= MOST_PARTS) return say(FULL)
         var from = 0L
         for ((i, part) in project.parts.withIndex()) {
             val at = part.startMs + state.positionMs - from
@@ -157,6 +169,57 @@ class Editor(
         // What's after it moves to its place, so that's where to look.
         state = state.copy(positionMs = start.coerceAtMost(parts.sumOf { it.lengthMs }), chosenPart = parts[at.coerceAtMost(parts.lastIndex)].id)
         step(project.copy(parts = parts))
+    }
+
+    override fun movePart(by: Int) {
+        settle()
+        val at = project.parts.indexOfFirst { it.id == state.chosenPart }
+        val to = at + by
+        if (at < 0 || to !in project.parts.indices) return
+        val parts = project.parts.toMutableList().apply { add(to, removeAt(at)) }
+        state = state.copy(positionMs = parts.take(to).sumOf { it.lengthMs })
+        step(project.copy(parts = parts))
+    }
+
+    override fun addClips() {
+        settle()
+        preview.pause()
+        if (project.parts.size >= MOST_PARTS) say(FULL) else onAdd()
+    }
+
+    /**
+     * With what [clips] play, after the chosen part. [all] has them.
+     * @throws CannotMake with why they don't fit.
+     */
+    fun with(clips: List<String>, all: List<Clip>): Project {
+        val new = newVideo(clips.flatMap { id -> cutsOf(all.find { it.id == id } ?: throw CannotMake("This clip isn't on Google Drive anymore.")) }, all)
+            .parts.map { it.copy(id = "part-${made++}") }
+        val at = project.parts.indexOfFirst { it.id == state.chosenPart }.let { if (it < 0) project.parts.size else it + 1 }
+        val joined = project.copy(parts = project.parts.take(at) + new + project.parts.drop(at))
+        if (joined.parts.size > MOST_PARTS) throw CannotMake(FULL)
+        try {
+            joined.movie(all) { it.id }
+        } catch (_: CannotMake) {
+            // Each of them can be made by itself, so it's what was changed here.
+            throw CannotMake("This clip has all its sounds in one, so the sounds you changed can't be changed in it. Set them back to normal first, on your PC if you changed them there.")
+        }
+        return joined
+    }
+
+    /** One step to undo. [to] is from [with], and the videos of [clips] are here now. */
+    fun add(to: Project, clips: List<Clip>) {
+        settle()
+        val ids = clips.map { it.id }.toSet()
+        all = all.filter { it.id !in ids } + clips
+        val first = to.parts.indexOfFirst { part -> project.parts.none { it.id == part.id } }
+        val timed = project.canTimeAreas && !to.canTimeAreas && project.areas.any { it.spans != null }
+        // To see what was added right away.
+        state = state.copy(positionMs = to.parts.take(first.coerceAtLeast(0)).sumOf { it.lengthMs })
+        keep(project)
+        show(to)
+        state = state.copy(chosenPart = to.parts.getOrNull(first)?.id ?: state.chosenPart)
+        showMovie()
+        if (timed) say("With another clip in it, what you hid is hidden all the time.")
     }
 
     override fun crop(to: CropTo) { if (to != project.crop) step(project.copy(crop = to, cropAt = 0.5f)) }
@@ -214,6 +277,7 @@ class Editor(
 
     private companion object {
         const val MOST_STEPS = 100
+        const val FULL = "A video can have $MOST_PARTS parts at most."
     }
 }
 
