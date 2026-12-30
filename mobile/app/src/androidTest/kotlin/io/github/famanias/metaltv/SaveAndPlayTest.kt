@@ -38,8 +38,11 @@ class SaveAndPlayTest {
     private fun storeOf(lateMs: Long): ClipStore {
         val state = MutableStateFlow(StoreState(Account.Connected("player@example.com"), listOf(clip), downloads = mapOf(clip.id to Download.Done(file.length()))))
         fun save() { state.value = state.value.copy(clips = listOf(clip.copy(details = details.copy(edit = details.edit!!.copy(trim = listOf(0.5, 3.5)))))) }
-        return Proxy.newProxyInstance(ClipStore::class.java.classLoader, arrayOf(ClipStore::class.java)) { _, method, given ->
+        return Proxy.newProxyInstance(ClipStore::class.java.classLoader, arrayOf(ClipStore::class.java)) { self, method, given ->
             when (method.name) {
+                "equals" -> self === given[0]
+                "hashCode" -> System.identityHashCode(self)
+                "toString" -> "store"
                 "getState" -> state
                 "video" -> file
                 "videoUri" -> Uri.fromFile(file)
