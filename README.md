@@ -1,45 +1,194 @@
-<img src="assets/metal-tv.png" width="96" alt="">
+<h1 align="center">
+  <img src="assets/metal-tv.png" alt="" width="64" valign="middle" /> Metal
+</h1>
 
-# Metal
+<p align="center">
+  <a href="https://github.com/Famanias/metal-tv/releases/latest"><img src="https://img.shields.io/github/v/release/Famanias/metal-tv?style=flat&label=release&color=F59E0B" alt="Latest release" /></a>
+  <a href="https://github.com/Famanias/metal-tv/releases"><img src="https://img.shields.io/github/downloads/Famanias/metal-tv/total?style=flat&color=F59E0B" alt="Total downloads" /></a>
+  <a href="https://github.com/Famanias/metal-tv/actions/workflows/ci.yml"><img src="https://github.com/Famanias/metal-tv/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI status" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-F59E0B?style=flat" alt="License: MIT" /></a>
+</p>
 
-Open-source, local-first, pure-Rust Windows desktop game clipping and recording tool.
+<h2 align="center">The clip recorder for your games</h2>
 
-## Workspace Architecture
+<p align="center">
+  Something great just happened? Press F8, and Metal saves the last minute.<br />
+  Free and open source, with no account, no watermark and no tracking. Your clips stay on your PC.
+</p>
 
-- `crates/metal-core` — Brand constants (`brand.rs`), filename sanitization, models, atomic TOML config, NDJSON IPC protocol, embedded 150+ game detector (`assets/games.json`), target-size bitrate math, and filesystem library store.
-- `crates/metal-ffmpeg` — Out-of-process FFmpeg/ffprobe discovery, Win32 Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`), hardware encoder probing (`NVENC`/`AMF`/`QSV`/`libx264`/Media Foundation), incremental fMP4 parser, 3-pipe capture args, trim/compress exporter, 4-channel `amerge` audio preview, and thumbnail generator.
-- `crates/metal-daemon` — Headless background capture daemon with single-instance Win32 mutex, 3-pipe FFmpeg feeder with drop-oldest video queue, bounded fMP4 RAM ring buffer, shared Win32 `SetWinEventHook` + `RegisterHotKey` + `SetTimer` message loop, and NDJSON named-pipe IPC server.
-- `crates/metal-toast` — Zero-GPU in-game corner toast overlay (`tiny-skia` + `fontdue` -> Win32 `UpdateLayeredWindow` click-through window) with `--dump-png <path>` support.
-- `crates/metal-cloud` — HTTP client, secrets in Windows Credential Manager, uploads to where the user shares clips, and the optional upload to their own Google Drive.
-- `crates/metal-ui` — Frameless `egui`/`eframe` (`glow` backend) desktop UI with Library, Empty State, Clip Viewer + Quick Trim + Dual-Track Audio Mixer (`DualTrackMixer`), Prep & Share (`OUTPUT SUMMARY`, `CF_HDROP` clipboard copy, Explorer reveal, web uploader), Settings, Storage Management modal, and system tray icon.
+<h3 align="center"><a href="https://github.com/Famanias/metal-tv/releases/latest/download/MetalTV-App-win-Setup.exe"><ins>Download for Windows</ins></a> &nbsp;·&nbsp; <a href="#install"><ins>Installation guide</ins></a></h3>
 
-## Build & Verification
+<p align="center">
+  <img src="docs/images/library.webp" alt="Metal's library: the newest clip as a large picture, and more clips below it. The top bar says that the replay is on and that F8 saves the last minute" width="960" />
+</p>
 
-```powershell
-cargo test --workspace
-cargo clippy --workspace --all-targets -- -D warnings
-cargo build --workspace --release
-```
+## Features
 
-## QA Harness Flags
+<table>
+<tr>
+<td width="50%" valign="middle">
 
-- `metal-toast.exe --dump-png <path>` — Renders the corner toast headlessly to a PNG file.
-- `metal-ui.exe --clips-dir <path> --qa-screen <empty|library|viewer|prep-share|settings>` — Launches directly into any screen with deterministic seeded clips.
-- `metal-daemon.exe --pipe <named-pipe> --config <config.toml>` — Runs an isolated daemon on its own pipe with its own settings. Its log goes beside the settings file.
-- `metal-daemon.exe --time-capture` — Logs the time and data rate of each step from the graphics card to FFmpeg. See [docs/capture-timing.md](docs/capture-timing.md).
-- `metal-toast.exe --hud <named-pipe> --corner <top_left|top_right|bottom_left|bottom_right>` — Shows the status HUD for the recorder on that pipe until it goes away.
+### Your best kills, saved for you
 
-## Frame Counts
+In Counter-Strike 2, Dota 2, League of Legends, Valorant and Marvel Rivals, Metal can save multi-kills by itself. You choose which ones count, for each game. Kills close together become one clip, named after the biggest, such as "Ace".
 
-The recorder's `daemon.log` has one line for each saved clip and finished recording:
+This is new and off by default. [How it works →](docs/auto-clipping.md)
 
-```
-Clip frames: 1800 written, 3 dropped, 2 repeated: C:\Clips\Game\Game 2026-01-01.mp4
-Recording frames: 36000 written, 0 dropped, 0 repeated: C:\Clips\Game\Game 2026-01-01 (2).mp4
-```
+</td>
+<td width="50%">
+  <img src="docs/images/auto-clips.webp" alt="The Auto Clips page in Settings, with a switch for each game and boxes for Double Kill, Triple Kill, 4 Kills and Ace in Valorant" width="100%" />
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
 
-`dropped` frames were captured but came too fast for FFmpeg. `repeated` frames were written twice to make up for those, and are part of `written`. A clip counts only its own part of the replay. Late or unchanged pictures from Windows aren't counted, and neither are recordings recovered after a crash.
+### Jump to every moment
 
-## Releases
+Bookmarks, and the kills that Metal noticed, have their own icons on the timeline. Click one to go there. Press F10 to bookmark something while you play, or B while you watch.
 
-See [docs/release.md](docs/release.md) for the installer, updates, signing and licences.
+</td>
+<td width="50%">
+  <img src="docs/images/moments.webp" alt="A clip playing in Metal, with icons for bookmarks and kills on its timeline and in the Moments list" width="100%" />
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### Cut, join and mix
+
+Trim a clip, cut out the boring part or add another clip. The game, your voice chat and your microphone are separate tracks, so you can still mute one afterwards. The original video never changes.
+
+</td>
+<td width="50%">
+  <img src="docs/images/cut.webp" alt="A clip split into three parts on the timeline, with separate volumes for game, voice chat and microphone" width="100%" />
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### Hide what nobody should see
+
+Draw a box over a name or a chat, and blur it or cover it. Every video, GIF and picture you make in Metal leaves it out, and so does every sound you muted.
+
+</td>
+<td width="50%">
+  <img src="docs/images/hide.webp" alt="A blurred box over part of the picture, with the choice between heavy blur and a solid box" width="100%" />
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### Share it at the right size
+
+Pick Discord, TikTok, YouTube, X or Facebook, and Metal makes a file that fits, wide or vertical. Then paste it into the chat. Metal can also upload for you, to your own Discord channel, storage or server.
+
+</td>
+<td width="50%">
+  <img src="docs/images/share.webp" alt="The Share panel with Discord, TikTok, YouTube, X and Facebook, and file sizes from 10 MB to the original" width="100%" />
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### Your clips on your phone
+
+With Metal for Android, you watch, edit and share the clips from your PC, and make a montage of the best ones. They come through your own Google Drive, and what you change on the phone also changes on the PC.
+
+The Android app isn't released yet. [More →](#android)
+
+</td>
+<td width="50%">
+  <img src="docs/images/phone.webp" alt="Three screens of the Android app: the library, a clip with its moments, and Auto montage" width="100%" />
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### Clip mobile games
+
+The Android app also records the games on your phone. Tap the floating button to save the last 15, 30 or 60 seconds, then cut, crop or hide parts of it right there. This works without a PC or Google Drive.
+
+</td>
+<td width="50%">
+  <img src="docs/images/phone-record-edit.webp" alt="Three screens of the Android app: recording a game, cutting a clip, and hiding part of the picture" width="100%" />
+</td>
+</tr>
+</table>
+
+**Also in the box:**
+
+- **Light on your PC:** your graphics card makes the video where it can (NVIDIA, AMD or Intel). The replay is kept in memory, not on your disk.
+- **Full recordings:** press F9 to record a whole match.
+- **Finds your games:** it knows more than 200 of them, and you can choose any other window.
+- **"Metal, clip that":** save a clip by voice. It's understood on your PC, and what you say isn't sent anywhere.
+- **Webcam:** put yourself in a corner of the picture.
+- **Albums, tags and search:** find a clip by game, name, tag or map.
+- **GIFs and screenshots:** make them from a clip, or with a key while you play.
+- **Google Drive backup:** new clips upload to your own Drive after you play, if you connect it. They upload as recorded, with the parts you hid.
+- **Storage limit:** when your clips reach 50 GB, the oldest are deleted to make room. You can change the limit or turn it off, and favorites always stay.
+- **A page for your group:** [Metal gallery](gallery/README.md) is a small website for clips that you run yourself.
+
+_The clips in these pictures are from made-up games._
+
+## Install
+
+### Windows
+
+You need Windows 10 or 11, 64-bit. Recording voice chat as a separate track needs Windows 11.
+
+1. Download **[MetalTV-App-win-Setup.exe](https://github.com/Famanias/metal-tv/releases/latest/download/MetalTV-App-win-Setup.exe)**. The file still has the app's old name, Metal TV, and so does the app itself up to version 0.5.0.
+2. Open it. Metal isn't signed yet, so Windows may warn about an unknown publisher. Choose **More info**, then **Run anyway**.
+3. Metal installs for your Windows account and opens. It doesn't need an administrator, and it comes with everything it uses.
+
+If you'd rather not install it, unpack **[MetalTV-App-win-Portable.zip](https://github.com/Famanias/metal-tv/releases/latest/download/MetalTV-App-win-Portable.zip)** and start Metal from there. All versions, with what's new in each, are on the [releases page](https://github.com/Famanias/metal-tv/releases).
+
+**Updates:** Metal looks for a new version once a day and installs it when you say so. You can turn this off in **Settings > Updates**.
+
+**Uninstall:** use the Windows settings, like for any other app. Your clips and settings stay.
+
+### Save your first clip
+
+1. Leave Metal open or in the tray, and start a game. The top of the library says **Replay on** when it's ready.
+2. When something happens, press **F8**.
+3. The clip is in the library, and in the **Metal** folder of your Videos (**Metal TV** if version 0.5.0 or older made it).
+
+| While you play | Key |
+|---|---|
+| Save the last minute | F8 |
+| Start or stop a full recording | F9 |
+| Add a bookmark | F10 |
+| Take a screenshot | F7 |
+
+You can change the keys in **Settings > Hotkeys**, and the length of the replay in **Settings > Capture**, from 10 seconds to 20 minutes. Press **?** in Metal to see all other shortcuts.
+
+**Keys don't work in a game?** Some games run as administrator and block them. Metal tells you, and can restart itself as administrator to fix it.
+
+### Turn on automatic clips
+
+1. Open **Settings > Auto Clips**, turn on **Save My Best Kills by Themselves**, and click **Save Settings**.
+2. **Counter-Strike 2 and Dota 2:** restart the game once. For Dota 2, also add `-gamestateintegration` to its launch options in Steam.
+3. **Valorant and Marvel Rivals:** don't cover the kill list or the KO banner with an overlay. Metal finds your kills in the picture it records.
+
+It has been tested with recordings and made-up match data, but not confirmed in live matches yet. If it misses a kill, please [tell us](https://github.com/Famanias/metal-tv/issues).
+
+### Android
+
+The Android app isn't released yet. Once it is, its APK will be on the [releases page](https://github.com/Famanias/metal-tv/releases). Until then, you can [build it yourself](CONTRIBUTING.md#build-the-android-app). It needs Android 8 or newer.
+
+To see your PC's clips on the phone, connect Google Drive in Metal on your PC, under **Settings > Sharing**, and use the same Google account on the phone.
+
+## Privacy
+
+Metal has no servers, accounts, ads or tracking. It only goes online to look for updates, and for what you set up yourself, such as Google Drive or Discord. It doesn't inject anything into your games or read their memory. The [privacy policy](docs/privacy.md) has the details.
+
+## Help and ideas
+
+Found a bug, or missing something? [Open an issue](https://github.com/Famanias/metal-tv/issues).
+
+## Developing
+
+Metal for Windows is written in Rust, and the Android app in Kotlin. [CONTRIBUTING.md](CONTRIBUTING.md) explains how to build and test it, and [ARCHITECTURE.md](ARCHITECTURE.md) is a map of the code.
+
+## License
+
+Metal is free and open source under the [MIT License](LICENSE). The Windows app comes with [FFmpeg](https://ffmpeg.org), which is licensed under the [LGPLv3](https://www.gnu.org/licenses/lgpl-3.0.html). Its source code is attached to each release as `ffmpeg-source.zip`.
