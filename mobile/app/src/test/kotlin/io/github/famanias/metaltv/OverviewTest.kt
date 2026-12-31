@@ -1,14 +1,12 @@
 package io.github.famanias.metaltv
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.Duration
-import java.time.LocalDate
 import java.time.ZonedDateTime
 
-/** What goes into a montage, and the numbers. */
+/** What goes into a montage. */
 class OverviewTest {
     /** A Wednesday. */
     private val now = ZonedDateTime.parse("2026-12-30T12:00:00+01:00[Europe/Berlin]")
@@ -103,34 +101,13 @@ class OverviewTest {
         assertEquals(made.cuts.size, newVideo(made.cuts, listOf(clip("fine", triple))).parts.size)
     }
 
-    @Test fun the_same_fight_is_shown_and_counted_once() {
+    @Test fun the_same_fight_is_shown_once() {
         val byItself = clip("auto", triple, Duration.ofSeconds(100))
         val byHand = clip("hand", triple.map { it.copy(atMs = it.atMs + 5_003) }, Duration.ofSeconds(120))
         val next = clip("next", listOf(kill(10_000), kill(13_000, "Double Kill"), kill(18_000, "Triple Kill")), Duration.ofSeconds(60))
         assertEquals(listOf("next", "auto"), montage(byItself, byHand, next).ids)
-        assertEquals(2, countMultiKills(listOf(byItself, byHand, next)))
         // The hotkey clip starts after the first kill.
         val late = clip("late", triple.drop(1).map { it.copy(atMs = it.atMs - 12_000) }, Duration.ofSeconds(120))
-        assertEquals(1, countMultiKills(listOf(byItself, late)))
-        assertEquals("two in one clip", 2, countMultiKills(listOf(clip("a", triple + triple.map { it.copy(atMs = it.atMs + 10_000) }, seconds = 60.0))))
-        assertEquals(0, countMultiKills(listOf(clip("a", listOf(kill(1), Moment(5, "bookmark", label = "Ace"))))))
-    }
-
-    @Test fun the_numbers_are_for_the_weeks_that_are_shown() {
-        val clips = listOf(
-            clip("a", triple), clip("b", double, Duration.ofDays(2)), clip("c", ago = Duration.ofDays(3), game = "Apex Legends"),
-            clip("session", triple, Duration.ofDays(1), kind = Kind.Session), clip("export", triple, kind = Kind.Export),
-            clip("edge", ago = Duration.ofDays(37)), clip("before", triple, Duration.ofDays(38)), clip("nameless", ago = Duration.ofDays(3), game = ""),
-        )
-        val week = statsOf(clips, null, StatsBy.Week, now)
-        assertEquals(listOf(1, 0, 0, 0, 2, 2), week.bars.map { it.clips })
-        assertEquals(LocalDate.of(2026, 11, 23) to LocalDate.of(2026, 12, 28), week.bars.first().from to week.bars.last().from)
-        assertEquals(5 to 2, week.clips to week.multiKills)
-        assertEquals(listOf("VALORANT" to 3, "Apex Legends" to 1, "No game" to 1), week.byGame)
-        val month = statsOf(clips, "valorant", StatsBy.Month, now)
-        assertEquals(listOf(0, 0, 0, 0, 2, 2), month.bars.map { it.clips })
-        assertEquals(LocalDate.of(2026, 7, 1), month.bars.first().from)
-        assertEquals(4 to 3, month.clips to month.multiKills)
-        assertNull(Period.Always.start(now.toLocalDate()))
+        assertEquals(listOf("auto"), montage(byItself, late).ids)
     }
 }

@@ -26,7 +26,6 @@ sealed interface Place {
     @Serializable data class NewVideo(val cuts: List<Cut>) : Place
     @Serializable data class Join(val clips: List<String>) : Place
     @Serializable data object Montage : Place
-    @Serializable data object Stats : Place
 }
 
 /** Which screens are open, the last one on top. */

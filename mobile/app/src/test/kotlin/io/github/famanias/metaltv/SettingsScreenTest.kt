@@ -1,7 +1,10 @@
 package io.github.famanias.metaltv
 
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsOff
@@ -11,6 +14,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -45,7 +49,6 @@ class SettingsScreenTest {
         val store = settings(full)
         compose.shot("settings")
         compose.onNodeWithText("9.8 GB of 15 GB used").assertIsDisplayed()
-        compose.onNodeWithText("Privacy policy").assertIsDisplayed()
         compose.onNodeWithText("Disconnect").performClick()
         compose.shot("settings-disconnect")
         compose.onNodeWithText("Cancel").performClick()
@@ -54,6 +57,20 @@ class SettingsScreenTest {
         compose.onNodeWithText("Disconnect").performClick()
         compose.onAllNodesWithText("Disconnect").onLast().performClick()
         assertEquals(listOf("disconnect"), store.calls)
+    }
+
+    @Test fun says_what_metal_tv_is() {
+        val opened = mutableListOf<String>()
+        compose.show {
+            CompositionLocalProvider(LocalUriHandler provides object : UriHandler { override fun openUri(uri: String) { opened += uri } }) {
+                SettingsScreen(SampleStore(full), full, {}, {})
+            }
+        }
+        compose.onNodeWithText("Source code").performScrollTo().performClick()
+        compose.onNodeWithText("Privacy policy").performScrollTo().performClick()
+        compose.onNodeWithText("Version ", substring = true).assertExists()
+        compose.shot("settings-about")
+        assertEquals(listOf(SOURCE_CODE, PRIVACY_POLICY), opened)
     }
 
     @Test fun removes_downloads_only_after_a_question() {

@@ -93,7 +93,6 @@ private val FiltersSaver = listSaver<Filters, Any?>(
 
 /** What else can be done from the library. What's null isn't shown. */
 class LibraryActions(
-    val onStats: (() -> Unit)? = null,
     val onRecord: (() -> Unit)? = null,
     val onImport: (() -> Unit)? = null,
     /** With the clips that were picked, in that order. */
@@ -159,12 +158,11 @@ fun LibraryScreen(
             BackHandler { closeSearch() }
             SearchHeader(filters.query, typing, onType = { filter(filters.copy(query = it)) }, onClose = { closeSearch() })
         } else {
-            Header("METAL TV", start = { Image(painterResource(R.drawable.logo), null, Modifier.size(28.dp)) }) {
+            Header(null, start = { Image(painterResource(R.drawable.logo), "Metal TV", Modifier.size(32.dp).semantics { heading() }) }) {
                 if (anyClips) IconTap(R.drawable.ic_search, "Search") {
                     typing = true
                     searching = true
                 }
-                actions.onStats?.takeIf { anyClips }?.let { IconTap(R.drawable.ic_stats, "Stats", onTap = it) }
                 if (actions.canAdd) IconTap(R.drawable.ic_plus, "New", Metal.Amber) { adding = true }
                 IconTap(R.drawable.ic_settings, "Settings", onTap = onSettings)
             }

@@ -63,15 +63,3 @@ fun MontageRoute(store: ClipStore, state: StoreState, onEdit: (List<Cut>) -> Uni
         store::picture, { game = it }, { album = it }, { period = it }, { seconds = it }, { onEdit(montage.cuts) }, onBack,
     )
 }
-
-@Composable
-fun StatsRoute(store: ClipStore, state: StoreState, onOpen: (Clip) -> Unit, onBack: () -> Unit) {
-    var chosen by rememberSaveable { mutableStateOf<String?>(null) }
-    var by by rememberSaveable { mutableStateOf(StatsBy.Week) }
-    val game = Filters(game = chosen).known(remember(state.clips) { gamesOf(state.clips) }, emptyList()).game
-    StatsScreen(
-        remember(state.clips, game, by, LocalDate.now()) { statsOf(state.clips, game, by) },
-        remember(state.clips, game) { filterClips(state.clips, Filters(game = game)) },
-        store::picture, { chosen = it }, { by = it }, onOpen, onBack,
-    )
-}

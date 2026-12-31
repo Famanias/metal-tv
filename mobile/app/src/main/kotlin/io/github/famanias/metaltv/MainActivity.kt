@@ -111,9 +111,8 @@ fun MetalApp(store: ClipStore, features: Set<Feature> = Feature.here, onConnect:
                     is Place.Edit -> if (clip != null) EditRoute(store, clip, back, onSaved = { said = Said("Edit saved"); back() })
                     is Place.NewVideo -> NewVideoRoute(store, place.cuts, back)
                     is Place.Join -> JoinRoute(store, state, find(place.clips), { places.go(Place.NewVideo(it.flatMap(::cutsOf))) }, back)
-                    // Both keep what's chosen while something else is open over them.
+                    // Keeps what's chosen while the editor is open over it.
                     Place.Montage -> kept.SaveableStateProvider("montage") { MontageRoute(store, state, { places.go(Place.NewVideo(it)) }, back) }
-                    Place.Stats -> kept.SaveableStateProvider("stats") { StatsRoute(store, state, { places.go(Place.Watch(it.id)) }, back) }
                 }
                 // Deleted meanwhile, here or on the PC.
                 if (clip == null && (place is Place.Watch || place is Place.Details || place is Place.Edit)) LaunchedEffect(place) { places.back() }
@@ -124,7 +123,6 @@ fun MetalApp(store: ClipStore, features: Set<Feature> = Feature.here, onConnect:
                 LibraryScreen(
                     store, state, onConnect, { places.go(Place.Watch(it.id)) }, { places.go(Place.Settings) },
                     LibraryActions(
-                        onStats = go(Feature.Stats, Place.Stats),
                         onRecord = go(Feature.Record, Place.Record),
                         onImport = if (Feature.Import in features) pickVideos else null,
                         onCancelUpload = { store.cancelUpload(it.id) },

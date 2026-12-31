@@ -4,7 +4,6 @@ import java.time.DayOfWeek
 import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
-import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.temporal.TemporalAdjusters
 import kotlin.math.abs
@@ -24,15 +23,11 @@ data class Montage(val clips: List<MontageClip>) {
 
 /** The first day in it, or null for all of them. Weeks start on Monday. */
 fun Period.start(today: LocalDate): LocalDate? = when (this) {
-    Period.Week -> weekOf(today)
+    Period.Week -> today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
     Period.Month -> today.withDayOfMonth(1)
     Period.Year -> today.withDayOfYear(1)
     Period.Always -> null
 }
-
-fun weekOf(day: LocalDate): LocalDate = day.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
-
-fun Clip.dayIn(zone: ZoneId): LocalDate = createdAt.atZone(zone).toLocalDate()
 
 /**
  * How much there is to see: the kills in a row, or 0. A steal is worth as much as on the PC
@@ -92,18 +87,6 @@ private class Seen(val clip: Clip, val at: Instant, val highlight: Highlight) {
 
 /** An automatic clip waits for the fight to end, so it's saved up to a replay's length later than the other one. */
 private val SAVED_TWICE = Duration.ofMinutes(2)
-
-/** The multi-kills in [clips]. One that is in two of them counts once. */
-fun countMultiKills(clips: List<Clip>): Int {
-    val counted = mutableListOf<Seen>()
-    for ((clip, at) in clips.map { it to it.createdAt }.sortedBy { it.second }) {
-        for (highlight in highlightsOf(clip.moments).filter { it.icon is MomentIcon.Multi || it.icon == MomentIcon.Ace }) {
-            val seen = Seen(clip, at, highlight)
-            if (counted.takeLastWhile { Duration.between(it.at, at) <= SAVED_TWICE }.none(seen::sameAs)) counted += seen
-        }
-    }
-    return counted.size
-}
 
 /** How much is shown around each moment. */
 private data class Around(val beforeMs: Long, val afterMs: Long)
