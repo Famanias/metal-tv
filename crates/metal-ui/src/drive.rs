@@ -50,6 +50,8 @@ pub struct DriveLink {
     pub message: Option<String>,
     /// What stopped the uploads, once the user has been told.
     problem: Option<String>,
+    /// The same for what was asked for on the phone.
+    phone_problem: Option<String>,
     adding: Option<Receiver<Result<IpcResponse, String>>>,
 }
 
@@ -67,6 +69,7 @@ impl DriveLink {
             waiting: None,
             message: None,
             problem: None,
+            phone_problem: None,
             adding: None,
         };
         link.refresh(secrets);
@@ -194,6 +197,10 @@ impl DriveLink {
             if problem != self.problem {
                 notice.clone_from(&problem);
                 self.problem = problem;
+            }
+            if status.phone_problem != self.phone_problem {
+                self.phone_problem.clone_from(&status.phone_problem);
+                notice = status.phone_problem.clone().or(notice);
             }
         }
 

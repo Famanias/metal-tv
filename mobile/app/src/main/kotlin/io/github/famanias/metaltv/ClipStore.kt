@@ -45,6 +45,47 @@ interface ClipStore {
      * @throws java.io.IOException if Drive can't be asked.
      */
     suspend fun latest(clip: Clip): Clip
+
+    /**
+     * Uploads a video from this phone, now or once there's a connection, also after a restart. The PC
+     * then downloads it into its library. Does nothing for an [NewVideo.id] that's on its way or on
+     * Drive already. Needs a connected account. [StoreState.uploads] says how it goes, until the clip
+     * is in [StoreState.clips] instead.
+     */
+    fun upload(video: NewVideo)
+    fun cancelUpload(id: String)
+    fun retryUpload(id: String)
+
+    /**
+     * The clip's link that anyone can watch at, or null if it's off.
+     * @throws java.io.IOException with a sentence for the user, as the two below.
+     */
+    suspend fun shareLink(clip: Clip): ShareLink?
+
+    /** Uploads [video] beside the clip and gives its link. An earlier link of the clip stops working. */
+    suspend fun makeShareLink(clip: Clip, video: File, about: String, onProgress: (Float) -> Unit): ShareLink
+    suspend fun removeShareLink(clip: Clip)
+
+    // These work without internet too: [StoreState.clips] has the change at once, and the PC gets it later.
+
+    fun edit(clip: Clip, title: String, tags: List<String>, note: String, favorite: Boolean)
+
+    /** Keeps [edit] with the clip. What the PC hid or muted stays that way. */
+    fun saveEdit(clip: Clip, edit: Edit)
+    fun setFavorite(clips: List<Clip>, on: Boolean)
+
+    /** An album is a tag, so it's there as soon as a clip is in it. */
+    fun addToAlbum(clips: List<Clip>, album: String)
+    fun removeFromAlbum(clips: List<Clip>, album: String)
+    fun renameAlbum(from: String, to: String)
+
+    /** Moves them to Drive's trash. With [alsoFromPc] the PC's file goes to its Recycle Bin. */
+    fun delete(clips: List<Clip>, alsoFromPc: Boolean)
+
+    /** If there's one at that time already, it goes just behind it. */
+    fun addBookmark(clip: Clip, atMs: Long, label: String = "")
+    fun renameBookmark(clip: Clip, atMs: Long, label: String)
+    fun removeBookmark(clip: Clip, atMs: Long)
 }
 
 data class StoreState(
@@ -60,7 +101,14 @@ data class StoreState(
     val wifiOnly: Boolean = true,
     /** Goes up whenever a preview came or went. */
     val pictures: Int = 0,
+    /** The [Clip.id]s with changes that the PC hasn't taken over yet. */
+    val waiting: Set<String> = emptySet(),
+    /** Videos from this phone on their way to Drive. */
+    val uploads: List<Upload> = emptyList(),
 )
+
+/** [about] says which edits are in the video, so a link to an older one isn't taken for the current one. */
+data class ShareLink(val address: String, val about: String)
 
 sealed interface Account {
     /** Only for a moment after the start. */

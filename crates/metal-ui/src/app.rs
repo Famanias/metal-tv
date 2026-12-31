@@ -57,6 +57,7 @@ use metal_core::library::{protected_bytes, FsLibraryStore};
 use metal_core::models::{CaptureStatus, ClipMetadata, ExportRequest, ExportTarget};
 use metal_core::share::ShareService;
 use metal_core::sounds::{Sound, SoundSettings};
+use metal_core::moments::{add_bookmark, remove_bookmark, rename_bookmark, FROM_APP};
 use metal_core::traits::LibraryStore;
 use metal_ffmpeg::animation::AnimationFormat;
 use metal_ffmpeg::discovery::discover_ffmpeg;
@@ -64,7 +65,7 @@ use metal_ffmpeg::import::is_video;
 use metal_ffmpeg::job_object::JobObject;
 use metal_ffmpeg::probe::probe_media;
 use metal_ffmpeg::thumbnail::{drop_stale_thumbnail, generate_thumbnail};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::mpsc::TryRecvError;
 use std::sync::Arc;
@@ -150,6 +151,8 @@ pub struct MetalApp {
     dragged_out: Vec<PathBuf>,
     /// The daemon's `library_version` this list of clips reflects.
     pub library_version: u64,
+    /// Clips renamed on the phone whose files couldn't be renamed.
+    keep_names: HashSet<String>,
     pub thumbs: HashMap<PathBuf, egui::TextureHandle>,
     big_picture: BigPicture,
     game_art: GameArt,
@@ -284,6 +287,7 @@ impl MetalApp {
             message: None,
             dragged_out: Vec::new(),
             library_version: 0,
+            keep_names: HashSet::new(),
             thumbs: HashMap::new(),
             big_picture: BigPicture::default(),
             game_art: GameArt::default(),
@@ -521,6 +525,14 @@ impl MetalApp {
                 clip.id.clone_from(id);
             }
         }
+        // The pictures of clips that were edited on the phone since the last time are other ones now.
+        let edited: HashMap<&PathBuf, _> =
+            self.clips.iter().map(|c| (&c.file_path, c.changed.get("edit"))).collect();
+        for clip in &clips {
+            if edited.get(&clip.file_path).is_some_and(|before| *before != clip.changed.get("edit")) {
+                self.thumbs.remove(&FsLibraryStore::thumbnail_path_for(&clip.file_path));
+            }
+        }
         tell_copies_apart(&mut clips);
         self.clips = clips;
         self.new_titles = true;
@@ -528,6 +540,51 @@ impl MetalApp {
         self.album_folders.follow(&self.config.clips_dir, &self.clips);
         self.start_library_enrichment();
         self.follow_order();
+        self.follow_phone();
+    }
+
+    /// Finishes what the recorder leaves to the app after changes from the phone: only the app knows
+    /// which files it's using.
+    fn follow_phone(&mut self) {
+        if matches!(&self.route, ActiveRoute::Viewer(id) if !self.clips.iter().any(|c| c.id == *id)) {
+            // The open clip was deleted.
+            self.player = None;
+            self.viewer = None;
+            self.show_prep_share = false;
+            self.route = ActiveRoute::Library;
+        }
+        if matches!(self.route, ActiveRoute::Viewer(_)) {
+            self.follow_edit();
+            return;
+        }
+        let can = |c: &&ClipMetadata| {
+            c.rename_file && !self.keep_names.contains(&c.id) && !self.jobs.needs(&c.file_path)
+        };
+        let renamed = self.clips.iter().filter(can);
+        let renamed: Vec<(String, String)> = renamed.map(|c| (c.id.clone(), c.title.clone())).collect();
+        for (id, title) in renamed {
+            // If it doesn't work, the clip has its new title anyway. Trying again can wait for the
+            // next start.
+            let notice = self.notice.take();
+            if !self.edit_clip(&id, ClipEdit::Title(title)) {
+                self.keep_names.insert(id);
+            }
+            self.notice = notice;
+        }
+    }
+
+    /// Shows what the phone made of the open clip, unless it's being edited here: then the edit that
+    /// is saved last wins.
+    fn follow_edit(&mut self) {
+        let Some(vs) = self.viewer.as_mut().filter(|vs| !vs.edit_failed && vs.drag.is_none()) else { return };
+        let Some(clip) = self.clips.iter().find(|c| c.id == vs.clip_id).cloned() else { return };
+        let Ok(edit) = EditList::load(&clip.file_path) else { return };
+        let kept = vs.saved_edit.as_ref().is_some_and(|saved| *saved == vs.edit_to_save(&clip));
+        if !kept || vs.saved_edit.as_ref() == Some(&edit) {
+            return;
+        }
+        vs.take_over(&clip, edit, &self.clips);
+        self.open_player(&clip);
     }
 
     /// Follows what the library shows. A clip that no longer fits the filter since it was opened
@@ -661,6 +718,15 @@ impl MetalApp {
                     ClipEdit::Note(note) => c.note = note,
                     ClipEdit::AddTag(tag) => add_tag(&mut c.tags, &tag),
                     ClipEdit::RemoveTag(tag) => c.tags.retain(|t| *t != tag),
+                    ClipEdit::AddBookmark(at) => {
+                        add_bookmark(&mut c.events, at, FROM_APP, "");
+                    }
+                    ClipEdit::RenameBookmark(at, name) => {
+                        rename_bookmark(&mut c.events, at, &name);
+                    }
+                    ClipEdit::RemoveBookmark(at) => {
+                        remove_bookmark(&mut c.events, at);
+                    }
                     ClipEdit::Title(_) => {}
                 }
             })
@@ -718,12 +784,7 @@ impl MetalApp {
             let mut viewer = ViewerState::for_clip(&clip);
             match EditList::load(&clip.file_path) {
                 Ok(edit) => {
-                    viewer.restore(edit.clone());
-                    // Joined clips can have tracks this one doesn't.
-                    let joined = edit.segments.iter().map(|s| &s.source);
-                    let joined: Vec<&PathBuf> = joined.collect();
-                    let others = self.clips.iter().filter(|c| joined.contains(&&c.file_path));
-                    others.for_each(|other| viewer.hear(other));
+                    viewer.restore(edit.clone(), &self.clips);
                     viewer.saved_edit = Some(edit);
                 }
                 Err(_) => {
@@ -852,7 +913,7 @@ impl MetalApp {
             let open = self.viewer.as_ref().map(|vs| &vs.clip_id);
             let clip = self.clips.iter().find(|c| Some(&c.id) == open).cloned();
             if let Some((clip, vs)) = clip.zip(self.viewer.as_mut()) {
-                match vs.edit_to_save(&clip).save(&clip.file_path) {
+                match self.store.save_edit(&clip.file_path, &clip.id, &vs.edit_to_save(&clip)) {
                     Ok(()) => vs.edit_failed = false,
                     Err(e) => {
                         self.notice = Some(format!(
@@ -877,7 +938,7 @@ impl MetalApp {
         if current {
             return;
         }
-        let saved = edit.save(&clip.file_path);
+        let saved = self.store.save_edit(&clip.file_path, &clip.id, &edit);
         vs.edit_failed = saved.is_err();
         if let Err(e) = saved {
             vs.status_message = Some(format!("Your edit couldn't be saved: {e}"));
@@ -1729,6 +1790,7 @@ impl MetalApp {
                         if matches!(act, ViewerAction::TogglePlay | ViewerAction::Seek(_)) {
                             self.full_screen.wake(ctx);
                         }
+                        let bookmarks = vs.moments.edit.take();
                         match act {
                             // Playing starts at the top of the next frame.
                             ViewerAction::TogglePlay if !vs.playing => player.stop_playback(),
@@ -1767,6 +1829,9 @@ impl MetalApp {
                             }
                             Some(DetailsAction::Delete) => self.pending_delete = Some(clip.id.clone()),
                             None => {}
+                        }
+                        if let Some(edit) = bookmarks {
+                            self.edit_clip(&clip.id, edit);
                         }
                     } else {
                         self.player = None;
@@ -1978,6 +2043,7 @@ impl MetalApp {
                         &mut self.share_platform,
                         &mut vs.target,
                         &mut vs.frame,
+                        vs.edit.crop,
                         shareable.as_deref(),
                         &self.config.share,
                         self.share_problem.as_deref(),

@@ -126,6 +126,7 @@ impl ViewerState {
         }
         self.playhead_secs = (self.playhead_secs - first.start).max(0.0);
         self.edit.segments = vec![first];
+        self.editor.view = None;
         self.after_change();
     }
 
@@ -137,6 +138,7 @@ impl ViewerState {
         };
         (self.trim_start_secs, self.trim_end_secs) = (start, end);
         self.playhead_secs += start;
+        self.editor.view = None;
         self.change(|edit| edit.segments.clear());
     }
 
@@ -193,12 +195,30 @@ impl ViewerState {
     }
 
     /// Puts back a saved edit, with the volumes and the trim it was saved with.
-    pub fn restore(&mut self, edit: EditList) {
+    /// `clips` is the library: joined clips can have tracks this one doesn't.
+    pub fn restore(&mut self, edit: EditList, clips: &[ClipMetadata]) {
+        self.frame = edit.crop.map_or(FrameShape::Original, FrameShape::Cropped);
         self.edit = edit;
         for track in &mut self.tracks {
             *track = self.edit.with_volume(*track);
         }
+        let joined: Vec<_> = self.edit.segments.iter().map(|s| s.source.clone()).collect();
+        clips.iter().filter(|c| joined.contains(&c.file_path)).for_each(|other| self.hear(other));
         self.restore_trim();
+    }
+
+    /// Puts another edit in the place of the one that's open, as if the clip was opened again.
+    pub fn take_over(&mut self, clip: &ClipMetadata, edit: EditList, clips: &[ClipMetadata]) {
+        self.tracks = clip.tracks.clone();
+        (self.trim_start_secs, self.trim_end_secs) = (0.0, clip.duration_secs.max(0.2));
+        let at = self.playhead_secs;
+        self.restore(edit.clone(), clips);
+        self.playhead_secs = at;
+        self.undo.clear();
+        self.after_change();
+        self.saved_edit = Some(edit);
+        // Asks for a new one. What it shows may be hidden now.
+        self.thumbnail_of = Some((Vec::new(), None));
     }
 
     fn restore_trim(&mut self) {
@@ -252,7 +272,12 @@ impl ViewerState {
         // A kind that isn't shown now, from a joined clip taken out again, keeps what was saved.
         edit.volumes.retain(|v| self.tracks.iter().all(|t| t.kind != v.kind));
         let changed = self.tracks.iter().filter(|t| t.muted || t.gain != 1.0);
-        edit.volumes.extend(changed.map(|t| TrackVolume { kind: t.kind, gain: t.gain, muted: t.muted }));
+        edit.volumes.extend(changed.map(|t| {
+            let new = TrackVolume::new(t.kind, t.gain, t.muted);
+            // One that wasn't changed since it came from the phone can still be changed there.
+            let phone = TrackVolume { phone: true, ..new };
+            if self.edit.volumes.contains(&phone) { phone } else { new }
+        }));
         edit.volumes.sort_by_key(|v| v.kind as u8);
         if self.is_editing() {
             edit.trim = None;
@@ -315,6 +340,8 @@ impl ViewerState {
             let mut boxes = self.edit.blur.clone();
             let mut silent = Vec::new();
             if segment.source != clip.file_path {
+                // The times go by the open clip's own clock.
+                boxes.retain(|b| b.during.is_none());
                 let own = EditList::load(&segment.source).unwrap_or_default();
                 silent = own.silent();
                 boxes.extend(own.blur);

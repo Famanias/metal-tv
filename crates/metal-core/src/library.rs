@@ -1,3 +1,4 @@
+use crate::changes::{note_changes, PhoneChange};
 use crate::edit::{original_is_shareable, write_whole, EditList, MadeFrom, Private};
 use crate::models::{AudioTrack, ClipKind, ClipMetadata, TrackKind};
 use crate::sanitize::{resolve_unique_path, sanitize_filename_segment};
@@ -6,6 +7,9 @@ use chrono::{DateTime, Utc};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
+use windows::core::w;
+use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_ABANDONED, WAIT_OBJECT_0};
+use windows::Win32::System::Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject};
 
 #[derive(Debug, Clone)]
 pub struct FsLibraryStore {
@@ -37,9 +41,43 @@ pub enum CapOutcome {
 }
 
 /// One change to a clip at a time: each reads the sidecar, edits it and writes it back.
-fn lock_clips() -> MutexGuard<'static, ()> {
+fn lock_clips() -> ClipsLock {
     static CLIPS: Mutex<()> = Mutex::new(());
-    CLIPS.lock().unwrap_or_else(PoisonError::into_inner)
+    let here = CLIPS.lock().unwrap_or_else(PoisonError::into_inner);
+    ClipsLock { _between: BetweenPrograms::lock(), _here: here }
+}
+
+struct ClipsLock {
+    // Let go of first.
+    _between: Option<BetweenPrograms>,
+    _here: MutexGuard<'static, ()>,
+}
+
+/// The app and the recorder both change clips. If Windows won't share the lock, as between a
+/// recorder that runs as Administrator and an app that doesn't, it goes on without.
+struct BetweenPrograms(HANDLE);
+
+impl BetweenPrograms {
+    fn lock() -> Option<Self> {
+        unsafe {
+            let mutex = CreateMutexW(None, false, w!("Local\\MetalTvClips")).ok()?;
+            // A program that ended while it had the lock has let go of it.
+            let ours = [WAIT_OBJECT_0, WAIT_ABANDONED].contains(&WaitForSingleObject(mutex, 5000));
+            if !ours {
+                let _ = CloseHandle(mutex);
+            }
+            ours.then_some(Self(mutex))
+        }
+    }
+}
+
+impl Drop for BetweenPrograms {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = ReleaseMutex(self.0);
+            let _ = CloseHandle(self.0);
+        }
+    }
 }
 
 /// Repeats `op` for up to three seconds while another process has the file open. The preview's
@@ -371,9 +409,60 @@ impl FsLibraryStore {
     ) -> Result<ClipMetadata, StoreError> {
         let _one_at_a_time = lock_clips();
         let mut clip = self.load_for_change(video_path)?;
+        let before = clip.clone();
         change(&mut clip);
+        note_changes(&before, &mut clip, Utc::now());
         self.save_sidecar(&clip)?;
         Ok(clip)
+    }
+
+    /// Saves an edit that was made on this PC, and notes when: one from the phone that's older
+    /// doesn't replace it then.
+    pub fn save_edit(&self, video_path: &Path, id: &str, edit: &EditList) -> std::io::Result<()> {
+        let _one_at_a_time = lock_clips();
+        let before = EditList::load(video_path).ok();
+        edit.save(video_path)?;
+        // The phone doesn't change the moment for the thumbnail.
+        let same = before.is_some_and(|b| EditList { thumbnail_at: edit.thumbnail_at, ..b } == *edit);
+        if !same {
+            // What's hidden is saved by now. Without the note, the worst is that an older edit wins.
+            let _ = self.load_for_change(video_path).and_then(|mut clip| {
+                clip.id = id.to_string();
+                clip.changed.insert("edit".into(), Utc::now());
+                self.save_sidecar(&clip)
+            });
+        }
+        Ok(())
+    }
+
+    /// Makes a change from the phone, except for what was changed here later. Returns whether
+    /// anything was. The file keeps its name for now: see `ClipMetadata::rename_file`.
+    pub fn apply_phone_change(&self, video_path: &Path, change: &PhoneChange) -> Result<bool, StoreError> {
+        let _one_at_a_time = lock_clips();
+        let mut clip = self.load_for_change(video_path)?;
+        let title = clip.title.clone();
+        let mut done = change.apply(&mut clip.details_mut());
+        // An edit that can't be read may say what has to stay hidden, so it isn't replaced.
+        if let Ok(old) = EditList::load(video_path) {
+            if let Some(new) = change.newer_edit(&mut clip.changed) {
+                let joined = new.parts.iter().any(|part| part.clip.as_ref() != Some(&clip.id));
+                let others = if joined { self.list_clips()? } else { Vec::new() };
+                let edit = new.onto(&old, |id| match id == clip.id {
+                    true => Some(video_path.to_path_buf()),
+                    false => others.iter().find(|c| c.id == id).map(|c| c.file_path.clone()),
+                });
+                if edit != old {
+                    edit.save(video_path)?;
+                }
+                done = true;
+            }
+        }
+        if !done {
+            return Ok(false);
+        }
+        clip.rename_file |= clip.title != title;
+        self.save_sidecar(&clip)?;
+        Ok(true)
     }
 
     /// Removes the clip and the files beside it. The note of what has to stay hidden or silent is
@@ -487,12 +576,15 @@ impl LibraryStore for FsLibraryStore {
         }
         let _one_at_a_time = lock_clips();
         let mut updated = self.load_for_change(old)?;
+        let before = updated.clone();
         updated.id.clone_from(&clip.id);
         let stem = sanitize_filename_segment(new_title);
         updated.title = match new_title.trim() {
             "" => stem.clone(),
             title => title.to_string(),
         };
+        updated.rename_file = false;
+        note_changes(&before, &mut updated, Utc::now());
 
         let parent = old.parent().unwrap_or(&self.root);
         let same_name = old

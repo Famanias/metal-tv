@@ -184,7 +184,7 @@ pub fn filter_clips<'a>(
             // Every word has to be somewhere, so "valorant clutch" finds a game and a tag.
             words.is_empty() || {
                 let tags = c.tags.join("\n");
-                let text = format!("{}\n{}\n{tags}\n{}", c.title, c.game, c.note).to_lowercase();
+                let text = format!("{}\n{}\n{}\n{tags}\n{}", c.title, c.game, c.map, c.note).to_lowercase();
                 words.iter().all(|w| text.contains(w))
             }
         })
@@ -642,7 +642,7 @@ fn favorite_star(ui: &Ui, clip: &ClipMetadata, card: &egui::Response, center: Po
     resp.on_hover_text(tip).clicked()
 }
 
-fn menu_item(ui: &mut Ui, icon: VectorIcon, text: &str, enabled: bool) -> bool {
+pub fn menu_item(ui: &mut Ui, icon: VectorIcon, text: &str, enabled: bool) -> bool {
     let sense = if enabled { Sense::click() } else { Sense::hover() };
     let (rect, resp) = ui.allocate_exact_size(vec2(MENU_W, 30.0), sense);
     resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, text));

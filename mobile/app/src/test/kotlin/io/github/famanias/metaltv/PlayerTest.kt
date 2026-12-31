@@ -39,7 +39,8 @@ class PlayerTest {
 
     @Test fun a_tap_close_to_a_bookmark_means_the_bookmark() {
         val marks = listOf(Bookmark(75_000), Bookmark(78_000), Bookmark(500_000))
-        fun at(x: Float, marks: List<Bookmark>, ms: Long = 120_000) = bookmarkAt(x, 1200f, 48f, ms, marks)?.atMs
+        fun at(x: Float, marks: List<Bookmark>, ms: Long = 120_000) =
+            markAt(x, 1200f, 48f, ms, markMoments(marks.map { Moment(it.atMs, "bookmark") }, ms, 1200f, 10f))?.atMs
         assertEquals(75_000L, at(710f, marks))
         assertEquals(78_000L, at(770f, marks))
         assertNull(at(600f, marks))
@@ -98,6 +99,32 @@ class PlayerTest {
         playback.moveTo(drive)
         assertEquals(drive to 30_000L, player.loaded.last().let { it.first.localConfiguration!!.uri to it.second })
         assertEquals(false, player.playWhenReady)
+    }
+
+    @Test fun a_new_edit_goes_on_at_the_same_moment_in_the_same_player() {
+        val player = SamplePlayer()
+        val playback = Playback(player, Uri.parse("file:///a.mp4"), 120_000)
+        playback.goTo(30_000)
+        playback.playOnly(listOf(Cut("a", 10_000, 20_000), Cut("a", 25_000, 60_000)))
+        assertEquals(2, player.items.size)
+        assertEquals(1 to 5_000L, player.currentMediaItemIndex to player.currentPosition)
+        assertEquals(45_000L to 15_000L, playback.durationMs to playback.positionMs)
+        // That moment is gone now.
+        playback.playOnly(listOf(Cut("a", 0, 5_000)))
+        assertEquals(0L, playback.positionMs)
+        assertEquals(true, player.playWhenReady)
+    }
+
+    @Test fun the_editor_can_be_left_while_its_picture_is_still_there() {
+        // Leaving takes the picture away first, and then the player.
+        val source = EditSource(java.io.File("a.mp4"), VideoFacts(1920, 1080, 60_000, 0), emptyList())
+        val player = EditPlayer(context, mapOf("a" to source), kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main))
+        val texture = android.graphics.SurfaceTexture(false)
+        player.onSurfaceTextureAvailable(texture, 100, 100)
+        player.show(Movie(listOf(Piece("a", 0, 60_000))), 0)
+        player.start()
+        player.onSurfaceTextureDestroyed(texture)
+        player.stop()
     }
 
     @Test fun the_real_player_can_be_made() = clipPlayer(context, DefaultDataSource.Factory(context)).release()

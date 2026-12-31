@@ -1,6 +1,6 @@
 use crate::discovery::FfmpegPaths;
 use crate::job_object::{JobError, JobObject};
-use crate::render::{seek_args, Picture, Size};
+use crate::render::{seek_args, Clock, Picture, Size};
 use std::fs::File;
 use std::io::Read;
 use std::os::windows::io::{FromRawHandle, OwnedHandle};
@@ -57,14 +57,15 @@ fn spawn_video(
 ) -> Result<(Child, File), JobError> {
     let (frames, pipe) = wide_pipe(4 << 20)?;
     let mut filter = "sws_flags=fast_bilinear;".to_owned();
+    let clock = Some(Clock { start: start_secs, speed });
     if speed == 1.0 {
-        filter += &picture.filters("0:v:0", "v");
+        filter += &picture.filters("0:v:0", "v", clock);
     } else {
         // `fps` picks the nearest frame, up to half a step ahead. Going faster makes that step
         // longer, which would show a frame from after a cut. The delay takes the extra off again.
         let late = (0.5 - 0.5 / speed).max(0.0) / f64::from(picture.fps);
         filter += &format!("[0:v:0]settb=AVTB,setpts=(T/{speed}+{late:.6})/TB[timed];");
-        filter += &picture.filters("timed", "v");
+        filter += &picture.filters("timed", "v", clock);
     }
     let mut cmd = Command::new(&paths.ffmpeg);
     cmd.args(["-hide_banner", "-loglevel", "error"])

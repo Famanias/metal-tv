@@ -166,8 +166,8 @@ fn a_box_drawn_on_the_picture_stops_the_original_from_being_shared() {
     rig.vs().blur.open = true;
     rig.vs().blur.style = BlurStyle::Solid;
     rig.frame(vec![]);
-    // The video is 814x458, below the title bar.
-    let at = |x: f32, y: f32| Pos2::new(81.0 + x * 814.0, 48.0 + y * 458.0);
+    // The video is 773x435, below the title bar.
+    let at = |x: f32, y: f32| Pos2::new(101.5 + x * 773.0, 48.0 + y * 435.0);
     rig.drag(at(0.1, 0.5), at(0.3, 0.7));
     let boxes = rig.saved().blur;
     assert_eq!(boxes.len(), 1);
@@ -330,7 +330,7 @@ fn a_chosen_thumbnail_follows_the_cuts_and_survives_undo_and_hiding() {
     assert_eq!(rig.saved().thumbnail_at, Some(6.0), "Undo took the thumbnail back");
 
     // It isn't made again for every box, only once hiding is done.
-    let whole = BlurBox { x: 0.0, y: 0.0, w: 1.0, h: 1.0, style: BlurStyle::Solid };
+    let whole = BlurBox::new(0.0, 0.0, 1.0, 1.0, BlurStyle::Solid);
     rig.vs().blur.open = true;
     rig.vs().change(|edit| edit.blur.push(whole));
     rig.frame(vec![]);
@@ -350,7 +350,7 @@ fn the_scan_covers_what_was_hidden_before_thumbnails_did() {
     rig.frame(vec![]);
     assert!(rig.app.thumbs.contains_key(&thumb), "the library shows it");
 
-    let whole = BlurBox { x: 0.0, y: 0.0, w: 1.0, h: 1.0, style: BlurStyle::Solid };
+    let whole = BlurBox::new(0.0, 0.0, 1.0, 1.0, BlurStyle::Solid);
     let edit = EditList { blur: vec![whole], ..EditList::default() };
     edit.save(&main.file_path).unwrap();
     let shown = rig.app.thumbs[&thumb].id();
@@ -383,7 +383,7 @@ fn with_sound() -> Rig {
 }
 
 fn volume(kind: TrackKind, gain: f32, muted: bool) -> TrackVolume {
-    TrackVolume { kind, gain, muted }
+    TrackVolume::new(kind, gain, muted)
 }
 
 /// The mute button of the first track, and the start handle of the trim.
@@ -410,7 +410,7 @@ fn volume_mute_and_trim_are_there_when_the_clip_is_opened_again() {
     assert_eq!(rig.saved(), saved, "opening it changes nothing");
 
     // Undo takes back the hidden part, not what was set after it.
-    rig.vs().change(|edit| edit.blur = vec![BlurBox { x: 0.0, y: 0.0, w: 0.5, h: 0.5, style: BlurStyle::Solid }]);
+    rig.vs().change(|edit| edit.blur = vec![BlurBox::new(0.0, 0.0, 0.5, 0.5, BlurStyle::Solid)]);
     rig.vs().tracks[0].gain = 0.25;
     rig.vs().trim_end_secs = 7.0;
     rig.press(Key::Z, Modifiers::COMMAND);
@@ -510,7 +510,7 @@ fn a_joined_clips_volume_outlives_the_join() {
     let other = ClipMetadata { file_path: "other.mp4".into(), tracks, ..main.clone() };
     let edit = EditList { volumes: vec![volume(TrackKind::Mic, 1.0, true)], ..EditList::default() };
     let mut vs = ViewerState::for_clip(&main);
-    vs.restore(edit.clone());
+    vs.restore(edit.clone(), &[]);
     assert!(vs.tracks.is_empty());
     assert_eq!(vs.edit_to_save(&main), edit);
 
@@ -528,7 +528,7 @@ fn a_length_found_out_later_keeps_the_saved_trim() {
     for trim in [None, Some((2.0, 8.0))] {
         let edit = EditList { trim, ..EditList::default() };
         let mut vs = ViewerState::for_clip(&unknown);
-        vs.restore(edit.clone());
+        vs.restore(edit.clone(), &[]);
         assert_eq!(vs.edit_to_save(&unknown), edit, "nothing to compare it with yet");
         assert_eq!(vs.edit_to_save(&main), edit);
         vs.follow_length(&main);
@@ -554,7 +554,7 @@ fn the_preview_leaves_out_what_a_joined_clip_mutes() {
     let clips = rig.app.clips.clone();
     let mut heard = || rig.vs().timeline(&main, &clips).sources[&other.file_path].tracks.len();
     assert_eq!(heard(), 1);
-    let volumes = vec![TrackVolume { kind: TrackKind::Mic, gain: 0.0, muted: false }];
+    let volumes = vec![TrackVolume::new(TrackKind::Mic, 0.0, false)];
     EditList { volumes, ..EditList::default() }.save(&other.file_path).unwrap();
     assert_eq!(heard(), 0);
 }
@@ -564,7 +564,7 @@ fn deleting_a_box_while_dragging_it_leaves_the_others_alone() {
     let mut rig = Rig::new();
     rig.vs().blur.open = true;
     rig.frame(vec![]);
-    let at = |x: f32, y: f32| Pos2::new(81.0 + x * 814.0, 48.0 + y * 458.0);
+    let at = |x: f32, y: f32| Pos2::new(101.5 + x * 773.0, 48.0 + y * 435.0);
     rig.drag(at(0.1, 0.1), at(0.3, 0.3));
     rig.drag(at(0.6, 0.6), at(0.8, 0.8));
     let boxes = rig.saved().blur;
@@ -596,7 +596,7 @@ fn an_edit_that_couldnt_be_saved_is_saved_when_the_clip_is_left() {
     let path = EditList::path_for(&main.file_path);
     let in_the_way = path.with_extension("json.tmp");
     std::fs::create_dir(&in_the_way).unwrap();
-    let hidden = BlurBox { x: 0.1, y: 0.1, w: 0.2, h: 0.2, style: BlurStyle::Solid };
+    let hidden = BlurBox::new(0.1, 0.1, 0.2, 0.2, BlurStyle::Solid);
     rig.vs().change(|edit| edit.blur.push(hidden));
     rig.frame(vec![]);
     assert!(rig.vs().edit_failed && !path.exists());

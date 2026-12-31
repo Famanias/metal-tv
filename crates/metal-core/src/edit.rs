@@ -48,13 +48,53 @@ pub fn total_duration(segments: &[Segment]) -> f64 {
 }
 
 /// Shape of the exported picture.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FrameShape {
     #[default]
     Original,
     /// 1080x1920, the picture centred over a blurred copy of itself.
     Vertical,
+    /// Only a part of the picture.
+    Cropped(Crop),
+}
+
+/// The part of the picture that stays, as chosen on the phone.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Crop {
+    pub shape: CropShape,
+    /// Where it is in the room it has: 0 is at the left or top, 1 at the other side.
+    pub at: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CropShape {
+    /// 9:16
+    Tall,
+    /// 1:1
+    Square,
+}
+
+impl Crop {
+    pub fn label(self) -> &'static str {
+        match self.shape {
+            CropShape::Tall => "Crop 9:16",
+            CropShape::Square => "Crop 1:1",
+        }
+    }
+
+    /// Left, top, width and height of what stays of a picture, as fractions of it.
+    pub fn area(self, (w, h): (u32, u32)) -> (f32, f32, f32, f32) {
+        let picture = w.max(1) as f32 / h.max(1) as f32;
+        let wanted = match self.shape {
+            CropShape::Tall => 9.0 / 16.0,
+            CropShape::Square => 1.0,
+        };
+        let (cw, ch) = if wanted < picture { (wanted / picture, 1.0) } else { (1.0, picture / wanted) };
+        let at = if self.at.is_finite() { self.at.clamp(0.0, 1.0) } else { 0.5 };
+        ((1.0 - cw) * at, (1.0 - ch) * at, cw, ch)
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -75,6 +115,23 @@ pub struct BlurBox {
     pub h: f32,
     #[serde(default)]
     pub style: BlurStyle,
+    /// From when to when in its own clip it's hidden, in seconds. Always if not set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub during: Option<(f64, f64)>,
+    /// Made on the phone, which can change it. What was hidden here can't be shown again from there.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub phone: bool,
+}
+
+impl BlurBox {
+    pub const fn new(x: f32, y: f32, w: f32, h: f32, style: BlurStyle) -> Self {
+        Self { x, y, w, h, style, during: None, phone: false }
+    }
+
+    /// The same place in the picture, for any clip.
+    pub const fn anywhere(self) -> Self {
+        Self { during: None, phone: false, ..self }
+    }
 }
 
 /// How loud one kind of sound is, in this clip and in what's made from it.
@@ -83,6 +140,36 @@ pub struct TrackVolume {
     pub kind: TrackKind,
     pub gain: f32,
     pub muted: bool,
+    /// As in `BlurBox`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub phone: bool,
+}
+
+impl TrackVolume {
+    pub const fn new(kind: TrackKind, gain: f32, muted: bool) -> Self {
+        Self { kind, gain, muted, phone: false }
+    }
+
+    pub fn is_silent(&self) -> bool {
+        self.muted || self.gain < MIN_GAIN
+    }
+}
+
+/// `volumes` from the phone, except for what's silent on this PC and stays that way.
+pub fn keep_silent(old: &[TrackVolume], volumes: &[TrackVolume]) -> Vec<TrackVolume> {
+    let locked = |v: &&TrackVolume| v.is_silent() && !v.phone;
+    let mut kept: Vec<_> = old.iter().filter(locked).copied().collect();
+    let new = volumes.iter().filter(|v| v.muted || v.gain != 1.0).filter(|v| !old.iter().filter(locked).any(|o| o.kind == v.kind));
+    // The phone muted these, or this PC let go of them meanwhile. Either way the phone can undo it.
+    kept.extend(new.map(|v| TrackVolume { phone: v.is_silent(), ..*v }));
+    kept.sort_by_key(|v| v.kind as u8);
+    kept
+}
+
+/// `boxes` made on the phone, and everything that `old` hides from this PC.
+pub fn keep_hidden(old: &[BlurBox], boxes: &[BlurBox]) -> Vec<BlurBox> {
+    let here = old.iter().filter(|b| !b.phone);
+    here.chain(boxes.iter().filter(|b| b.phone)).copied().collect()
 }
 
 /// Shortest part the editor makes.
@@ -104,6 +191,9 @@ pub struct EditList {
     /// The moment of the clip chosen as its thumbnail, in seconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thumbnail_at: Option<f64>,
+    /// How the phone cropped it. Exports start out with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crop: Option<Crop>,
 }
 
 impl EditList {
@@ -153,7 +243,7 @@ impl EditList {
     /// The kinds of sound that can't be heard, muted or turned all the way down. Like a hidden part
     /// of the picture, they must not leave this PC.
     pub fn silent(&self) -> Vec<TrackKind> {
-        let silent = self.volumes.iter().filter(|v| v.muted || v.gain < MIN_GAIN);
+        let silent = self.volumes.iter().filter(|v| v.is_silent());
         silent.map(|v| v.kind).collect()
     }
 

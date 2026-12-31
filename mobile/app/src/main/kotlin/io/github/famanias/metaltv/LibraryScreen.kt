@@ -1,10 +1,13 @@
 package io.github.famanias.metaltv
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.ui.state.ToggleableState
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -39,8 +42,6 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -68,7 +69,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -91,8 +91,27 @@ private val FiltersSaver = listSaver<Filters, Any?>(
     restore = { Filters(it[0] as String, it[1] as String?, it[2] as String?, it[3] as Boolean) },
 )
 
+/** What else can be done from the library. What's null isn't shown. */
+class LibraryActions(
+    val onRecord: (() -> Unit)? = null,
+    val onImport: (() -> Unit)? = null,
+    /** With the clips that were picked, in that order. */
+    val onJoin: ((List<Clip>) -> Unit)? = null,
+    val onMontage: (() -> Unit)? = null,
+    /** Opens an album to make or change. Its clips can be picked, favorited and deleted then too. */
+    val onAlbum: ((Place.Album) -> Unit)? = null,
+    val onCancelUpload: (Upload) -> Unit = {},
+    val onRetryUpload: (Upload) -> Unit = {},
+) {
+    val canAdd get() = onRecord != null || onImport != null || onJoin != null || onMontage != null
+    val canSelect get() = onAlbum != null || onJoin != null
+}
+
 @Composable
-fun LibraryScreen(store: ClipStore, state: StoreState, onConnect: () -> Unit, onOpen: (Clip) -> Unit, onSettings: () -> Unit) {
+fun LibraryScreen(
+    store: ClipStore, state: StoreState, onConnect: () -> Unit, onOpen: (Clip) -> Unit, onSettings: () -> Unit,
+    actions: LibraryActions = LibraryActions(),
+) {
     var saved by rememberSaveable(stateSaver = FiltersSaver) { mutableStateOf(Filters()) }
     var searching by rememberSaveable { mutableStateOf(false) }
     // Not saved: coming back from a clip shouldn't bring up the keyboard.
@@ -124,28 +143,38 @@ fun LibraryScreen(store: ClipStore, state: StoreState, onConnect: () -> Unit, on
         filter(filters.copy(query = ""))
     }
 
+    var picked by rememberSaveable { mutableStateOf(emptyList<String>()) }
+    // In the order they were picked, without what was deleted meanwhile.
+    val selected = remember(shown, picked) { picked.mapNotNull { id -> shown.find { it.id == id } } }
+    val selecting = selected.isNotEmpty()
+    var adding by rememberSaveable { mutableStateOf(false) }
+
     Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top))) {
         val anyClips = state.clips.isNotEmpty()
-        if (searching && anyClips) {
+        if (selecting) {
+            BackHandler { picked = emptyList() }
+            SelectionHeader(selected.size, onClose = { picked = emptyList() }, onAll = { picked = shown.map { it.id } })
+        } else if (searching && anyClips) {
             BackHandler { closeSearch() }
             SearchHeader(filters.query, typing, onType = { filter(filters.copy(query = it)) }, onClose = { closeSearch() })
         } else {
-            Header("METAL TV", start = { Image(painterResource(R.drawable.logo), null, Modifier.size(28.dp)) }) {
+            Header(null, start = { Image(painterResource(R.drawable.logo), "Metal TV", Modifier.size(32.dp).semantics { heading() }) }) {
                 if (anyClips) IconTap(R.drawable.ic_search, "Search") {
                     typing = true
                     searching = true
                 }
+                if (actions.canAdd) IconTap(R.drawable.ic_plus, "New", Metal.Amber) { adding = true }
                 IconTap(R.drawable.ic_settings, "Settings", onTap = onSettings)
             }
         }
-        if (anyClips) {
-            FilterRow(filters, games, albums) { filter(it) }
+        if (anyClips && !selecting) {
+            FilterRow(filters, games, albums, actions.onAlbum) { filter(it) }
             Notice(state, onConnect)
         }
-        PullToRefreshBox(state.refreshing && anyClips, { store.refresh(byHand = true) }, Modifier.fillMaxSize()) {
+        PullToRefreshBox(state.refreshing && anyClips, { store.refresh(byHand = true) }, Modifier.weight(1f).fillMaxWidth()) {
             when {
-                !anyClips -> NoClips(state, onConnect, { store.refresh(byHand = true) })
-                shown.isEmpty() -> Message("No clips match", "Try a different search or filter.") {
+                !anyClips && state.uploads.isEmpty() -> NoClips(state, onConnect, { store.refresh(byHand = true) })
+                shown.isEmpty() && anyClips -> Message("No clips match", "Try a different search or filter.") {
                     MetalButton("Clear Filters") {
                         searching = false
                         filter(Filters())
@@ -164,14 +193,110 @@ fun LibraryScreen(store: ClipStore, state: StoreState, onConnect: () -> Unit, on
                         verticalArrangement = Arrangement.spacedBy(Gap),
                         horizontalArrangement = Arrangement.spacedBy(Gap),
                     ) {
+                        if (!selecting) items(state.uploads, key = { "upload ${it.id}" }, span = { GridItemSpan(maxLineSpan) }) {
+                            UploadRow(it, actions)
+                        }
                         items(shown, key = { it.videoId }) { clip ->
-                            ClipCard(clip, store.picture(clip), state.downloads[clip.id], width, now) { onOpen(clip) }
+                            val on = clip.id in picked
+                            fun toggle() { picked = if (on) picked - clip.id else picked + clip.id }
+                            ClipCard(
+                                clip, store.picture(clip), state.downloads[clip.id], width, now, on.takeIf { selecting },
+                                onHold = if (actions.canSelect) ::toggle else null,
+                            ) { if (selecting) toggle() else onOpen(clip) }
                         }
                     }
                 }
             }
         }
+        if (selecting) SelectionBar(store, selected, albums, actions) { picked = emptyList() }
     }
+    if (adding) NewSheet(actions) { adding = false }
+}
+
+@Composable
+private fun SelectionHeader(count: Int, onClose: () -> Unit, onAll: () -> Unit) = Column {
+    Row(
+        Modifier.fillMaxWidth().height(60.dp).padding(start = 4.dp, end = 6.dp),
+        Arrangement.spacedBy(4.dp), Alignment.CenterVertically,
+    ) {
+        IconTap(R.drawable.ic_close, "Stop selecting", onTap = onClose)
+        Text("$count selected", Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite }, style = Metal.Heading, maxLines = 1)
+        Box(
+            Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(Metal.Radius)).clickable(role = Role.Button, onClick = onAll).padding(horizontal = 10.dp),
+            Alignment.Center,
+        ) { Text("Select all", style = Metal.Body.copy(color = Metal.TextSecondary)) }
+    }
+    HorizontalDivider(color = Metal.Border)
+}
+
+/** What to do with the [clips] that are selected. */
+@Composable
+private fun SelectionBar(store: ClipStore, clips: List<Clip>, albums: List<String>, actions: LibraryActions, onDone: () -> Unit) {
+    var choosing by rememberSaveable { mutableStateOf(false) }
+    var deleting by rememberSaveable { mutableStateOf(false) }
+    // Without its details a clip can only be deleted.
+    val known = clips.filter { it.details != null }
+    val any = known.isNotEmpty()
+    BottomBar {
+        if (actions.onAlbum != null) {
+            BarItem(R.drawable.ic_album, "Album", enabled = any) { choosing = true }
+            val all = any && known.all { it.favorite }
+            BarItem(if (all) R.drawable.ic_star_filled else R.drawable.ic_star, if (all) "Unfavorite" else "Favorite", enabled = any) {
+                store.setFavorite(known, !all)
+                onDone()
+            }
+        }
+        actions.onJoin?.let { join ->
+            BarItem(R.drawable.ic_join, "Join", enabled = known.size > 1) {
+                join(known)
+                onDone()
+            }
+        }
+        if (actions.onAlbum != null) BarItem(R.drawable.ic_delete, "Delete", color = Metal.Danger) { deleting = true }
+    }
+    if (choosing) AlbumSheet(albums, { store.addToAlbum(known, it); onDone() }, { actions.onAlbum?.invoke(Place.Album(clips = known.map { it.id })); onDone() }) { choosing = false }
+    if (deleting) DeleteSheet(clips, { store.delete(clips, it); onDone() }) { deleting = false }
+}
+
+@Composable
+private fun NewSheet(actions: LibraryActions, onClose: () -> Unit) = Sheet("New", onClose) {
+    val rows = listOfNotNull(
+        actions.onRecord?.let { NewRow(R.drawable.ic_record, "Record a game", "Clip games on this phone", it) },
+        actions.onImport?.let { NewRow(R.drawable.ic_picture, "Import videos", "Add videos from your gallery", it) },
+        actions.onJoin?.let { NewRow(R.drawable.ic_film, "Join clips", "Make one video from several clips") { it(emptyList()) } },
+        actions.onMontage?.let { NewRow(R.drawable.ic_wand, "Auto montage", "Get a first cut made for you", it) },
+    )
+    Column {
+        for ((i, row) in rows.withIndex()) {
+            if (i > 0) Line()
+            SheetRow(row.icon, row.title, row.sub) { onClose(); row.onTap() }
+        }
+    }
+}
+
+private class NewRow(val icon: Int, val title: String, val sub: String, val onTap: () -> Unit)
+
+/** An imported video on its way to Drive. */
+@Composable
+private fun UploadRow(upload: Upload, actions: LibraryActions) = Row(
+    Modifier.fillMaxWidth().panel().padding(start = 14.dp, top = 8.dp, end = 4.dp, bottom = 8.dp),
+    Arrangement.spacedBy(8.dp), Alignment.CenterVertically,
+) {
+    val state = upload.state
+    Column(Modifier.weight(1f), Arrangement.spacedBy(4.dp)) {
+        Text(upload.title, style = Metal.Title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(
+            when (state) {
+                is UploadState.Waiting -> state.why
+                is UploadState.Running -> "Uploading • ${(state.fraction * 100).toInt()}%"
+                is UploadState.Failed -> state.why
+            },
+            style = if (state is UploadState.Failed) Metal.Small.copy(color = Metal.Text) else Metal.Small,
+        )
+        if (state is UploadState.Running) ProgressLine(state.fraction)
+    }
+    if (state is UploadState.Failed) IconTap(R.drawable.ic_replay, "Try again") { actions.onRetryUpload(upload) }
+    IconTap(R.drawable.ic_close, "Cancel the upload") { actions.onCancelUpload(upload) }
 }
 
 /** As high as [Header]. */
@@ -207,10 +332,16 @@ private fun SearchHeader(query: String, typing: Boolean, onType: (String) -> Uni
 }
 
 @Composable
-private fun FilterRow(filters: Filters, games: List<String>, albums: List<String>, onChange: (Filters) -> Unit) {
+private fun FilterRow(filters: Filters, games: List<String>, albums: List<String>, onAlbum: ((Place.Album) -> Unit)?, onChange: (Filters) -> Unit) {
     val content = @Composable {
         Choice("All Games", games, filters.game) { onChange(filters.copy(game = it)) }
-        Choice("All Albums", albums, filters.album) { onChange(filters.copy(album = it)) }
+        Choice("All Albums", albums, filters.album, { close ->
+            if (onAlbum != null) {
+                Line()
+                MenuLine("New album", icon = R.drawable.ic_plus) { close(); onAlbum(Place.Album()) }
+                filters.album?.let { MenuLine("Edit album", icon = R.drawable.ic_edit) { close(); onAlbum(Place.Album(it)) } }
+            }
+        }) { onChange(filters.copy(album = it)) }
         Box(
             Modifier.chip(filters.favorites)
                 .toggleable(filters.favorites, role = Role.Checkbox) { onChange(filters.copy(favorites = it)) }
@@ -244,45 +375,6 @@ private fun FilterRow(filters: Filters, games: List<String>, albums: List<String
     }
 }
 
-/** 36 dp high, but it can be tapped in 48 dp: Compose sees to that. */
-private fun Modifier.chip(on: Boolean): Modifier {
-    val shape = RoundedCornerShape(Metal.Radius)
-    return clip(shape).background(if (on) Metal.AmberTint else Metal.Control).border(1.dp, if (on) Metal.Amber else Metal.BorderStrong, shape)
-}
-
-/** A drop-down list. Null is [all] of them. */
-@Composable
-private fun Choice(all: String, names: List<String>, chosen: String?, onChoose: (String?) -> Unit) = Box {
-    var open by remember { mutableStateOf(false) }
-    val color = if (chosen != null) Metal.Amber else Metal.Text
-    Row(
-        Modifier.chip(chosen != null).clickable(role = Role.DropdownList) { open = true }
-            .heightIn(min = 36.dp).padding(start = 13.dp, end = 9.dp),
-        Arrangement.spacedBy(5.dp), Alignment.CenterVertically,
-    ) {
-        Text(chosen ?: all, Modifier.weight(1f, fill = false), style = Metal.Body.copy(color = color), maxLines = 1, overflow = TextOverflow.Ellipsis)
-        MetalIcon(R.drawable.ic_chevron_down, null, if (chosen != null) color else Metal.TextSecondary)
-    }
-    DropdownMenu(
-        open, { open = false },
-        shape = RoundedCornerShape(Metal.Radius), containerColor = Metal.Control, border = BorderStroke(1.dp, Metal.BorderStrong),
-    ) {
-        for (name in listOf(null) + names) {
-            val on = name == chosen
-            DropdownMenuItem(
-                { Text(name ?: all, style = Metal.Body.copy(color = if (on) Metal.Amber else Metal.Text)) },
-                onClick = {
-                    open = false
-                    onChoose(name)
-                },
-                Modifier.semantics { selected = on },
-                trailingIcon = if (on) ({ MetalIcon(R.drawable.ic_check, null, Metal.Amber, 20.dp) }) else null,
-            )
-        }
-        if (names.isEmpty()) Text("Games and tags come from your PC.", Modifier.padding(horizontal = 12.dp, vertical = 8.dp), style = Metal.Small)
-    }
-}
-
 /** What's wrong, while the clips stay. */
 @Composable
 private fun Notice(state: StoreState, onConnect: () -> Unit) {
@@ -292,6 +384,12 @@ private fun Notice(state: StoreState, onConnect: () -> Unit) {
         Arrangement.spacedBy(12.dp), Alignment.CenterVertically,
     ) {
         Text("Sign in again to see new clips.", Modifier.weight(1f), style = Metal.Body)
+        MetalButton("Connect", main = true, onTap = onConnect)
+    } else if (state.account is Account.None) Row(
+        modifier.panel().padding(start = 12.dp, top = 8.dp, end = 8.dp, bottom = 8.dp),
+        Arrangement.spacedBy(12.dp), Alignment.CenterVertically,
+    ) {
+        Text(state.account.problem ?: "Connect Google Drive to see your PC's clips.", Modifier.weight(1f), style = Metal.Body)
         MetalButton("Connect", main = true, onTap = onConnect)
     } else if (state.problem != null) Text(state.problem, modifier, style = Metal.Small)
 }
@@ -332,18 +430,24 @@ private fun Message(title: String?, text: String, more: @Composable () -> Unit) 
 }
 
 @Composable
-private fun ClipCard(clip: Clip, picture: File?, download: Download?, width: Int, now: ZonedDateTime, onTap: () -> Unit) =
-    Column(Modifier.fillMaxWidth().panel().clickable(role = Role.Button, onClick = onTap)) {
+private fun ClipCard(
+    clip: Clip, picture: File?, download: Download?, width: Int, now: ZonedDateTime,
+    /** Null while nothing is being selected. */
+    on: Boolean?, onHold: (() -> Unit)?, onTap: () -> Unit,
+) = Column(
+        Modifier.fillMaxWidth().then(if (on == true) Modifier.border(2.dp, Metal.Amber, RoundedCornerShape(Metal.Radius)) else Modifier).panel()
+            .combinedClickable(role = if (on != null) Role.Checkbox else Role.Button, onLongClickLabel = "Select", onLongClick = onHold, onClick = onTap)
+            .then(if (on != null) Modifier.semantics { toggleableState = ToggleableState(on) } else Modifier),
+    ) {
         Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f)) {
             ClipPicture(picture, width, Modifier.fillMaxSize())
+            if (on != null) Tick(on, Modifier.align(Alignment.TopEnd).padding(8.dp))
             val details = clip.details
             if (details != null) {
                 Pill(Modifier.align(Alignment.TopStart), amber = details.kind == Kind.Export) {
                     Text(details.kind.name.uppercase(), style = Metal.Title.copy(fontSize = 11.sp, lineHeight = 14.sp))
                 }
-                Pill(Modifier.align(Alignment.BottomEnd)) {
-                    Text(formatDuration(details.durationSecs), style = Metal.Numbers.copy(fontSize = 12.sp, lineHeight = 14.sp))
-                }
+                DurationPill(clip.editedSecs, Modifier.align(Alignment.BottomEnd))
             }
         }
         Row(
@@ -358,18 +462,10 @@ private fun ClipCard(clip: Clip, picture: File?, download: Download?, width: Int
                 { download.fraction }, Modifier.size(18.dp).semantics { contentDescription = "Downloading" },
                 Metal.TextSecondary, strokeWidth = 2.dp, trackColor = Metal.BorderStrong,
             )
-            if (download is Download.Done) Box(Modifier.size(18.dp).background(Metal.TextSecondary, CircleShape), Alignment.Center) {
+            if (download is Download.Done || clip.onlyHere) Box(Modifier.size(18.dp).background(Metal.TextSecondary, CircleShape), Alignment.Center) {
                 MetalIcon(R.drawable.ic_check, "On this phone", Metal.Surface, 14.dp)
             }
             if (clip.favorite) MetalIcon(R.drawable.ic_star_filled, "Favorite", Metal.Amber, 22.dp)
         }
     }
 
-/** On a picture, so it has its own dark background. */
-@Composable
-private fun Pill(modifier: Modifier, amber: Boolean = false, content: @Composable () -> Unit) = Box(
-    modifier.padding(7.dp).clip(CircleShape)
-        .background(if (amber) Metal.AmberTint else Metal.Canvas.copy(alpha = 0.85f))
-        .border(1.dp, if (amber) Metal.Amber else Metal.Border, CircleShape)
-        .padding(horizontal = 8.dp, vertical = 3.dp),
-) { content() }

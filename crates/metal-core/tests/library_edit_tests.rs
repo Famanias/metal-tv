@@ -180,10 +180,10 @@ fn renaming_a_clip_keeps_it_in_the_edits_that_join_it() {
     assert_eq!(edit.segments[1].source, renamed.file_path);
 }
 
-const BOX: BlurBox = BlurBox { x: 0.1, y: 0.1, w: 0.2, h: 0.2, style: BlurStyle::Solid };
+const BOX: BlurBox = BlurBox::new(0.1, 0.1, 0.2, 0.2, BlurStyle::Solid);
 
 fn muting(kind: TrackKind) -> EditList {
-    let volumes = vec![TrackVolume { kind, gain: 1.0, muted: true }];
+    let volumes = vec![TrackVolume::new(kind, 1.0, true)];
     EditList { volumes, ..EditList::default() }
 }
 
@@ -300,7 +300,7 @@ fn exports_and_thumbnails_follow_a_library_that_was_moved() {
     assert_eq!(thumb, Some(FsLibraryStore::thumbnail_path_for(&clip)));
     assert_eq!(FsLibraryStore::private_since(&export), None);
 
-    let hidden = BlurBox { x: 0.1, y: 0.1, w: 0.2, h: 0.2, style: BlurStyle::Solid };
+    let hidden = BlurBox::new(0.1, 0.1, 0.2, 0.2, BlurStyle::Solid);
     EditList { blur: vec![hidden], ..EditList::default() }.save(&clip).unwrap();
     assert_eq!(FsLibraryStore::private_since(&export), Some(Private::Hidden));
     // Saving the export's details notes its new place, and mustn't lose the clip's.

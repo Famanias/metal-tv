@@ -34,6 +34,16 @@ class SampleStore(first: StoreState = StoreState(Account.Connected("player@examp
     override fun download(clip: Clip) { calls += "download ${clip.id}" }
     override fun cancelDownload(clip: Clip) { calls += "cancel ${clip.id}" }
     override fun removeDownload(clip: Clip) { calls += "remove ${clip.id}" }
+    override fun upload(video: NewVideo) { calls += "upload ${video.title}" }
+    override fun cancelUpload(id: String) { calls += "cancel upload $id" }
+    override fun retryUpload(id: String) { calls += "retry upload $id" }
+    var link: ShareLink? = null
+    override suspend fun shareLink(clip: Clip) = link
+    override suspend fun makeShareLink(clip: Clip, video: File, about: String, onProgress: (Float) -> Unit): ShareLink {
+        calls += "link ${video.readText()}"
+        return ShareLink("https://drive.google.com/file/d/new/view", about).also { link = it }
+    }
+    override suspend fun removeShareLink(clip: Clip) { calls += "no link"; link = null }
     override fun removeAllDownloads() { calls += "remove all" }
     override fun video(clip: Clip): File? =
         if (state.value.downloads[clip.id] is Download.Done) File(context.filesDir, "${clip.id}.mp4") else null
@@ -41,6 +51,40 @@ class SampleStore(first: StoreState = StoreState(Account.Connected("player@examp
     @get:UnstableApi
     override val playerSource get() = DefaultDataSource.Factory(context)
     override suspend fun latest(clip: Clip): Clip = (now ?: throw java.io.IOException("offline"))(clip)
+
+    /** Changes these clips at once, as the real one does. */
+    private fun change(clips: List<Clip>, to: (ClipDetails) -> ClipDetails) = state.update { now ->
+        val ids = clips.map { it.id }.toSet()
+        now.copy(clips = now.clips.map { if (it.id in ids && it.details != null) it.copy(details = to(it.details)) else it })
+    }
+    private fun ids(clips: List<Clip>) = clips.joinToString(",") { it.id }
+
+    override fun edit(clip: Clip, title: String, tags: List<String>, note: String, favorite: Boolean) {
+        calls += "edit ${clip.id}: $title, $tags, $note, $favorite"
+        change(listOf(clip)) { it.copy(title = title, tags = tags, note = note, favorite = favorite) }
+    }
+    override fun saveEdit(clip: Clip, edit: Edit) {
+        calls += "cut ${clip.id}"
+        change(listOf(clip)) { it.copy(edit = edit.keeping(it.edit!!)) }
+    }
+    override fun setFavorite(clips: List<Clip>, on: Boolean) { calls += "favorite ${ids(clips)} $on"; change(clips) { it.copy(favorite = on) } }
+    override fun addToAlbum(clips: List<Clip>, album: String) { calls += "add ${ids(clips)} to $album"; change(clips) { it.copy(tags = it.tags.withTag(album)) } }
+    override fun removeFromAlbum(clips: List<Clip>, album: String) { calls += "take ${ids(clips)} from $album"; change(clips) { it.copy(tags = it.tags - album) } }
+    override fun renameAlbum(from: String, to: String) {
+        calls += "rename $from to $to"
+        change(state.value.clips) { details -> details.copy(tags = details.tags.map { if (it == from) to else it }) }
+    }
+    override fun delete(clips: List<Clip>, alsoFromPc: Boolean) {
+        calls += "delete ${ids(clips)}" + if (alsoFromPc) " and from the PC" else ""
+        state.update { it.copy(clips = it.clips - clips.toSet()) }
+    }
+    private fun moments(clip: Clip, to: (List<Moment>) -> List<Moment>) = change(listOf(clip)) { it.copy(moments = to(clip.moments).sortedBy(Moment::atMs)) }
+    override fun addBookmark(clip: Clip, atMs: Long, label: String) { calls += "bookmark ${clip.id} $atMs"; moments(clip) { it + Moment(atMs, "bookmark", "phone", label) } }
+    override fun renameBookmark(clip: Clip, atMs: Long, label: String) {
+        calls += "name ${clip.id} $atMs $label"
+        moments(clip) { all -> all.map { if (it.isBookmark && it.atMs == atMs) it.copy(label = label) else it } }
+    }
+    override fun removeBookmark(clip: Clip, atMs: Long) { calls += "unmark ${clip.id} $atMs"; moments(clip) { all -> all.filterNot { it.isBookmark && it.atMs == atMs } } }
 
     /** A coloured picture instead of a game. */
     override fun picture(clip: Clip): File? {

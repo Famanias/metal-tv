@@ -401,7 +401,7 @@ fn hiding_something_after_an_export_makes_a_new_one_before_it_is_uploaded() {
     let first = s.exports();
     assert_eq!(first.len(), 1);
 
-    let whole = BlurBox { x: 0.0, y: 0.0, w: 1.0, h: 1.0, style: BlurStyle::Solid };
+    let whole = BlurBox::new(0.0, 0.0, 1.0, 1.0, BlurStyle::Solid);
     let video = s.dir.path().join("clip.mp4");
     EditList { blur: vec![whole], ..EditList::default() }.save(&video).unwrap();
     s.app.jobs.retry(job.id, &s.app.config.share);
@@ -435,7 +435,7 @@ fn a_gif_is_copied_and_an_unreadable_edit_stops_everything() {
 /// Mutes the game's sound in a clip's saved edit.
 fn mute(video: &Path) {
     use metal_core::edit::{EditList, TrackVolume};
-    let volumes = vec![TrackVolume { kind: TrackKind::Game, gain: 1.0, muted: true }];
+    let volumes = vec![TrackVolume::new(TrackKind::Game, 1.0, true)];
     EditList { volumes, ..EditList::load(video).unwrap() }.save(video).unwrap();
 }
 
@@ -616,7 +616,7 @@ fn videos_from_elsewhere_are_copied_into_the_library() {
     assert_eq!(std::fs::read(&old).unwrap(), before, "the original isn't touched");
 
     // What a clip hides isn't in the video itself, so a copy would show it.
-    let hidden = BlurBox { x: 0.0, y: 0.0, w: 0.5, h: 0.5, style: BlurStyle::Solid };
+    let hidden = BlurBox::new(0.0, 0.0, 0.5, 0.5, BlurStyle::Solid);
     EditList { blur: vec![hidden], ..EditList::default() }.save(&old).unwrap();
     s.app.import(vec![old]);
     while s.app.jobs.busy() {

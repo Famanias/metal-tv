@@ -1,22 +1,24 @@
 //! Plays the part of a game that reports kills.
 
 use metal_cloud::http::{ask_local_game, Url};
-use metal_core::highlights::{state_config_paths, Game, Moment};
+use metal_core::highlights::{state_config_paths, Game, Maps, Moment};
 use metal_daemon::game_events::{install_configs, remove_configs, serve};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 #[test]
 fn kills_sent_with_the_right_token_are_reported() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     let (stop, found) = (Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(Vec::new())));
+    let (start, maps) = (Instant::now(), Arc::new(Mutex::new(Maps::default())));
     let server = {
-        let (stop, found) = (Arc::clone(&stop), Arc::clone(&found));
+        let (stop, found, maps) = (Arc::clone(&stop), Arc::clone(&found), Arc::clone(&maps));
         std::thread::spawn(move || {
-            serve(&listener, "right", &stop, &|event| found.lock().unwrap().push(event.moment)).unwrap();
+            serve(&listener, "right", &stop, &maps, &|event| found.lock().unwrap().push(event.moment)).unwrap();
         })
     };
     // In two parts, as a long request arrives.
@@ -46,6 +48,7 @@ fn kills_sent_with_the_right_token_are_reported() {
     stop.store(true, Ordering::Relaxed);
     server.join().unwrap();
     assert_eq!(*found.lock().unwrap(), [Moment::Kill(1), Moment::Kill(2)]);
+    assert_eq!(maps.lock().unwrap().between(start, Instant::now()), Some("Nuke"));
 }
 
 #[test]

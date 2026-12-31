@@ -268,15 +268,50 @@ class ClipScreenTest {
         assertTrue(player.playWhenReady)
     }
 
+    @Test fun plays_the_clips_that_were_added_to_it() {
+        val tall = baron.copy(details = baron.details!!.copy(width = 1080, height = 1920, edit = sampleEdit(blur = listOf(HiddenBox(0.2f, 0.2f, 0.3f, 0.1f)))))
+        store.state.value = store.state.value.copy(clips = store.state.value.clips.map { if (it.id == tall.id) tall else it })
+        open(ascent.copy(details = ascent.details!!.copy(edit = sampleEdit(parts = listOf(Part(ascent.id, 0.0, 10.0), Part(tall.id, 5.0, 15.0))))))
+        says("00:00 / 00:20")
+        assertEquals(listOf(ascent, tall).map(store::videoUri), player.items.map { it.localConfiguration!!.uri })
+        compose.onNodeWithText("This clip has parts of other clips", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("Add Bookmark").assertDoesNotExist()
+        compose.runOnIdle { player.seekTo(1, 4_000) }
+        says("00:14 / 00:20")
+        compose.shot("clip-joined")
+    }
+
     @Test fun says_what_is_different_here() {
         val edit = sampleEdit(parts = listOf(Part(null, 0.0, 3.0)), trim = listOf(1.0, 2.0))
         open(ascent.copy(details = ascent.details!!.copy(edit = edit, tracks = listOf(Track("game", 0), Track("mic", 1)))))
         says("The microphone isn't in this clip's sound.")
-        says("You cut this clip on your PC. Here it plays whole.")
+        says("This clip has parts of other clips in it. One of them can't be shown on this phone, so here it plays whole and without them.")
         compose.shot("clip-remarks")
-        update(ascent.copy(details = ascent.details.copy(edit = sampleEdit(trim = listOf(1.0, 2.0)))))
-        says("You trimmed this clip on your PC. Here it plays whole.")
+        update(ascent.copy(details = ascent.details.copy(edit = sampleEdit(volumes = listOf(Volume("game", 0.5f, false, phone = true))))))
+        says("You changed the sound of this clip.")
         compose.onNodeWithText("The microphone isn't in this clip's sound.").assertDoesNotExist()
+    }
+
+    @Test fun plays_the_clip_as_it_was_edited() {
+        // Two parts of it, with the bookmark at 01:15 in the second, and cropped to its right side.
+        val edit = sampleEdit(parts = listOf(Part(ascent.id, 10.0, 20.0), Part(ascent.id, 70.0, 90.0))).copy(crop = Crop(CropTo.Tall, 1f))
+        open(ascent.copy(details = ascent.details!!.copy(edit = edit)))
+        says("00:00 / 00:30")
+        assertEquals(listOf(10_000L to 20_000L, 70_000L to 90_000L), player.items.map { it.clippingConfiguration.startPositionMs to it.clippingConfiguration.endPositionMs })
+        tap("Pause")
+        compose.runOnIdle { player.seekTo(1, 4_000) }
+        says("00:14 / 00:30")
+        compose.shot("clip-edited")
+        tap("Back 10 seconds")
+        assertEquals(0 to 4_000L, player.currentMediaItemIndex to player.currentPosition)
+        tap("Forward 10 seconds")
+        assertEquals(1 to 4_000L, player.currentMediaItemIndex to player.currentPosition)
+        // Changed on the PC meanwhile.
+        update(ascent.copy(details = ascent.details.copy(edit = sampleEdit(trim = listOf(1.0, 26.0)))))
+        says("00:00 / 00:25")
+        // Another player beside this one could be one too many for the phone.
+        assertFalse(player.released)
+        assertEquals(1, made)
     }
 
     @Test fun downloads_and_removes() {
@@ -300,7 +335,7 @@ class ClipScreenTest {
     /** Gone from Drive, and then its download is removed too. */
     @Test fun closes_by_itself_when_the_clip_is_gone() {
         store.set(ascent, Download.Done(1))
-        compose.show { MetalApp(store) {} }
+        compose.show { MetalApp(store, emptySet()) {} }
         compose.onNodeWithText(ascent.heading).performClick()
         compose.waitForIdle()
         compose.onNodeWithText("Downloaded").performClick()
@@ -393,5 +428,26 @@ class ClipScreenTest {
         open(baron)
         compose.onNodeWithText("Share").performScrollTo().performClick()
         compose.shot("clip-small-refused")
+    }
+
+    @Test fun a_downloaded_video_that_does_not_start_gets_another_player_and_then_a_sentence() {
+        val made = mutableListOf<SamplePlayer>()
+        lateinit var playback: Playback
+        compose.mainClock.autoAdvance = false
+        compose.setContent { playback = rememberPlayback({ SamplePlayer().also { new -> made += new; new.stalls = true } }, android.net.Uri.parse("file:///a.mp4"), 60_000) }
+        fun wait(ms: Long) = repeat((ms / 100).toInt()) {
+            org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(100))
+            compose.mainClock.advanceTimeBy(100)
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            compose.waitForIdle()
+        }
+        wait(3_000)
+        assertEquals(1, made.size)
+        wait(10_000)
+        assertEquals(listOf(true, false), made.map { it.released })
+        assertEquals("The video couldn't be played.", playback.problem)
+        playback.retry(android.net.Uri.parse("file:///a.mp4"))
+        org.robolectric.shadows.ShadowLooper.idleMainLooper()
+        assertEquals(null, playback.problem)
     }
 }

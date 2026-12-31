@@ -2011,7 +2011,7 @@ dependencies = [
 
 [[package]]
 name = "metal-cloud"
-version = "0.4.8"
+version = "0.5.0"
 dependencies = [
  "chrono",
  "metal-core",
@@ -2024,7 +2024,7 @@ dependencies = [
 
 [[package]]
 name = "metal-core"
-version = "0.4.8"
+version = "0.5.0"
 dependencies = [
  "chrono",
  "directories",
@@ -2035,11 +2035,12 @@ dependencies = [
  "toml",
  "uuid",
  "windows 0.58.0",
+ "windows-core 0.58.0",
 ]
 
 [[package]]
 name = "metal-daemon"
-version = "0.4.8"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2060,7 +2061,7 @@ dependencies = [
 
 [[package]]
 name = "metal-ffmpeg"
-version = "0.4.8"
+version = "0.5.0"
 dependencies = [
  "metal-core",
  "serde",
@@ -2073,7 +2074,7 @@ dependencies = [
 
 [[package]]
 name = "metal-toast"
-version = "0.4.8"
+version = "0.5.0"
 dependencies = [
  "fontdue",
  "image",
@@ -2086,7 +2087,7 @@ dependencies = [
 
 [[package]]
 name = "metal-ui"
-version = "0.4.8"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "chrono",

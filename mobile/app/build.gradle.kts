@@ -12,7 +12,7 @@ val testKeystore = providers.gradleProperty("metaltv.testKeystore").orNull
 val releaseKeystore = providers.environmentVariable("ANDROID_KEYSTORE").orNull
 
 // The only place to change the version. Android and Google Play compare the number made from it.
-val appVersion = "0.1.0"
+val appVersion = "0.5.0"
 val versionNumber = appVersion.split(".").map(String::toInt).let { (major, minor, patch) ->
     require(minor < 100 && patch < 100) { "The version $appVersion has a part over 99" }
     major * 10_000 + minor * 100 + patch
@@ -27,6 +27,7 @@ android {
         targetSdk = 36
         versionCode = versionNumber
         versionName = appVersion
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     if (testKeystore != null) {
         signingConfigs.getByName("debug") {
@@ -58,6 +59,7 @@ android {
         }
     }
     buildFeatures.compose = true
+    buildFeatures.buildConfig = true
     testOptions.unitTests.isIncludeAndroidResources = true
     testOptions.unitTests.all {
         it.systemProperty("maven.repo.local", File(gradle.gradleUserHomeDir, "robolectric").path)
@@ -81,6 +83,8 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.10.0")
     implementation("com.google.android.gms:play-services-auth:22.0.0")
     implementation("androidx.media3:media3-exoplayer:1.11.2")
+    implementation("androidx.media3:media3-transformer:1.11.2")
+    implementation("androidx.media3:media3-effect:1.11.2")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.13.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.11.0")
 
@@ -89,5 +93,7 @@ dependencies {
     testImplementation("org.robolectric:robolectric:4.18.1")
     testImplementation("androidx.compose.ui:ui-test-junit4")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.11.0")
+    androidTestImplementation("androidx.test:runner:1.7.0")
+    androidTestImplementation("androidx.test.ext:junit:1.3.0")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
 }

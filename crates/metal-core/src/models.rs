@@ -1,3 +1,4 @@
+use crate::changes::Changed;
 use crate::edit::{BlurBox, FrameShape, MadeFrom, Segment};
 use crate::hotkeys::HotkeyAction;
 use chrono::{DateTime, Utc};
@@ -160,6 +161,9 @@ pub struct ClipMetadata {
     pub id: String,
     pub title: String,
     pub game: String,
+    /// Where it was played, as its players say it: `Mirage`. Empty if the game doesn't say.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub map: String,
     pub created_at: DateTime<Utc>,
     pub duration_secs: f64,
     pub width: u32,
@@ -191,6 +195,14 @@ pub struct ClipMetadata {
     /// For an export: every clip in it, also those in an export it was made from.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub made_from: Vec<MadeFrom>,
+    /// When the user last changed each detail, so the newest of a change here and one on the phone
+    /// wins.
+    #[serde(default, skip_serializing_if = "Changed::is_empty")]
+    pub changed: Changed,
+    /// The title was changed on the phone, and the file still has its old name. The app renames it:
+    /// it knows whether the clip is open or needed for an export.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rename_file: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -345,6 +357,11 @@ pub enum DriveActivity {
         #[serde(default)]
         clip: String,
     },
+    /// Getting a video that was added on the phone.
+    Downloading {
+        title: String,
+        percent: u8,
+    },
     /// Goes on by itself. Completes "Waiting …", such as "until your game closes".
     Waiting {
         why: String,
@@ -371,6 +388,10 @@ pub struct DriveStatus {
     pub used_bytes: Option<u64>,
     /// `None` if the account has no limit.
     pub limit_bytes: Option<u64>,
+    /// Goes up whenever something from the phone came into the library or changed there.
+    pub arrived: u64,
+    /// What couldn't be done that was asked for on the phone. A whole sentence.
+    pub phone_problem: Option<String>,
 }
 
 /// New clips that are posted to Discord by themselves.

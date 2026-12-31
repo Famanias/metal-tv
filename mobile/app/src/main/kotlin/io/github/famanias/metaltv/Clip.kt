@@ -18,6 +18,8 @@ data class Clip(
     val uploadedAt: String,
     val details: ClipDetails? = null,
     val noDetails: NoDetails? = null,
+    /** Recorded on this phone and not on Drive, so this is the only copy. */
+    val onlyHere: Boolean = false,
 ) {
     val createdAt: Instant get() = Instant.parse(details?.createdAt ?: uploadedAt)
     val game: String get() = details?.game.orEmpty()
@@ -49,9 +51,9 @@ private val AUTO_TITLE = Regex("""(.+?)_\d{4}-\d{2}-\d{2}.*""")
 /** What the PC replaces in a file name. */
 private val NOT_IN_FILES = Regex("""[<>:"/\\|?*]""")
 
-/** `VALORANT • Today 15:34`. The game is left out if it's in the heading already. */
+/** `Counter-Strike 2 • Mirage • Today 15:34`. The game is left out if it's in the heading already. */
 fun Clip.subline(now: ZonedDateTime = ZonedDateTime.now()): String =
-    listOf(if (headingHasGame) "" else game, formatWhen(createdAt, now)).filter { it.isNotEmpty() }.joinToString(" • ")
+    listOf(if (headingHasGame) "" else game, details?.map.orEmpty(), formatWhen(createdAt, now)).filter { it.isNotEmpty() }.joinToString(" • ")
 
 fun formatDuration(seconds: Double): String {
     val total = Math.round(seconds.coerceAtLeast(0.0))

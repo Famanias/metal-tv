@@ -2,6 +2,8 @@
 
 use crate::icons::{ghost_icon_button, VectorIcon};
 use crate::theme::{mono, ACCENT_AMBER, BG_HOVER, TEXT_FAINT, TEXT_ON_PICTURE, TEXT_PRIMARY};
+use crate::views::editor::Scale;
+use crate::views::moments::show_markers;
 use crate::views::viewer::{
     format_timestamp_precise, paint_said, video_clicks, TimelineDrag, ViewerAction, ViewerState,
 };
@@ -69,7 +71,9 @@ impl FullScreen {
 
     /// Seconds until the controls go, or `None` if they're gone.
     fn shown_for(&self, ctx: &Context) -> Option<f64> {
-        let in_use = ctx.input(|i| i.pointer.any_down()) || ctx.memory(|m| m.focused().is_some());
+        let in_use = ctx.input(|i| i.pointer.any_down())
+            || ctx.is_context_menu_open()
+            || ctx.memory(|m| m.focused().is_some() || m.any_popup_open() || m.top_modal_layer().is_some());
         let idle = ctx.input(|i| i.time) - self.woken_at;
         let left = if in_use { SHOWN_SECS } else { SHOWN_SECS - idle };
         (left > 0.0).then_some(left)
@@ -198,6 +202,9 @@ fn seek_bar(ui: &mut Ui, bar: Rect, clip: &ClipMetadata, state: &mut ViewerState
     p.rect_filled(Rect::from_x_y_ranges(x(start)..=x(end), bar.y_range()), 0.0, TEXT_ON_PICTURE.gamma_multiply(0.45));
     let at = x(state.playhead_secs);
     p.rect_filled(bar.with_max_x(at), 0.0, ACCENT_AMBER);
+    let scale = Scale { area: bar, start: 0.0, secs: total };
+    show_markers(ui, scale, bar.center().y, clip, state, action);
+    let p = ui.painter();
     let knob = if resp.hovered() || resp.dragged() || resp.has_focus() { 8.0 } else { 6.0 };
     p.circle_filled(Pos2::new(at, bar.center().y), knob, ACCENT_AMBER);
 }

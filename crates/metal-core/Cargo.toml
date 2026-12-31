@@ -14,6 +14,7 @@ chrono.workspace = true
 uuid.workspace = true
 directories.workspace = true
 windows.workspace = true
+windows-core.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

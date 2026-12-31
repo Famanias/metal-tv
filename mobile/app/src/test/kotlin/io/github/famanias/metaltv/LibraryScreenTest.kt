@@ -107,7 +107,7 @@ class LibraryScreenTest {
         compose.onNodeWithContentDescription("Search").performClick()
         compose.onNode(hasSetTextAction()).performTextInput("apex")
         compose.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
-        compose.onNodeWithText("METAL TV").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Metal TV").assertIsDisplayed()
         compose.onNodeWithText("Ascent 1v4 Clutch").assertIsDisplayed()
     }
 

@@ -8,13 +8,7 @@ use metal_core::sanitize::resolve_unique_path;
 use metal_core::traits::LibraryStore;
 use tempfile::tempdir;
 
-const BOX: BlurBox = BlurBox {
-    x: 0.1,
-    y: 0.2,
-    w: 0.3,
-    h: 0.1,
-    style: BlurStyle::Solid,
-};
+const BOX: BlurBox = BlurBox::new(0.1, 0.2, 0.3, 0.1, BlurStyle::Solid);
 
 #[test]
 fn splitting_lands_on_a_frame_and_keeps_the_total() {
@@ -93,7 +87,7 @@ fn blur_presets_round_trip() {
 fn volumes_trim_and_thumbnail_are_kept_and_older_edits_still_open() {
     let dir = tempdir().unwrap();
     let video = dir.path().join("clip.mp4");
-    let volume = |kind, gain, muted| TrackVolume { kind, gain, muted };
+    let volume = |kind, gain, muted| TrackVolume::new(kind, gain, muted);
     let edit = EditList {
         volumes: vec![
             volume(TrackKind::Game, 0.5, false),
@@ -119,7 +113,7 @@ fn a_clip_with_muted_sound_is_never_shareable_and_a_restored_one_neither() {
     let save = |name: &str, kind, gain, muted| {
         let video = dir.path().join(name);
         std::fs::write(&video, b"x").unwrap();
-        let edit = EditList { volumes: vec![TrackVolume { kind, gain, muted }], ..EditList::default() };
+        let edit = EditList { volumes: vec![TrackVolume::new(kind, gain, muted)], ..EditList::default() };
         edit.save(&video).unwrap();
         video
     };
@@ -133,4 +127,18 @@ fn a_clip_with_muted_sound_is_never_shareable_and_a_restored_one_neither() {
         assert!(!video.exists() && EditList::path_for(&video).exists());
         assert!(!original_is_shareable(&video));
     }
+}
+
+#[test]
+fn a_crop_keeps_the_chosen_part_of_the_picture() {
+    use metal_core::edit::{Crop, CropShape};
+    let near = |a: (f32, f32, f32, f32), b: [f32; 4]| {
+        assert!([a.0, a.1, a.2, a.3].iter().zip(b).all(|(a, b)| (a - b).abs() < 0.001), "{a:?} {b:?}");
+    };
+    let tall = 81.0 / 256.0;
+    let crop = |shape, at| Crop { shape, at };
+    near(crop(CropShape::Tall, 0.5).area((1920, 1080)), [(1.0 - tall) / 2.0, 0.0, tall, 1.0]);
+    near(crop(CropShape::Tall, 1.0).area((1920, 1080)), [1.0 - tall, 0.0, tall, 1.0]);
+    near(crop(CropShape::Square, 0.0).area((1080, 1920)), [0.0, 0.0, 1.0, 0.5625]);
+    near(crop(CropShape::Square, f32::NAN).area((100, 100)), [0.0, 0.0, 1.0, 1.0]);
 }

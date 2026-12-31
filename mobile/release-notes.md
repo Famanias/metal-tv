@@ -1,17 +1,23 @@
-## Metal TV for Android 0.1.0
+## Metal TV for Android 0.5.0
 
-Watch, download and share the clips that Metal TV on your PC uploads to your own Google Drive. Recording and editing stay on the PC.
+Your Metal TV clips on your phone: watch, edit and share them, and clip the games you play on the phone itself.
 
-Download **`MetalTV-Android-0.1.0.apk`** on your phone and open it. Android may ask you to allow installing apps from your browser. You need Android 8 or newer.
+Download **`MetalTV-Android-0.5.0.apk`** on your phone and open it. Android may ask you to allow installing apps from your browser. You need Android 8 or newer.
 
-Before you start, connect Google Drive in Metal TV on your PC: Settings > Sharing. Then connect the same account on your phone.
+To see the clips from your PC, connect Google Drive in Metal TV on your PC (Settings > Sharing), then connect the same account on your phone. What you change on the phone needs **Metal TV 0.5.0 or newer** on the PC. You can record games without connecting anything.
 
 ### What it does
-- Finds clips by game, tag, name or favorite.
-- Plays them at different speeds and in full screen, with your bookmarks on the timeline.
-- Downloads clips to watch without internet, and shares them to other apps.
-- Covers the parts you hid. A clip with something hidden, muted or cut can't be shared from the phone, because the file on Drive is the original.
+- **Clip mobile games.** While the recorder runs, tap the floating button to save the last 15, 30 or 60 seconds. You can hide the button and save from the notification instead.
+- **Watch your clips** at different speeds and in full screen, and jump to kills and bookmarks.
+- **Edit.** Trim, cut, add and join clips, crop to vertical, change the sound, and hide parts of the picture. The original video stays as it was.
+- **Auto montage.** Makes a short video from your best kills, which you can then edit.
+- **Keep order.** Rename and tag clips, put them in albums, mark favorites, and delete them. Your PC follows.
+- **Import videos** from your phone into your library.
+- **Share** to other apps, Discord or with a link. What you hid or muted is left out of the shared video.
 
 ### Good to know
-- This is the first version.
-- It doesn't tell you about new versions yet. Look here for updates.
+- No account of ours, no ads and no tracking. Your clips stay on your devices and in your own Google Drive.
+- Some games don't let other apps record their sound.
+- It was only tried on a few phones. How well a demanding game runs while recording depends on the phone.
+- The app doesn't tell you about new versions. Look here for updates.
+- Please report problems under [Issues](https://github.com/Famanias/metal-tv/issues).

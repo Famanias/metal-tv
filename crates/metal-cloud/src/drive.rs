@@ -5,8 +5,9 @@ use crate::http::{self, encode_pairs, percent_encode, Reply, SendError, Url};
 use crate::secrets::{Secret, SecretKind, SecretStore};
 use crate::signin::{token_request, Google};
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -80,6 +81,28 @@ pub struct RemoteFile {
     pub trashed: bool,
 }
 
+/// A file that the phone app made and the PC hasn't dealt with yet.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PhoneFile {
+    pub id: String,
+    /// `appProperties`, as anyone with access to them could have written them. `metal` says what the
+    /// file is: `clip`, `details` and `picture` as in `FileKind`, or `change`. `clip` is the ID of
+    /// the clip it's about, which a change needn't have.
+    pub properties: BTreeMap<String, String>,
+    /// As Drive writes it, so it can be sorted: `2026-12-30T09:13:52.000Z`.
+    pub created: String,
+    /// 0 for a file without contents.
+    pub size: u64,
+    /// Lowercase hex, or empty for a file without contents.
+    pub md5: String,
+}
+
+impl PhoneFile {
+    pub fn property(&self, name: &str) -> &str {
+        self.properties.get(name).map_or("", String::as_str)
+    }
+}
+
 /// The one implementation is `GoogleDrive`; tests of the upload queue use a pretend one.
 pub trait Drive {
     fn about(&self) -> Result<About, DriveError>;
@@ -101,6 +124,18 @@ pub trait Drive {
     ) -> Result<(), DriveError>;
     /// Makes a small file, or replaces its contents if it's already there.
     fn put_small(&self, file: &NewFile, contents: &[u8]) -> Result<(), DriveError>;
+
+    /// Every file marked `by=phone` that isn't in the trash, oldest first. All of them or an error.
+    fn phone_files(&self) -> Result<Vec<PhoneFile>, DriveError>;
+    /// The contents of a file of less than 1 MB.
+    fn read_small(&self, id: &str) -> Result<Vec<u8>, DriveError>;
+    /// Gets a file into `path`, going on after what's there already. `on_progress` gets the bytes
+    /// that are there so far and returns `false` to stop. The caller compares size and MD5.
+    fn download(&self, id: &str, path: &Path, on_progress: &mut dyn FnMut(u64) -> bool) -> Result<(), DriveError>;
+    /// Marks a phone's file as the PC's, so `phone_files` leaves it out from now on.
+    fn claim(&self, id: &str) -> Result<(), DriveError>;
+    /// Deletes a file for good, past the trash. Not an error if it's gone already.
+    fn delete(&self, id: &str) -> Result<(), DriveError>;
 }
 
 const FOLDER_TYPE: &str = "application/vnd.google-apps.folder";
@@ -216,6 +251,31 @@ impl FileKind {
             Self::Details => "application/json",
             Self::Picture => "image/jpeg",
         }
+    }
+}
+
+/// Keeps what comes in a file, from `at` on.
+struct Part<'a> {
+    file: File,
+    at: u64,
+    /// Only what comes after `at` was asked for, and nothing has come yet.
+    resuming: bool,
+    on_progress: &'a mut dyn FnMut(u64) -> bool,
+    /// Why saving stopped. Kept here, because the network code only knows its own errors.
+    stopped: Option<DriveError>,
+}
+
+impl Part<'_> {
+    fn save(&mut self, status: u16, piece: &[u8]) -> Result<(), DriveError> {
+        let unwritable = |e: std::io::Error| DriveError::Later(format!("A download can't be saved: {e}."));
+        if std::mem::take(&mut self.resuming) && status == 200 {
+            // It's the whole file after all.
+            self.file.set_len(0).and_then(|()| self.file.rewind()).map_err(unwritable)?;
+            self.at = 0;
+        }
+        self.file.write_all(piece).map_err(unwritable)?;
+        self.at += piece.len() as u64;
+        if (self.on_progress)(self.at) { Ok(()) } else { Err(DriveError::Cancelled) }
     }
 }
 
@@ -410,6 +470,85 @@ impl Drive for GoogleDrive {
                 self.send_small("PATCH", &path, &describe(file), file, contents)
             }
             done => done,
+        }
+    }
+
+    fn phone_files(&self) -> Result<Vec<PhoneFile>, DriveError> {
+        let q = "appProperties has { key='by' and value='phone' } and trashed=false";
+        let fields = "nextPageToken,files(id,appProperties,createdTime,size,md5Checksum)";
+        let (mut found, mut page) = (Vec::new(), String::new());
+        loop {
+            let mut query = vec![("q", q), ("orderBy", "createdTime"), ("pageSize", "1000"), ("fields", fields)];
+            if !page.is_empty() {
+                query.push(("pageToken", &page));
+            }
+            let answer = self.get("files", &query)?;
+            for file in answer["files"].as_array().ok_or_else(unusable)? {
+                let properties = file["appProperties"].as_object().into_iter().flatten();
+                found.push(PhoneFile {
+                    id: text(&file["id"])?,
+                    properties: properties.filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned()))).collect(),
+                    created: file["createdTime"].as_str().unwrap_or_default().to_owned(),
+                    size: number(&file["size"]).unwrap_or(0),
+                    md5: file["md5Checksum"].as_str().unwrap_or_default().to_ascii_lowercase(),
+                });
+            }
+            match answer["nextPageToken"].as_str() {
+                Some(next) if !next.is_empty() && next != page => page = next.to_owned(),
+                _ => return Ok(found),
+            }
+        }
+    }
+
+    fn read_small(&self, id: &str) -> Result<Vec<u8>, DriveError> {
+        let path = format!("/drive/v3/files/{}?alt=media", percent_encode(id));
+        Ok(self.call("GET", &path, &[], None)?.body)
+    }
+
+    fn download(&self, id: &str, path: &Path, on_progress: &mut dyn FnMut(u64) -> bool) -> Result<(), DriveError> {
+        let unwritable = |e: std::io::Error| DriveError::Later(format!("A download can't be saved: {e}."));
+        // Not `append`: Windows doesn't let such a file be emptied, for when the whole video comes again.
+        let mut file = File::options().create(true).write(true).truncate(false).open(path).map_err(unwritable)?;
+        let at = file.seek(SeekFrom::End(0)).map_err(unwritable)?;
+        let url = self.google.api.with_path(format!("/drive/v3/files/{}?alt=media", percent_encode(id)));
+        let mut part = Part { file, at, resuming: at > 0, on_progress, stopped: None };
+        let mut get = |token: &str| {
+            let mut headers = vec![("Authorization", format!("Bearer {token}"))];
+            if at > 0 {
+                headers.push(("Range", format!("bytes={at}-")));
+            }
+            let reply = http::receive(&url, &headers, &mut |status, piece| {
+                part.save(status, piece).map_err(|e| {
+                    part.stopped = Some(e);
+                    SendError::Cancelled
+                })
+            });
+            reply.map_err(|e| part.stopped.take().unwrap_or_else(|| lost(e)))
+        };
+        let token = self.access(None)?;
+        let mut reply = get(&token)?;
+        if reply.status == 401 {
+            reply = get(&self.access(Some(&token))?)?;
+        }
+        match reply.status {
+            // 416: there's nothing after what's there already.
+            200..=299 | 416 => part.file.sync_all().map_err(unwritable),
+            _ => Err(refusal(&reply)),
+        }
+    }
+
+    fn claim(&self, id: &str) -> Result<(), DriveError> {
+        let path = format!("/drive/v3/files/{}?fields=id", percent_encode(id));
+        let headers = [("Content-Type", "application/json; charset=UTF-8".to_owned())];
+        let change = json!({ "appProperties": { "by": "pc" } }).to_string();
+        self.call("PATCH", &path, &headers, Some(change.as_bytes())).map(drop)
+    }
+
+    fn delete(&self, id: &str) -> Result<(), DriveError> {
+        let path = format!("/drive/v3/files/{}?fields=id", percent_encode(id));
+        match self.call("DELETE", &path, &[], None) {
+            Ok(_) | Err(DriveError::Gone) => Ok(()),
+            Err(e) => Err(e),
         }
     }
 }

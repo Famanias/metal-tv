@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -53,22 +54,33 @@ fun IconTap(@DrawableRes icon: Int, says: String, tint: Color = Metal.TextSecond
         Alignment.Center,
     ) { MetalIcon(icon, says, tint, size) }
 
+const val SOURCE_CODE = "https://github.com/Famanias/metal-tv"
 const val PRIVACY_POLICY = "https://github.com/Famanias/metal-tv/blob/main/docs/privacy.md"
+
+/** Opens a page in the browser. Without one there's nothing to open it with. */
+@Composable
+fun openPage(address: String): () -> Unit {
+    val browser = LocalUriHandler.current
+    return {
+        try {
+            browser.openUri(address)
+        } catch (_: IllegalArgumentException) {
+        }
+    }
+}
 
 /** Google Play wants the policy to be found in the app too. */
 @Composable
 fun PrivacyLink() {
-    val browser = LocalUriHandler.current
     Box(
         Modifier.heightIn(min = 48.dp).clip(Rounded)
-            // Without a browser there's nothing to open it with.
-            .clickable(role = Role.Button) { runCatching { browser.openUri(PRIVACY_POLICY) } }
+            .clickable(role = Role.Button, onClick = openPage(PRIVACY_POLICY))
             .padding(horizontal = 12.dp),
         Alignment.Center,
     ) { Text("Privacy policy", style = Metal.Small.copy(textDecoration = TextDecoration.Underline)) }
 }
 
-/** [main] is the solid amber one: at most one on a screen. */
+/** [main] is the solid amber one: at most one on a screen. [danger] is red, for what can't be undone. */
 @Composable
 fun MetalButton(
     text: String,
@@ -76,6 +88,7 @@ fun MetalButton(
     @DrawableRes icon: Int? = null,
     main: Boolean = false,
     enabled: Boolean = true,
+    danger: Boolean = false,
     onTap: () -> Unit,
 ) {
     val color = if (main) Metal.Canvas else Metal.Text
@@ -84,8 +97,8 @@ fun MetalButton(
             .alpha(if (enabled) 1f else 0.5f)
             .heightIn(min = 48.dp)
             .clip(Rounded)
-            .background(if (main) Metal.Amber else Metal.Control)
-            .border(1.dp, if (main) Metal.Amber else Metal.BorderStrong, Rounded)
+            .background(if (danger) Metal.Danger else if (main) Metal.Amber else Metal.Control)
+            .border(1.dp, if (danger) Metal.Danger else if (main) Metal.Amber else Metal.BorderStrong, Rounded)
             .clickable(enabled, role = Role.Button, onClick = onTap)
             .padding(horizontal = 16.dp, vertical = 8.dp),
         Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
@@ -98,7 +111,7 @@ fun MetalButton(
 
 /** The top of a screen, with a line under it. With [onBack] it starts with an arrow. */
 @Composable
-fun Header(title: String, onBack: (() -> Unit)? = null, start: @Composable () -> Unit = {}, end: @Composable RowScope.() -> Unit = {}) =
+fun Header(title: String?, onBack: (() -> Unit)? = null, start: @Composable () -> Unit = {}, end: @Composable RowScope.() -> Unit = {}) =
     Column {
         Row(
             Modifier.fillMaxWidth().height(60.dp).padding(start = if (onBack != null) 4.dp else Metal.Margin, end = 4.dp),
@@ -107,7 +120,8 @@ fun Header(title: String, onBack: (() -> Unit)? = null, start: @Composable () ->
         ) {
             if (onBack != null) IconTap(R.drawable.ic_back, "Back", onTap = onBack)
             start()
-            Text(
+            if (title == null) Spacer(Modifier.weight(1f))
+            else Text(
                 title, Modifier.weight(1f).semantics { heading() },
                 style = Metal.Heading, maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
@@ -115,6 +129,19 @@ fun Header(title: String, onBack: (() -> Unit)? = null, start: @Composable () ->
         }
         HorizontalDivider(color = Metal.Border)
     }
+
+/** [Header] with a cross instead of an arrow, for what's put together and then finished. */
+@Composable
+fun CloseHeader(title: String, onClose: () -> Unit) = Column {
+    Row(
+        Modifier.fillMaxWidth().height(60.dp).padding(horizontal = 4.dp),
+        Arrangement.spacedBy(4.dp), Alignment.CenterVertically,
+    ) {
+        IconTap(R.drawable.ic_close, "Close", onTap = onClose)
+        Text(title, Modifier.weight(1f).semantics { heading() }, style = Metal.Heading, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+    HorizontalDivider(color = Metal.Border)
+}
 
 /** A panel under a small grey heading. */
 @Composable

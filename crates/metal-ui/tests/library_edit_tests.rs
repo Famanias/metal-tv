@@ -80,7 +80,7 @@ fn search_covers_title_game_and_tags_and_combines_with_favorites() {
     };
     let clips = [
         clip("1", "VALORANT", "Ace on Ascent", &["Clutch"], false),
-        clip("2", "Counter-Strike 2", "Mirage", &["clutch", "ÉPIQUE"], true),
+        ClipMetadata { map: "Dust II".into(), ..clip("2", "Counter-Strike 2", "Mirage", &["clutch", "ÉPIQUE"], true) },
         clip("3", "VALORANT", "Warmup", &[], true),
     ];
     let found = |query: &str, favorites_only| -> Vec<String> {
@@ -95,6 +95,7 @@ fn search_covers_title_game_and_tags_and_combines_with_favorites() {
     assert_eq!(found("clutch", false), ["1", "2"], "tags, whatever their case");
     assert_eq!(found("#clutch valorant", false), ["1"], "a tag and a game");
     assert_eq!(found("épique", false), ["2"]);
+    assert_eq!(found("dust", false), ["2"], "the map");
     assert_eq!(found("", true), ["2", "3"]);
     assert_eq!(found("clutch", true), ["2"]);
     assert!(found("clutch dota", false).is_empty());
@@ -495,7 +496,7 @@ fn copying_and_showing_a_clip_say_what_is_muted_or_trimmed() {
     assert_eq!(count("copied"), 2);
     says(&mut app, "whole clip was copied");
 
-    let volumes = vec![TrackVolume { kind: TrackKind::Mic, gain: 1.0, muted: true }];
+    let volumes = vec![TrackVolume::new(TrackKind::Mic, 1.0, true)];
     EditList { volumes, ..EditList::default() }.save(&clip.file_path).unwrap();
     pick(&ctx, &mut app, "Copy");
     assert_eq!(count("copied"), 2, "it still has the sound in it");
@@ -512,7 +513,7 @@ fn copying_and_showing_a_clip_say_what_is_muted_or_trimmed() {
     };
     linked(vec![made]);
     EditList::default().save(&clip.file_path).unwrap();
-    let volumes = vec![TrackVolume { kind: TrackKind::Mic, gain: 1.0, muted: true }];
+    let volumes = vec![TrackVolume::new(TrackKind::Mic, 1.0, true)];
     EditList { volumes, ..EditList::default() }.save(&other).unwrap();
     pick(&ctx, &mut app, "Copy");
     assert_eq!(count("copied"), 2);

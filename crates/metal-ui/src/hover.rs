@@ -117,7 +117,7 @@ pub fn play_clip(
         return None;
     }
     let mut state = ViewerState::for_clip(clip);
-    state.restore(EditList::load(&clip.file_path).ok()?);
+    state.restore(EditList::load(&clip.file_path).ok()?, clips);
     if let Some(open) = open.filter(|vs| vs.clip_id == clip.id) {
         // In case it couldn't be saved.
         state.edit.blur.clone_from(&open.edit.blur);

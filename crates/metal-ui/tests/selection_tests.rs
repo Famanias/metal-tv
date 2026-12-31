@@ -146,7 +146,7 @@ impl Setup {
 }
 
 fn mute(clip: &ClipMetadata) {
-    let volumes = vec![TrackVolume { kind: TrackKind::Mic, gain: 1.0, muted: true }];
+    let volumes = vec![TrackVolume::new(TrackKind::Mic, 1.0, true)];
     EditList { volumes, ..EditList::default() }.save(&clip.file_path).unwrap();
 }
 

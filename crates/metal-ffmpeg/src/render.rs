@@ -4,7 +4,7 @@
 use crate::discovery::FfmpegPaths;
 use crate::export::ExportError;
 use crate::probe::{probe_media, MediaProbe};
-use metal_core::edit::{BlurBox, BlurStyle, EditList, FrameShape, Segment};
+use metal_core::edit::{BlurBox, BlurStyle, Crop, EditList, FrameShape, Segment};
 use metal_core::library::FsLibraryStore;
 use metal_core::models::{AudioTrack, TrackKind};
 use std::collections::HashMap;
@@ -39,6 +39,13 @@ pub fn fit(src: Size, room: Size) -> Size {
     (even(sw * scale, room.0), even(sh * scale, room.1))
 }
 
+/// Which moment of its source a stream starts at, and how fast it goes.
+#[derive(Debug, Clone, Copy)]
+pub struct Clock {
+    pub start: f64,
+    pub speed: f64,
+}
+
 /// How one source's picture becomes the output picture.
 #[derive(Debug, Clone, Copy)]
 pub struct Picture<'a> {
@@ -53,8 +60,9 @@ pub struct Picture<'a> {
 
 impl Picture<'_> {
     /// Filters turning stream `input` into `[output]`. Boxes are hidden first, on the source's own
-    /// picture, so every copy made from it afterwards has them hidden too.
-    pub fn filters(&self, input: &str, output: &str) -> String {
+    /// picture, so every copy made from it afterwards has them hidden too. Without a `clock`, what's
+    /// hidden for some time only is hidden all the time.
+    pub fn filters(&self, input: &str, output: &str, clock: Option<Clock>) -> String {
         let (sw, sh) = (self.src.0.max(16) & !1, self.src.1.max(16) & !1);
         // The size is forced so a box lands in the right place whatever the decoder delivers.
         let mut g = format!(
@@ -68,9 +76,18 @@ impl Picture<'_> {
             };
             let (from, to) = (format!("{output}p{n}"), format!("{output}p{}", n + 1));
             n += 1;
+            let during = match (b.during, clock) {
+                (Some((start, end)), Some(clock)) => {
+                    // A frame more on both sides: rather too long than a frame too short.
+                    let spare = 1.0 / f64::from(self.fps.max(1)) + 0.02;
+                    let at = |secs: f64| (secs - clock.start) / clock.speed;
+                    format!(":enable='between(t,{:.4},{:.4})'", at(start) - spare, at(end) + spare)
+                }
+                _ => String::new(),
+            };
             g += &match b.style {
                 BlurStyle::Solid => {
-                    format!(";[{from}]drawbox={x}:{y}:{w}:{h}:color=black:t=fill[{to}]")
+                    format!(";[{from}]drawbox={x}:{y}:{w}:{h}:color=black:t=fill{during}[{to}]")
                 }
                 BlurStyle::Heavy => {
                     // Averaging into large cells first throws the detail away, so there's nothing
@@ -81,19 +98,27 @@ impl Picture<'_> {
                     format!(
                         ";[{from}]split[{to}a][{to}b];[{to}b]crop={w}:{h}:{x}:{y},\
                          scale={cw}:{ch}:flags=area,scale={w}:{h}:flags=bicubic,\
-                         gblur=sigma={sigma:.1}[{to}c];[{to}a][{to}c]overlay={x}:{y}[{to}]"
+                         gblur=sigma={sigma:.1}[{to}c];[{to}a][{to}c]overlay={x}:{y}{during}[{to}]"
                     )
                 }
             };
         }
 
         let (w, h) = self.out;
-        let (fw, fh) = fit((sw, sh), self.out);
+        // What's left of the picture after cropping.
+        let (cx, cy, cw, ch) = match self.frame {
+            FrameShape::Cropped(crop) => crop_pixels(crop, (sw, sh)),
+            _ => (0, 0, sw, sh),
+        };
+        let (fw, fh) = fit((cw, ch), self.out);
         let from = format!("{output}p{n}");
         g += &match self.frame {
             FrameShape::Original if (sw, sh) == (w, h) => format!(";[{from}]null[{output}]"),
             FrameShape::Original => format!(
                 ";[{from}]scale={fw}:{fh},pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1[{output}]"
+            ),
+            FrameShape::Cropped(_) => format!(
+                ";[{from}]crop={cw}:{ch}:{cx}:{cy},scale={fw}:{fh},pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1[{output}]"
             ),
             FrameShape::Vertical => {
                 // Blurring a quarter-size copy looks the same and is several times faster.
@@ -110,6 +135,20 @@ impl Picture<'_> {
         };
         g
     }
+}
+
+/// Left, top, width and height of what a crop keeps, all even.
+fn crop_pixels(crop: Crop, (w, h): Size) -> (u32, u32, u32, u32) {
+    let (x, y, cw, ch) = crop.area((w, h));
+    let even = |part: f32, all: u32| ((f64::from(part) * f64::from(all) / 2.0).round() as u32 * 2).min(all & !1);
+    let (cw, ch) = (even(cw, w).max(2), even(ch, h).max(2));
+    (even(x, w).min(w - cw), even(y, h).min(h - ch), cw, ch)
+}
+
+/// Size of the picture that `crop` leaves of one of `size`.
+pub fn cropped_size(crop: Crop, size: Size) -> Size {
+    let (_, _, w, h) = crop_pixels(crop, (size.0.max(16) & !1, size.1.max(16) & !1));
+    (w, h)
 }
 
 /// A box in whole pixels, grown to even edges because colour is stored for 2x2 blocks.
@@ -148,6 +187,16 @@ impl Sources {
         }
         let existing = output.canonicalize().ok();
         let (mut probes, mut boxes, mut silent) = (HashMap::new(), HashMap::new(), HashMap::new());
+        // The times of a box go by its own clip, which has it in its saved edit. If none has, nobody
+        // knows whose they are, and it's hidden everywhere all the time.
+        let mut blur = blur.to_vec();
+        for b in blur.iter_mut().filter(|b| b.during.is_some()) {
+            let saved = |s: &Segment| EditList::load(&s.source).is_ok_and(|edit| edit.blur.contains(b));
+            if !segments.iter().any(saved) {
+                b.during = None;
+            }
+        }
+        blur.retain(|b| b.during.is_none());
         for segment in segments {
             if segment.duration() <= 0.05 {
                 return Err(ExportError::InvalidTrim(segment.start, segment.end));
@@ -160,7 +209,7 @@ impl Sources {
             }
             let edit = EditList::load(&segment.source)?;
             silent.insert(segment.source.clone(), edit.silent());
-            let mut hidden = blur.to_vec();
+            let mut hidden = blur.clone();
             for b in edit.blur {
                 if !hidden.contains(&b) {
                     hidden.push(b);
@@ -209,6 +258,7 @@ impl Sources {
     pub fn canvas(&self, segments: &[Segment], frame: FrameShape, max_short: u32) -> Size {
         let (w, h) = match (frame, segments.first().map(|s| &self.probes[&s.source])) {
             (FrameShape::Original, Some(p)) => (p.width & !1, p.height & !1),
+            (FrameShape::Cropped(crop), Some(p)) => cropped_size(crop, (p.width, p.height)),
             _ => (1080, 1920),
         };
         let short = w.min(h);
@@ -250,7 +300,7 @@ impl Sources {
                 out,
                 fps,
             };
-            g += &picture.filters(&format!("{i}:v:0"), &format!("p{i}"));
+            g += &picture.filters(&format!("{i}:v:0"), &format!("p{i}"), Some(Clock { start, speed: 1.0 }));
             // A source that ends early holds its last frame rather than shortening the part.
             g += &format!(
                 ";[p{i}]tpad=stop=-1:stop_mode=clone,trim=end_frame={frames},setpts=PTS-STARTPTS[v{i}];"

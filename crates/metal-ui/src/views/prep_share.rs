@@ -3,7 +3,7 @@ use crate::jobs::JobView;
 use crate::share::{link_note, service_name};
 use crate::theme::{ACCENT_AMBER, BG_CANVAS, BG_HOVER, BG_SURFACE, TEXT_PRIMARY, TEXT_SECONDARY};
 use crate::views::jobs::{show_job, JobAction};
-use crate::views::viewer::{output_label, size_estimate, TARGET_OPTIONS};
+use crate::views::viewer::{frame_shapes, output_label, size_estimate, TARGET_OPTIONS};
 use crate::widgets::{
     fit_text, flush_left, hint, paint_focus, paint_image_contain, paint_image_cover, paint_text_left, poster_label,
     segmented, Button, ButtonKind,
@@ -12,7 +12,7 @@ use egui::{
     vec2, Align2, CornerRadius, FontId, Frame, Margin, Rect, RichText, Sense, TextureHandle,
     Ui, WidgetInfo, WidgetType,
 };
-use metal_core::edit::FrameShape;
+use metal_core::edit::{Crop, FrameShape};
 use std::path::Path;
 use metal_core::models::{ClipMetadata, EncoderKind, ExportTarget};
 use metal_core::share::{ShareConfig, ShareService};
@@ -113,6 +113,15 @@ fn preview(ui: &mut Ui, picture: Option<&TextureHandle>, frame: FrameShape, heig
         paint_image_cover(ui, picture, area, CornerRadius::ZERO);
         return;
     }
+    if let FrameShape::Cropped(crop) = frame {
+        let size = picture.size_vec2();
+        let (x, y, w, h) = crop.area((size.x as u32, size.y as u32));
+        let shown = vec2(size.x * w, size.y * h);
+        let place = Rect::from_center_size(area.center(), shown * (area.width() / shown.x).min(area.height() / shown.y));
+        let part = Rect::from_min_size(egui::pos2(x, y), vec2(w, h));
+        ui.painter().image(picture.id(), place, part, egui::Color32::WHITE);
+        return;
+    }
     // Like the export: the whole picture, over itself enlarged. That's blurred there, dark here.
     let tall = Rect::from_center_size(area.center(), vec2(height * 9.0 / 16.0, height));
     paint_image_cover(ui, picture, tall, CornerRadius::ZERO);
@@ -132,6 +141,8 @@ pub fn show_prep_share_modal(
     platform: &mut SharePlatform,
     target: &mut ExportTarget,
     frame: &mut FrameShape,
+    // As made on the phone.
+    crop: Option<Crop>,
     // The file that may leave this PC, if there is one.
     shareable: Option<&Path>,
     share: &ShareConfig,
@@ -195,7 +206,7 @@ pub fn show_prep_share_modal(
                         }
                     }
                 });
-                options(ui, clip, trimmed_secs, encoder, target, frame);
+                options(ui, clip, trimmed_secs, encoder, target, frame, crop);
                 ui.add_space(8.0);
                 let picked = actions(ui, share, sharing, exporting, share_problem);
                 if picked != PrepShareAction::None {
@@ -254,10 +265,10 @@ fn options(
     encoder: EncoderKind,
     target: &mut ExportTarget,
     frame: &mut FrameShape,
+    crop: Option<Crop>,
 ) {
     ui.add_space(10.0);
-    let shapes = [(FrameShape::Original, "Wide"), (FrameShape::Vertical, "Vertical 9:16")];
-    if let Some(shape) = segmented(ui, &shapes, Some(*frame)) {
+    if let Some(shape) = segmented(ui, &frame_shapes(crop), Some(*frame)) {
         *frame = shape;
     }
     if let Some(size) = segmented(ui, &TARGET_OPTIONS, Some(*target)) {

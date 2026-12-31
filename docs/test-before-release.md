@@ -7,7 +7,7 @@ A manual QA checklist for the owner, to go through before the first public relea
 **Finding your way around**
 
 - **Library:** the first screen, with all your clips. The newest one is the big picture. From an open clip or Settings, click **Clips** at the top left to go back.
-- **Clip screen:** click a clip in the library. The video is at the left, with the timeline and the play controls below it. At the right are its title, tags and note, then **Sound**, **Moments** (your bookmarks: click one to go there) and **Export**, where you pick the size of the file.
+- **Clip screen:** click a clip in the library. The video is at the left, with the timeline and the play controls below it. At the right are its title, tags and note, then **Sound**, **Moments** (kills and bookmarks: click one to go there) and **Export**, where you pick the size of the file.
 - **Settings:** the gear at the top right. Its pages are listed on the left. Click **Save Settings** after every change.
 - **Status:** the text at the lower left, such as "Replay on". It shows in the library and in Settings.
 - **Icons without a name:** hold the mouse over one to see what it's called.
@@ -182,8 +182,8 @@ Set the capture target to **Auto-Detect Active Game Window** first (see B1).
   1. In the game, without recording, press F10 at a moment you'll recognise.
   - **Expect:** "Bookmark Added", "Marked for your next clip".
   2. Press F8 within 30 seconds, and open the new clip.
-  - **Expect:** an orange diamond on the timeline, at that moment.
-  3. Click the diamond, then **Make a clip around this**.
+  - **Expect:** a round bookmark icon on the timeline, at that moment.
+  3. Right-click the icon, then click **Make a clip around this**.
   - **Expect:** the trim now runs from 20 seconds before it to 10 seconds after it, or to the end of the clip.
 
 - [ ] **C2b. Automatic clips**
@@ -366,8 +366,22 @@ Set the capture target to **Auto-Detect Active Game Window** first (see B1).
   - **Expect:** play and pause, 5 seconds back or forward, and one frame at a time. Holding keeps skipping without the app getting stuck.
   2. While it plays, press I, and a bit later O.
   - **Expect:** the orange handles jump to those moments, and the part between them plays over and over.
-  3. Click in the note and type a sentence with spaces, commas and the letters i, o, p and f.
+  3. Click in the note and type a sentence with spaces, commas and the letters i, o, p, b and f.
   - **Expect:** the text appears, and nothing happens to the clip.
+
+- [ ] **D8b. Moments on the timeline**
+  1. Record a full match (F9) of a game with automatic clips turned on, and open the recording.
+  - **Expect:** every kill and bookmark is in the **Moments** list and on the timeline. Icons that would overlap are one icon with a number.
+  2. Hold the mouse over an icon, then click it. Do the same in the list. Click an icon with a number.
+  - **Expect:** a label such as "3K 0:53". Each click jumps to that moment. The number opens a list to pick from.
+  3. Hold Ctrl and turn the mouse wheel over the timeline, then turn it without Ctrl.
+  - **Expect:** it zooms in around the mouse and the icons come apart, then it scrolls.
+  4. Click **Add bookmark** above the timeline. In the list, click the pencil beside it and type a name. Quit Metal TV from the tray and open the recording again.
+  - **Expect:** the bookmark is still there, with its name. The bin beside it deletes it.
+  5. Click **All moments** above the timeline and turn off **Kills**.
+  - **Expect:** single kills are gone from the timeline and the list. They're back when you open the recording again.
+  6. Press F, move the mouse, and click an icon on the bar at the bottom.
+  - **Expect:** the same icons as before, and the video jumps there.
 
 - [ ] **D9. From clip to clip**
   1. In the library, pick a game at **All games** and open the second clip. Press Page Down and Page Up, and click the arrows next to **Clips**.
@@ -620,16 +634,26 @@ You need an Android phone (Android 8 or newer) and the Google account that's con
   - **Expect:** the clip's picture has that part covered.
   2. Open the clip, watch it from the start, and go in and out of full screen a few times.
   - **Expect:** a solid box covers that part all the time, also in the very first moment and while the phone turns.
-  3. Tap **Share**.
-  - **Expect:** **Can't share this clip here**, and why. Nothing is shared.
-  4. On your PC, mute a sound track in another clip, wait a minute, and tap **Share** on the phone.
-  - **Expect:** it can't be shared either.
+  3. On your PC, also mute the microphone of the clip, and wait a minute. On the phone, tap **Share**, then **Save to this phone**.
+  - **Expect:** it downloads, makes the video and says **Saved to your gallery.** In the gallery's video, the part is covered from the first to the last moment and the microphone can't be heard. The other sounds can.
 
 - [ ] **K5. Share**
-  1. Open a clip without edits and tap **Share**.
-  - **Expect:** it downloads if it has to, then Android's list of apps opens.
-  2. Choose an app and send it to yourself.
+
+  Use the clip from K4, and check in every place that the part is covered and the microphone silent.
+  1. Tap **Share**, then **More apps**, and send it to yourself.
   - **Expect:** the video arrives and plays with sound.
+  2. Tap **Share**, then **TikTok**. Do the same with **YouTube**. You don't have to post it. An app you don't have isn't in the list.
+  - **Expect:** the app opens with the video ready to post.
+  3. Tap **Discord**, enter something that isn't a webhook address, then the real one.
+  - **Expect:** the first is refused with how to find the right one. After the second, the clip is in the channel, and the next one is posted without asking.
+  4. Tap **Copy link**, and open the link in a private browser window, or on a device that isn't signed in.
+  - **Expect:** the video plays, perhaps after a few minutes. The clip isn't twice in the library on your phone or PC.
+  5. Tap **Turn off link**, and load the link again.
+  - **Expect:** it doesn't work anymore.
+  6. Tap **Copy link**, then hide something else on your PC, wait a minute, and tap **Copy link** again.
+  - **Expect:** the new link has it covered. The old one doesn't work.
+  7. Start sharing again and tap **Cancel**.
+  - **Expect:** it stops at once, and sharing works afterwards.
 
 - [ ] **K6. Download**
   1. Tap **Download** on a clip, and turn Wi-Fi off halfway.
@@ -656,3 +680,124 @@ You need an Android phone (Android 8 or newer) and the Google account that's con
   - **Expect:** every button can be read and reached.
   2. Fling through the whole library.
   - **Expect:** it doesn't stutter, and every picture belongs to its clip.
+
+- [ ] **K9. Import**
+  1. In the library, tap **+**, then **Import videos**, and pick two videos. One should be recorded upright.
+  - **Expect:** both are there with a picture, length and size.
+  2. Change a title, choose a game, add a tag, and tap **Import**. Close the app completely while they upload.
+  - **Expect:** they go on uploading. That can take a while, because Android decides when.
+  3. Wait until your PC has them. No game should run.
+  - **Expect:** both are in the library on your PC and on the phone, once each, with the title, game and tag. They play, and the upright one is upright.
+  4. Import another one with Wi-Fi off.
+  - **Expect:** it waits for Wi-Fi, and goes on by itself once it's back.
+
+- [ ] **K10. Clip a game**
+
+  Install a game first, such as Mobile Legends: Bang Bang.
+  1. Tap **+**, then **Record a game**. Tap **Play** beside the game, and allow what Android asks for: sound, notifications, and showing over other apps. If it asks what to share, choose the whole screen.
+  - **Expect:** the game opens by itself, with a small round button at the side.
+  2. Play for at least a minute, then tap the button once.
+  - **Expect:** the ring turns for a moment, then **Clip saved • 30 s** shows at the top. The game goes on.
+  3. Drag the button to the other side, near the top.
+  - **Expect:** it stays where you let go, at the nearer side, and dragging saves nothing.
+  4. Open the notification and tap **Stop**.
+  - **Expect:** the button is gone, and so is the notification.
+  5. Open the clip in the library.
+  - **Expect:** it has the last 30 seconds before the tap, with the game's name, and sound that fits the picture. Without sound, try another game: some don't allow it.
+  6. With **Record microphone** on, record again and talk.
+  - **Expect:** you hear the game and yourself. If the game's voice chat is on, your voice may be missing.
+  7. Record again. Drag the button onto the **X** that shows at the bottom.
+  - **Expect:** the button is gone and the recording goes on. **Save Clip** in the notification saves a clip and then says so, and **Show Button** brings the button back.
+  8. Stop, turn **Show Clip button** off, and record again.
+  - **Expect:** no button, and the notification still saves clips. Turn it on again afterwards.
+  9. Record again and lock the phone, then unlock it.
+  - **Expect:** either it still records, or a notification says that it stopped. It never pretends to record.
+
+- [ ] **K11. The recorder's memory**
+
+  Needs a PC with `adb`, and USB debugging on the phone. The test app is called `io.github.famanias.metaltv.test`.
+  1. Start recording at 30 s, 720p and 30 fps. After 2 minutes in a game, run `adb shell dumpsys meminfo io.github.famanias.metaltv.test:recorder`.
+  - **Expect:** `TOTAL PSS` is under 100,000 (KB).
+  2. Run it again after 30 minutes in the game.
+  - **Expect:** about the same number.
+  3. Stop the recorder and run it again.
+  - **Expect:** `No process found`.
+
+- [ ] **K12. Phone clips on the PC**
+  1. Without internet, record a clip. Connect to Wi-Fi and open Metal TV on the phone.
+  - **Expect:** the clip goes to Google Drive by itself, and is in the library once, not twice.
+  2. Look in Metal TV on your PC a few minutes later.
+  - **Expect:** the clip is there, with the same name and game.
+
+## L. Changing clips on the phone
+
+Use a clip on both the phone and the PC that you can miss, and a second one for the last test.
+
+- [ ] **L1. Changes made while the PC is off**
+  1. Close Metal TV on the PC, also from the icon by the clock.
+  2. On the phone, open the clip. Under the three dots, tap **Edit details**, change the title and tap **Save**. Then put it in a new album, and tap **Add Bookmark**.
+  - **Expect:** the phone shows it all at once, and "Your changes wait for your PC."
+  3. Start Metal TV on the PC and wait two minutes.
+  - **Expect:** the clip has the new title, the album and the bookmark. After pulling down the library on the phone, the line about waiting is gone.
+
+- [ ] **L2. Changes on both sides**
+  1. Turn on flight mode and mark the clip as a favorite on the phone. Rename it on the PC. Then turn flight mode off and pull down the library.
+  - **Expect:** after two minutes, both the phone and the PC show the PC's title and the star.
+
+- [ ] **L3. Delete**
+  1. Delete the first clip on the phone, without **Also delete from my PC**.
+  - **Expect:** it's gone from the phone, and its files are in Google Drive's trash. The PC still has it, and doesn't upload it again.
+  2. Delete the second clip with **Also delete from my PC**.
+  - **Expect:** within two minutes it's gone from the PC's library, and its file is in the Recycle Bin.
+
+## M. Editing on the phone
+
+Use your slowest phone, and clips that are on both the phone and the PC.
+
+- [ ] **M1. Edit a clip**
+  1. Mute the microphone of a clip on the PC and hide a part of its picture. Wait a minute, open it on the phone and tap **Edit**.
+  - **Expect:** the preview plays with that part covered. Under **Sound** and **Hide**, neither can be undone.
+  2. Trim both ends, split it and remove a piece from the middle. Go through **Undo** and **Redo**. Choose the vertical crop and move it. Hide something for a few seconds, then tap **Save**.
+  - **Expect:** the preview shows each step. Nothing stutters for long or closes the app.
+  3. Open the clip on the PC two minutes later, and play it.
+  - **Expect:** the same cuts, crop and hidden areas, and what the PC hid and muted is still hidden and muted. An export looks the same.
+  4. Share the clip from the phone and look at the video.
+  - **Expect:** it has the edit too.
+
+- [ ] **M2. Join five clips**
+  1. Choose five clips in the library and join them. Trim each, crop to vertical, and make about a minute of video. While it's being made, open another app.
+  - **Expect:** a notification shows how far it is, and says when it's done. The app doesn't crash.
+  2. Add the video to your clips, and wait until the PC has it. No game should run.
+  - **Expect:** it's in the library on the PC and on the phone, and plays without gaps between the parts. The five clips haven't changed.
+
+- [ ] **M3. Edited on both**
+  1. Turn on flight mode, trim a clip on the phone and save it. Then trim it in another way on the PC. Turn flight mode off.
+  - **Expect:** the PC's edit stays, and the phone shows it after a refresh.
+
+- [ ] **M4. Add a clip while editing**
+  1. Record a clip on the phone. Edit another clip there, one that the PC has. Hide something in it for a few seconds, then tap **Add Clip** under **Cut** and pick the new one. Move it to the front, and tap **Save**.
+  - **Expect:** a line says that what you hid is hidden all the time now. After saving, the clip plays with the added one in it.
+  2. Do this while Metal TV on the PC is closed. Start it, and look at the clip once the new one has arrived.
+  - **Expect:** it has the same parts in the same order. The two original videos haven't changed.
+
+## N. Auto montage, map and About
+
+You need clips with kills on Google Drive, uploaded by this version of Metal TV, and a few with a tag.
+
+- [ ] **N1. Auto montage**
+  1. On the phone, tap **+**, then **Auto montage**. Choose a game, an album and a period, and go through the lengths.
+  - **Expect:** the picked clips change with it. The biggest multi-kills come first, and nothing is in it twice.
+  2. Tap **Make Montage**.
+  - **Expect:** the clips download if they have to, and the editor opens with short parts around the kills. It's about as long as you chose, or shorter if there aren't enough clips.
+  3. Hide a part of one of these clips on the PC first, and cut a kill out of another. Make the montage again after a minute.
+  - **Expect:** the hidden part is covered, and the kill that you cut out isn't in it.
+  4. Change something, go through it to the end and save it to the phone.
+  - **Expect:** the video is as in the preview.
+
+- [ ] **N2. About**
+  1. Open **Settings** on the phone, scroll to **About**, and tap **Source code** and **Privacy policy**.
+  - **Expect:** the version is the one you installed, and both pages open in the browser.
+
+- [ ] **N3. Map in Counter-Strike 2**
+  1. Turn on automatic clips for Counter-Strike 2 and restart the game. Save a clip in a match, and one in the main menu a few minutes later.
+  - **Expect:** the first has the map beside the game's name in the clip's details, on the PC and on the phone, and searching for the map finds it. The second has none.

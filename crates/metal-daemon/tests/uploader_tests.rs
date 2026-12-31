@@ -1,8 +1,9 @@
 //! Goes through the upload queue step by step with a pretend Drive. Nothing here uses the network.
 
 use chrono::{Duration as Age, Utc};
-use metal_cloud::drive::{About, Drive, DriveError, FileKind, NewFile, RemoteFile};
+use metal_cloud::drive::{About, Drive, DriveError, FileKind, NewFile, PhoneFile, RemoteFile};
 use metal_cloud::state::{CloudClip, CloudState};
+use metal_core::changes::{ClipEdit, DeleteFrom, Part, PhoneBookmark, PhoneChange};
 use metal_core::config::AppConfig;
 use metal_core::edit::{BlurBox, BlurStyle, EditList};
 use metal_core::library::FsLibraryStore;
@@ -32,6 +33,8 @@ struct World {
     made: u32,
     folder: Option<String>,
     files: BTreeMap<String, Stored>,
+    /// What the phone made and the PC hasn't claimed.
+    phone: BTreeMap<String, (PhoneFile, Vec<u8>)>,
     /// Deleted for good. Their IDs can't be used again.
     deleted: Vec<String>,
     /// Unfinished uploads by address.
@@ -165,6 +168,55 @@ impl Drive for Pretend {
         world.files.insert(file.id.clone(), stored);
         Ok(())
     }
+
+    fn phone_files(&self) -> Result<Vec<PhoneFile>, DriveError> {
+        Ok(self.call("phone_files", "")?.phone.values().map(|(file, _)| file.clone()).collect())
+    }
+
+    fn read_small(&self, id: &str) -> Result<Vec<u8>, DriveError> {
+        let world = self.call("read", id)?;
+        let ours = world.files.get(id).filter(|f| !f.trashed).map(|f| f.contents.clone());
+        world.phone.get(id).map(|(_, contents)| contents.clone()).or(ours).ok_or(DriveError::Gone)
+    }
+
+    fn download(&self, id: &str, path: &Path, on_progress: &mut dyn FnMut(u64) -> bool) -> Result<(), DriveError> {
+        let mut there = std::fs::read(path).unwrap_or_default();
+        let contents = {
+            let world = self.call("download", &format!("{id} from {}", there.len()))?;
+            world.phone.get(id).map(|(_, contents)| contents.clone()).ok_or(DriveError::Gone)?
+        };
+        while there.len() < contents.len() {
+            let at = there.len();
+            if let Some(on_piece) = &mut *self.on_piece.lock().unwrap() {
+                on_piece(&self.world, at);
+            }
+            there.extend(&contents[at..contents.len().min(at + PIECE)]);
+            std::fs::write(path, &there).unwrap();
+            if !on_progress(there.len() as u64) {
+                return Err(DriveError::Cancelled);
+            }
+        }
+        Ok(())
+    }
+
+    fn claim(&self, id: &str) -> Result<(), DriveError> {
+        let mut world = self.call("claim", id)?;
+        let (file, contents) = world.phone.remove(id).ok_or(DriveError::Gone)?;
+        let kind = match file.property("metal") {
+            "clip" => FileKind::Video,
+            "details" => FileKind::Details,
+            _ => FileKind::Picture,
+        };
+        let parent = world.folder.get_or_insert("folder".into()).clone();
+        let file = NewFile { id: id.into(), name: String::new(), parent, clip_id: file.property("clip").into(), kind };
+        world.files.insert(id.into(), Stored { file, contents, trashed: false });
+        Ok(())
+    }
+
+    fn delete(&self, id: &str) -> Result<(), DriveError> {
+        self.call("delete", id)?.phone.remove(id);
+        Ok(())
+    }
 }
 
 struct Rig {
@@ -176,15 +228,24 @@ struct Rig {
     now: Instant,
 }
 
+fn pretend_bin(file: &Path) -> std::io::Result<PathBuf> {
+    if file.file_name().unwrap().to_string_lossy().starts_with("refused") {
+        return Err(std::io::Error::other("Windows can't put it in the Recycle Bin"));
+    }
+    let bin = file.with_extension(format!("{}.binned", file.extension().unwrap().to_string_lossy()));
+    std::fs::rename(file, &bin).map(|()| bin)
+}
+
 fn setup(dir: &Path, drive: &Arc<Pretend>, connected: &Arc<Mutex<bool>>) -> Setup {
     let (shared, connected, world) = (Arc::clone(drive), Arc::clone(connected), Arc::clone(drive));
     Setup {
         state_path: dir.join("cloud.json"),
         config: AppConfig { clips_dir: dir.join("clips"), ..AppConfig::default() },
-        ffmpeg: metal_ffmpeg::discovery::discover_ffmpeg().ok().map(|p| p.ffmpeg),
+        ffmpeg: metal_ffmpeg::discovery::discover_ffmpeg().ok(),
         connect: Box::new(move || Ok(connected.lock().unwrap().then(|| Arc::clone(&shared) as SharedDrive))),
         busy: Box::new(move |_| world.world.lock().unwrap().busy.clone()),
         check_every: Duration::ZERO,
+        recycle: pretend_bin,
     }
 }
 
@@ -289,6 +350,29 @@ impl Rig {
         let world = self.world();
         let mut found = world.files.values().filter(|f| f.file.kind == FileKind::Details && f.file.clip_id == clip);
         serde_json::from_slice(&found.next().unwrap().contents).unwrap()
+    }
+}
+
+impl Rig {
+    /// The phone leaves a change on Drive.
+    fn phone(&self, id: &str, change: &PhoneChange) {
+        let contents = serde_json::to_vec(change).unwrap();
+        let file = PhoneFile {
+            id: id.into(),
+            properties: [("metal", "change"), ("by", "phone")].map(|(k, v)| (k.into(), v.into())).into(),
+            created: (Utc::now() + Age::minutes(1)).to_rfc3339(),
+            size: contents.len() as u64,
+            md5: md5(&contents),
+        };
+        self.world().phone.insert(id.into(), (file, contents));
+    }
+
+    fn has(&self, id: &str) -> bool {
+        self.world().phone.contains_key(id)
+    }
+
+    fn trash(&self, clip: &str) {
+        self.world().files.values_mut().filter(|f| f.file.clip_id == clip).for_each(|f| f.trashed = true);
     }
 }
 
@@ -643,7 +727,7 @@ fn a_picture_that_may_show_something_hidden_is_not_sent() {
     let clip = rig.add("clip", |_| {});
     rig.after(30);
     rig.calls();
-    let hide = BlurBox { x: 0.1, y: 0.1, w: 0.2, h: 0.2, style: BlurStyle::Solid };
+    let hide = BlurBox::new(0.1, 0.1, 0.2, 0.2, BlurStyle::Solid);
     std::thread::sleep(Duration::from_millis(20));
     EditList { blur: vec![hide], ..EditList::default() }.save(&clip).unwrap();
     rig.after(30);
@@ -939,4 +1023,382 @@ fn details_from_an_older_version_are_sent_again_once_and_alone() {
     rig.restart();
     rig.run();
     assert_eq!(rig.sent(), [""; 0]);
+}
+
+/// A change from the phone, a few seconds after everything that was done here.
+fn change(clips: &[&str]) -> PhoneChange {
+    let clips = clips.iter().map(|c| (*c).to_string()).collect();
+    PhoneChange { version: 1, at: Utc::now() + Age::seconds(5), clips, ..PhoneChange::default() }
+}
+
+#[test]
+fn a_change_from_the_phone_arrives_in_the_library_and_on_drive() {
+    let mut rig = Rig::new();
+    let path = rig.add("clip", |c| c.tags = vec!["ranked".into()]);
+    rig.after(60);
+    let library = rig.status().arrived;
+    rig.calls();
+
+    rig.phone("change-1", &PhoneChange {
+        title: Some("Last alive".into()),
+        add_tags: vec!["Best".into()],
+        bookmarks: vec![PhoneBookmark { at_ms: 1500, label: "Here".into() }],
+        ..change(&["clip"])
+    });
+    rig.world().busy = Some("until Some Game closes".into());
+    rig.after(60);
+    assert!(rig.has("change-1"), "not while the user plays");
+    assert_eq!(rig.details("clip")["title"], "clip");
+
+    rig.world().busy = None;
+    rig.after(60);
+    let saved = FsLibraryStore::saved_details(&path).unwrap();
+    assert_eq!((saved.title.as_str(), saved.tags.len(), saved.events.len()), ("Last alive", 2, 1));
+    let details = rig.details("clip");
+    assert_eq!(details["title"], "Last alive");
+    assert_eq!(details["events"][0]["label"], "Here");
+    assert_eq!(details["bookmarks"], details["events"]);
+    assert!(!rig.has("change-1"));
+    assert!(rig.status().arrived > library, "the app reads the library again");
+    let calls = rig.calls();
+    let place = |what: &str| calls.iter().position(|c| c.starts_with(what)).unwrap();
+    assert!(place("details clip") < place("delete change-1"), "or the phone would show the old title: {calls:?}");
+}
+
+#[test]
+fn an_edit_from_the_phone_arrives_and_goes_back_with_the_details() {
+    let mut rig = Rig::new();
+    let path = rig.add("clip", |_| {});
+    let hidden = BlurBox::new(0.1, 0.1, 0.2, 0.2, BlurStyle::Solid);
+    EditList { blur: vec![hidden], ..EditList::default() }.save(&path).unwrap();
+    rig.after(60);
+    let phones = BlurBox { during: Some((1.0, 2.0)), phone: true, ..hidden };
+    let edit = ClipEdit { blur: vec![phones], trim: Some((1.0, 4.0)), ..ClipEdit::default() };
+    rig.phone("change-1", &PhoneChange { edit: Some(edit), ..change(&["clip"]) });
+    rig.after(60);
+    let saved = EditList::load(&path).unwrap();
+    assert_eq!((saved.blur, saved.trim), (vec![hidden, phones], Some((1.0, 4.0))));
+    let details = rig.details("clip");
+    assert_eq!(details["edit"]["trim"][1], 4.0);
+    assert_eq!(details["edit"]["blur"][1]["during"][0], 1.0);
+    assert_eq!(details["edit"]["blur"][1]["phone"], true);
+    assert_eq!(details["edit"]["blur"][0].get("phone"), None);
+    assert!(!rig.has("change-1"));
+
+    // Off this PC, only the details on Drive change. What was hidden here stays hidden.
+    std::fs::remove_file(&path).unwrap();
+    rig.after(60);
+    let edit = ClipEdit { trim: Some((2.0, 3.0)), ..ClipEdit::default() };
+    rig.phone("change-2", &PhoneChange { edit: Some(edit), ..change(&["clip"]) });
+    rig.after(60);
+    let details = rig.details("clip");
+    assert_eq!(details["edit"]["trim"][0], 2.0);
+    assert_eq!(details["edit"]["blur"].as_array().unwrap().len(), 1);
+    assert!(details["picture"].is_null(), "it was made for the other boxes");
+}
+
+#[test]
+fn a_change_stays_on_drive_until_the_details_are_there_too() {
+    let mut rig = Rig::new();
+    rig.add("clip", |_| {});
+    rig.after(60);
+    rig.phone("change-1", &PhoneChange { favorite: Some(true), ..change(&["clip"]) });
+    rig.world().fail = vec![("details", DriveError::Later("No connection.".into()))];
+    rig.after(60);
+    assert!(rig.has("change-1"));
+    rig.after(60);
+    assert!(!rig.has("change-1"));
+    assert_eq!(rig.details("clip")["favorite"], true);
+}
+
+#[test]
+fn a_clip_deleted_on_the_phone_only_leaves_this_pc_if_the_user_said_so() {
+    let mut rig = Rig::new();
+    let keep = rig.add("keep", |_| {});
+    let bin = rig.add("bin", |_| {});
+    let refused = rig.add("refused", |c| c.title = "refused".into());
+    rig.after(60);
+    for clip in ["keep", "bin", "refused"] {
+        rig.trash(clip);
+    }
+    rig.phone("change-1", &PhoneChange { delete: Some(DeleteFrom::Drive), ..change(&["keep"]) });
+    rig.phone("change-2", &PhoneChange { delete: Some(DeleteFrom::DriveAndPc), ..change(&["bin", "refused", "../other"]) });
+    rig.calls();
+    rig.after(60);
+    assert!(keep.exists() && !bin.exists() && refused.exists());
+    assert!(bin.with_extension("mp4.binned").exists());
+    assert!(!rig.has("change-1"));
+    assert!(rig.has("change-2"), "one of its clips may be on another PC");
+    assert!(rig.clip_state("keep").removed && rig.clip_state("bin").removed);
+    let problem = rig.status().phone_problem.unwrap();
+    assert!(problem.starts_with("“refused” was deleted on your phone, but it's still on this PC."), "{problem}");
+    rig.after(60);
+    assert_eq!(rig.sent(), [""; 0], "nothing goes back to Drive");
+}
+
+#[test]
+fn an_album_gets_its_new_name_on_every_clip() {
+    let mut rig = Rig::new();
+    let best = |c: &mut ClipMetadata| c.tags = vec!["best".into()];
+    let on_drive = rig.add("clip", best);
+    let old = rig.add("old", |c| {
+        best(c);
+        c.created_at -= Age::hours(1);
+    });
+    rig.after(60);
+    rig.phone("change-1", &PhoneChange {
+        renamed_album: Some("Best".into()),
+        remove_tags: vec!["Best".into()],
+        add_tags: vec!["Clutches".into()],
+        ..change(&["clip"])
+    });
+    rig.after(60);
+    for path in [on_drive, old] {
+        assert_eq!(FsLibraryStore::saved_details(&path).unwrap().tags, ["Clutches"]);
+    }
+    assert!(!rig.has("change-1"));
+}
+
+#[test]
+fn a_clip_that_is_only_on_drive_can_still_be_changed() {
+    let mut rig = Rig::new();
+    let path = rig.add("clip", |c| c.note = "Kept".into());
+    rig.after(60);
+    std::fs::remove_file(FsLibraryStore::sidecar_path_for(&path)).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    rig.phone("change-1", &PhoneChange { title: Some("Ace".into()), ..change(&["clip"]) });
+    rig.after(60);
+    let details = rig.details("clip");
+    assert_eq!((details["title"].as_str(), details["note"].as_str()), (Some("Ace"), Some("Kept")));
+    assert!(!rig.has("change-1"));
+
+    // The drive with the library is unplugged. That doesn't mean the clips are gone.
+    rig.phone("change-2", &PhoneChange { title: Some("Two".into()), ..change(&["clip"]) });
+    std::fs::rename(rig.dir.path().join("clips"), rig.dir.path().join("unplugged")).unwrap();
+    rig.after(60);
+    assert!(rig.has("change-2"));
+}
+
+#[test]
+fn a_change_that_cannot_be_used_is_left_alone() {
+    let mut rig = Rig::new();
+    let path = rig.add("clip", |_| {});
+    rig.after(60);
+    rig.phone("newer", &PhoneChange { version: 99, title: Some("No".into()), ..change(&["clip"]) });
+    rig.phone("unknown", &PhoneChange { title: Some("No".into()), ..change(&["from-another-pc"]) });
+    rig.after(60);
+    rig.calls();
+    rig.after(60);
+    assert!(rig.has("newer") && rig.has("unknown"));
+    assert!(!rig.calls().iter().any(|c| c.starts_with("read")), "each is read once");
+    assert_eq!(FsLibraryStore::saved_details(&path).unwrap().title, "clip");
+}
+
+#[test]
+fn a_change_reaches_details_on_drive_also_when_only_videos_upload() {
+    let mut rig = Rig::new();
+    let path = rig.add("clip", |_| {});
+    rig.after(60);
+    let config = AppConfig { clips_dir: rig.dir.path().join("clips"), drive_videos_only: true, ..AppConfig::default() };
+    rig.uploader.tell(News::Settings(Box::new(config)));
+    rig.phone("change-1", &PhoneChange { title: Some("Ace".into()), ..change(&["clip"]) });
+    rig.after(60);
+    assert_eq!(FsLibraryStore::saved_details(&path).unwrap().title, "Ace");
+    assert_eq!(rig.details("clip")["title"], "Ace");
+    assert!(!rig.has("change-1"));
+}
+
+/// A video that was added on the phone, with everything beside it.
+fn from_the_phone(rig: &Rig, id: &str, contents: &[u8], change: impl FnOnce(&mut serde_json::Value)) {
+    let mut details = serde_json::json!({
+        "version": 1, "id": id, "kind": "clip", "title": "Triple at the lord", "game": "Mobile Legends",
+        "created_at": "2026-12-29T20:00:00Z", "duration_secs": 38.0, "size_bytes": contents.len(),
+        "width": 1600, "height": 720, "fps": 30, "tags": ["ranked"],
+        "tracks": [{ "kind": "mix", "stream": 0, "gain": 1.0, "muted": false }], "note": "", "favorite": true,
+        "bookmarks": [], "edit": { "parts": [], "blur": [], "volumes": [], "trim": null, "thumbnail_at": null },
+        "edit_unreadable": false, "outdated_export": false, "video": format!("{id}-clip"), "picture": null,
+    });
+    change(&mut details);
+    let details = details.to_string().into_bytes();
+    for (kind, contents) in [("details", details), ("picture", b"picture".to_vec()), ("clip", contents.to_vec())] {
+        let file = PhoneFile {
+            id: format!("{id}-{kind}"),
+            properties: [("metal", kind), ("by", "phone"), ("clip", id)].map(|(k, v)| (k.into(), v.into())).into(),
+            created: "2026-12-30T09:00:00.000Z".into(),
+            size: contents.len() as u64,
+            md5: md5(&contents),
+        };
+        rig.world().phone.insert(file.id.clone(), (file, contents));
+    }
+}
+
+fn some_mp4() -> Vec<u8> {
+    let mut video = b"\0\0\0\x10ftypisom\0\0\0\0".to_vec();
+    video.resize(3500, 7);
+    video
+}
+
+fn parts(rig: &Rig) -> usize {
+    let files = std::fs::read_dir(rig.dir.path().join("clips")).unwrap().flatten();
+    files.filter(|f| f.path().extension().is_some_and(|e| e == "part")).count()
+}
+
+#[test]
+fn a_video_from_the_phone_comes_into_the_library_once() {
+    let mut rig = Rig::new();
+    from_the_phone(&rig, "p1", &some_mp4(), |d| {
+        d["edit"]["blur"] = serde_json::json!([{ "x": 0.1, "y": 0.1, "w": 0.2, "h": 0.1, "style": "solid" }]);
+        d["edit"]["trim"] = serde_json::json!([1.0, 9.0]);
+    });
+    rig.after(60);
+
+    let path = rig.dir.path().join("clips/Mobile Legends/Triple at the lord.mp4");
+    assert_eq!(std::fs::read(&path).unwrap(), some_mp4());
+    let clips = rig.store().list_clips().unwrap();
+    assert_eq!(clips.len(), 1);
+    let clip = &clips[0];
+    assert_eq!((clip.id.as_str(), clip.title.as_str(), clip.game.as_str()), ("p1", "Triple at the lord", "Mobile Legends"));
+    assert_eq!((clip.tags.as_slice(), clip.favorite, clip.is_new), (&["ranked".to_string()][..], true, true));
+    assert!(!clip.made_by_us, "the storage limit never deletes it");
+    let edit = EditList::load(&path).unwrap();
+    assert_eq!((edit.blur.len(), edit.blur[0].style, edit.trim), (1, BlurStyle::Solid, Some((1.0, 9.0))));
+    assert_eq!((rig.status().arrived, parts(&rig)), (1, 0));
+
+    // The files on Drive are the PC's now, and it writes the details from here on.
+    assert!(rig.world().phone.is_empty());
+    let clip = rig.clip_state("p1");
+    assert_eq!((clip.video_id.as_deref(), clip.details_id.as_deref()), (Some("p1-clip"), Some("p1-details")));
+    assert!(clip.done);
+    let sent = rig.sent();
+    assert!(!sent.iter().any(|c| c.starts_with("start") || c.starts_with("upload")), "{sent:?}");
+    rig.change(&path, |c| c.title = "Lord".into());
+    rig.after(60);
+    assert_eq!(rig.sent(), ["details p1"]);
+    assert_eq!(rig.details("p1")["title"], "Lord");
+
+    // Deleted here, it stays deleted.
+    std::fs::remove_file(&path).unwrap();
+    rig.restart();
+    rig.run();
+    rig.after(60);
+    assert!(!path.exists());
+}
+
+#[test]
+fn an_edit_waits_for_the_clip_that_was_added_to_it() {
+    let mut rig = Rig::new();
+    let path = rig.add("clip", |_| {});
+    rig.after(60);
+    let part = |clip: &str, end| Part { clip: Some(clip.into()), start: 0.0, end };
+    let edit = ClipEdit { parts: vec![part("clip", 3.0), part("p1", 9.0)], ..ClipEdit::default() };
+    rig.phone("change-1", &PhoneChange { edit: Some(edit), ..change(&["clip"]) });
+    rig.after(60);
+    assert!(rig.has("change-1"), "the other clip is still on the phone");
+    from_the_phone(&rig, "p1", &some_mp4(), |_| {});
+    rig.after(60);
+    rig.after(60);
+    let ends: Vec<f64> = EditList::load(&path).unwrap().segments.iter().map(|s| s.end).collect();
+    assert_eq!(ends, [3.0, 9.0]);
+    assert_eq!(rig.details("clip")["edit"]["parts"][1]["clip"], "p1");
+    assert!(!rig.has("change-1"));
+}
+
+#[test]
+fn a_download_waits_for_a_game_and_goes_on_after_a_restart() {
+    let mut rig = Rig::new();
+    from_the_phone(&rig, "p1", &some_mp4(), |_| {});
+    *rig.drive.on_piece.lock().unwrap() = Some(Box::new(|world, at| {
+        if at == 1000 {
+            world.lock().unwrap().busy = Some("until Some Game closes".into());
+        }
+    }));
+    rig.after(60);
+    assert_eq!((rig.store().list_clips().unwrap().len(), parts(&rig)), (0, 1));
+    assert_eq!(rig.calls().iter().filter(|c| c.starts_with("download")).count(), 1);
+    rig.after(120);
+    assert!(!rig.calls().contains(&"phone_files".to_string()), "nothing is asked during a game");
+
+    *rig.drive.on_piece.lock().unwrap() = None;
+    rig.world().busy = None;
+    rig.restart();
+    rig.run();
+    assert!(rig.calls().contains(&"download p1-clip from 2000".to_string()));
+    assert_eq!((rig.store().list_clips().unwrap().len(), parts(&rig)), (1, 0));
+}
+
+#[test]
+fn a_lost_reply_does_not_bring_a_video_twice() {
+    let mut rig = Rig::new();
+    from_the_phone(&rig, "p1", &some_mp4(), |_| {});
+    rig.world().fail = vec![("claim", DriveError::Later("No connection.".into()))];
+    rig.after(60);
+    assert_eq!(rig.status().activity, waiting("to try again. No connection."));
+    // The user has renamed it by now.
+    let path = rig.store().list_clips().unwrap()[0].file_path.clone();
+    std::fs::rename(&path, path.with_file_name("Other.mp4")).unwrap();
+    std::fs::rename(FsLibraryStore::sidecar_path_for(&path), FsLibraryStore::sidecar_path_for(&path.with_file_name("Other.mp4"))).unwrap();
+    rig.calls();
+    rig.after(60);
+    let calls = rig.calls();
+    assert!(!calls.iter().any(|c| c.starts_with("download")), "{calls:?}");
+    assert!(rig.world().phone.is_empty());
+    assert_eq!(rig.store().list_clips().unwrap().len(), 1);
+}
+
+#[test]
+fn a_phone_video_that_cannot_be_used_stays_on_drive_and_holds_nothing_up() {
+    let mut rig = Rig::new();
+    from_the_phone(&rig, "a-newer", &some_mp4(), |d| d["version"] = 99.into());
+    from_the_phone(&rig, "b-unreadable", &some_mp4(), |d| d["edit_unreadable"] = true.into());
+    from_the_phone(&rig, "c-bare", &some_mp4(), |_| {});
+    from_the_phone(&rig, "../evil", &some_mp4(), |_| {});
+    from_the_phone(&rig, "good", &some_mp4(), |d| d["title"] = "../../Good".into());
+    rig.world().phone.remove("c-bare-details");
+    rig.add("mine", |_| {});
+    rig.after(60);
+    let clips = rig.store().list_clips().unwrap();
+    let mut ids: Vec<_> = clips.iter().map(|c| c.id.as_str()).collect();
+    ids.sort();
+    assert_eq!(ids, ["good", "mine"]);
+    assert!(clips.iter().all(|c| c.file_path.starts_with(rig.dir.path().join("clips"))));
+    assert_eq!(rig.world().phone.keys().filter(|k| k.ends_with("-clip")).count(), 4);
+    assert!(rig.clip_state("mine").done, "uploads go on");
+    assert_eq!(rig.status().activity, DriveActivity::Idle);
+    rig.calls();
+    rig.after(60);
+    assert!(!rig.calls().iter().any(|c| c.starts_with("download")), "not over and over");
+}
+
+#[test]
+fn a_damaged_download_starts_over() {
+    let mut rig = Rig::new();
+    from_the_phone(&rig, "p1", &some_mp4(), |_| {});
+    let right = std::mem::replace(&mut rig.world().phone.get_mut("p1-clip").unwrap().0.md5, "0".repeat(32));
+    rig.after(60);
+    assert_eq!(rig.status().activity, waiting("to try again. A download came out damaged."));
+    assert_eq!((rig.store().list_clips().unwrap().len(), parts(&rig)), (0, 0));
+    rig.world().phone.get_mut("p1-clip").unwrap().0.md5 = right;
+    rig.after(60);
+    assert_eq!(rig.store().list_clips().unwrap().len(), 1);
+}
+
+#[test]
+fn another_kind_of_video_is_converted() {
+    let paths = metal_ffmpeg::discovery::discover_ffmpeg().expect("ffmpeg.exe required");
+    let mut rig = Rig::new();
+    let source = rig.dir.path().join("gallery.mkv");
+    let made = std::process::Command::new(&paths.ffmpeg)
+        .args(["-v", "error", "-f", "lavfi", "-i", "testsrc=s=320x180:r=30:d=1", "-c:v", "mpeg4"])
+        .arg(&source)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    from_the_phone(&rig, "p1", &std::fs::read(&source).unwrap(), |d| d["game"] = "".into());
+    rig.after(60);
+    let clip = rig.store().list_clips().unwrap().remove(0);
+    assert!(clip.file_path.ends_with("Imported/Triple at the lord.mp4"), "{:?}", clip.file_path);
+    assert_eq!((clip.width, clip.height, clip.fps), (320, 180, 30));
+    assert_eq!(&std::fs::read(&clip.file_path).unwrap()[4..8], b"ftyp");
+    assert!(clip.thumbnail_path.is_some());
+    assert_eq!(parts(&rig), 0);
 }
