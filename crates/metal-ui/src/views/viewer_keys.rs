@@ -63,6 +63,9 @@ pub fn viewer_keys(
             state.trim_here(ctx, clip, start, action);
         }
     }
+    if once(Key::B) {
+        state.add_bookmark(ctx, clip);
+    }
     if once(Key::P) {
         *action = ViewerAction::SavePicture;
     }

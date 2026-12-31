@@ -1,4 +1,4 @@
-## Metal TV v0.4.8 (Windows)
+## Metal TV v0.5.0 (Windows)
 
 A free, open-source clip recorder for games. It keeps the last moments ready, and F8 saves them.
 
@@ -7,9 +7,19 @@ Download **`MetalTV-App-win-Setup.exe`** to install it for your Windows account.
 > This release isn't signed, so Windows may warn about an unknown publisher. Choose **More info**, then **Run anyway**.
 
 ### New in this version
-- **An Auto Clips page in Settings.** Automatic kill clips have their own page now, with a switch for each game and a box for each kind of kill, such as Ace in Valorant, Rampage in Dota 2 or Baron Steal in League of Legends. The biggest kill of a fight decides whether it's saved. What you chose in 0.4.7 carries over.
-- **New clips can go to Discord by themselves.** Turn on **Post New Clips by Themselves** in Settings > Sharing > Discord. It's off by default. After your game closes, Metal TV makes a copy of each new clip that fits in 20 MB and posts it to your channel, with your trims, hidden parts and muted sound applied. Long clips lose some quality. Full recordings aren't posted.
-- **Automatic clips show what happened.** The library and the clip screen now say "VALORANT Triple Kill" instead of only "VALORANT", also for clips you already have.
+- **Moments on the timeline.** Kills, multikills, steals and bookmarks have their own icons on the timeline, in the Moments list and in full screen. Click one to jump there. Right-click it to make a clip around it.
+- **Bookmarks in the app.** Click **Add bookmark** above the timeline or press **B**, then name it in the list.
+- **Easier long recordings.** Choose which kinds of Moments to show, and zoom the timeline with Ctrl and the mouse wheel. Icons that would overlap become one with a number.
+- **The map in Counter-Strike 2.** Clips say which map they were played on, and you can search for it. This works while automatic clips are on for that game.
+- **Works with the new Metal TV app for Android.** If Google Drive is connected on both, your PC takes over what you do on the phone:
+  - titles, notes, favorites, albums, tags and bookmarks
+  - edits: cuts, crop, volumes and hidden areas. What you hid or muted on the PC stays that way.
+  - videos you import or join on the phone, which are added to your library
+  - deleted clips, only if you choose **Also delete from my PC**. They go to the Recycle Bin.
+
+  This happens within a few minutes, and never during a game.
+
+> Changing clips from the phone is new. Try it first with clips you can miss.
 
 ### Automatic clips
 - They work in Counter-Strike 2, Dota 2, League of Legends, Valorant and Marvel Rivals, while a replay is running. They're off until you turn on **Save My Best Kills by Themselves** in Settings > Auto Clips.
@@ -45,4 +55,4 @@ No account, no watermark, no telemetry, and nothing is injected into your games.
 
 ---
 
-This software uses code of [FFmpeg](https://ffmpeg.org) licensed under the [LGPLv3](https://www.gnu.org/licenses/lgpl-3.0.html) and its source can be downloaded [here](https://github.com/Famanias/metal-tv/releases/download/v0.4.8/ffmpeg-source.zip).
+This software uses code of [FFmpeg](https://ffmpeg.org) licensed under the [LGPLv3](https://www.gnu.org/licenses/lgpl-3.0.html) and its source can be downloaded [here](https://github.com/Famanias/metal-tv/releases/download/v0.5.0/ffmpeg-source.zip).

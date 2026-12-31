@@ -7,7 +7,7 @@ A manual QA checklist for the owner, to go through before the first public relea
 **Finding your way around**
 
 - **Library:** the first screen, with all your clips. The newest one is the big picture. From an open clip or Settings, click **Clips** at the top left to go back.
-- **Clip screen:** click a clip in the library. The video is at the left, with the timeline and the play controls below it. At the right are its title, tags and note, then **Sound**, **Moments** (your bookmarks: click one to go there) and **Export**, where you pick the size of the file.
+- **Clip screen:** click a clip in the library. The video is at the left, with the timeline and the play controls below it. At the right are its title, tags and note, then **Sound**, **Moments** (kills and bookmarks: click one to go there) and **Export**, where you pick the size of the file.
 - **Settings:** the gear at the top right. Its pages are listed on the left. Click **Save Settings** after every change.
 - **Status:** the text at the lower left, such as "Replay on". It shows in the library and in Settings.
 - **Icons without a name:** hold the mouse over one to see what it's called.
@@ -182,8 +182,8 @@ Set the capture target to **Auto-Detect Active Game Window** first (see B1).
   1. In the game, without recording, press F10 at a moment you'll recognise.
   - **Expect:** "Bookmark Added", "Marked for your next clip".
   2. Press F8 within 30 seconds, and open the new clip.
-  - **Expect:** an orange diamond on the timeline, at that moment.
-  3. Click the diamond, then **Make a clip around this**.
+  - **Expect:** a round bookmark icon on the timeline, at that moment.
+  3. Right-click the icon, then click **Make a clip around this**.
   - **Expect:** the trim now runs from 20 seconds before it to 10 seconds after it, or to the end of the clip.
 
 - [ ] **C2b. Automatic clips**
@@ -366,8 +366,22 @@ Set the capture target to **Auto-Detect Active Game Window** first (see B1).
   - **Expect:** play and pause, 5 seconds back or forward, and one frame at a time. Holding keeps skipping without the app getting stuck.
   2. While it plays, press I, and a bit later O.
   - **Expect:** the orange handles jump to those moments, and the part between them plays over and over.
-  3. Click in the note and type a sentence with spaces, commas and the letters i, o, p and f.
+  3. Click in the note and type a sentence with spaces, commas and the letters i, o, p, b and f.
   - **Expect:** the text appears, and nothing happens to the clip.
+
+- [ ] **D8b. Moments on the timeline**
+  1. Record a full match (F9) of a game with automatic clips turned on, and open the recording.
+  - **Expect:** every kill and bookmark is in the **Moments** list and on the timeline. Icons that would overlap are one icon with a number.
+  2. Hold the mouse over an icon, then click it. Do the same in the list. Click an icon with a number.
+  - **Expect:** a label such as "3K 0:53". Each click jumps to that moment. The number opens a list to pick from.
+  3. Hold Ctrl and turn the mouse wheel over the timeline, then turn it without Ctrl.
+  - **Expect:** it zooms in around the mouse and the icons come apart, then it scrolls.
+  4. Click **Add bookmark** above the timeline. In the list, click the pencil beside it and type a name. Quit Metal TV from the tray and open the recording again.
+  - **Expect:** the bookmark is still there, with its name. The bin beside it deletes it.
+  5. Click **All moments** above the timeline and turn off **Kills**.
+  - **Expect:** single kills are gone from the timeline and the list. They're back when you open the recording again.
+  6. Press F, move the mouse, and click an icon on the bar at the bottom.
+  - **Expect:** the same icons as before, and the video jumps there.
 
 - [ ] **D9. From clip to clip**
   1. In the library, pick a game at **All games** and open the second clip. Press Page Down and Page Up, and click the arrows next to **Clips**.

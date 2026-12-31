@@ -642,7 +642,7 @@ fn favorite_star(ui: &Ui, clip: &ClipMetadata, card: &egui::Response, center: Po
     resp.on_hover_text(tip).clicked()
 }
 
-fn menu_item(ui: &mut Ui, icon: VectorIcon, text: &str, enabled: bool) -> bool {
+pub fn menu_item(ui: &mut Ui, icon: VectorIcon, text: &str, enabled: bool) -> bool {
     let sense = if enabled { Sense::click() } else { Sense::hover() };
     let (rect, resp) = ui.allocate_exact_size(vec2(MENU_W, 30.0), sense);
     resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, text));
