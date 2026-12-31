@@ -39,7 +39,7 @@
         android:name=".App"
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
-        android:label="Metal TV"
+        android:label="Metal"
         android:theme="@style/Theme.MetalTv">
         <!-- Turning the phone must not start the video again. -->
         <activity

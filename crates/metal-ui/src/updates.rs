@@ -5,7 +5,7 @@
 //! to be shut down properly first, or it would lose what it's writing.
 
 use crate::ipc_client::DaemonIpcClient;
-use metal_core::brand::{APP_NAME, DAEMON_MUTEX_NAME, UPDATE_REPO};
+use metal_core::brand::{APP_NAME, DAEMON_MUTEX_NAME, OLD_APP_NAME, UPDATE_REPO};
 use metal_core::ipc::{IpcRequest, IpcResponse};
 use metal_core::models::CaptureState;
 use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
@@ -228,7 +228,7 @@ const RUN_APPROVED_KEY: &str =
 /// settings are kept elsewhere and stay.
 pub fn remove_startup_entry() {
     for key in [RUN_KEY, RUN_APPROVED_KEY] {
-        delete_user_value(key, APP_NAME);
+        delete_user_value(key, OLD_APP_NAME);
     }
 }
 

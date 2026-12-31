@@ -126,7 +126,7 @@ pub fn show_share_card(
         }
         if share.service != ShareService::Off {
             let when = if share.posts_new_clips() { "when it posts or you upload" } else { "when you upload" };
-            hint(ui, &format!("Metal TV connects to it only {when}. The key is kept in Windows Credential Manager."));
+            hint(ui, &format!("Metal connects to it only {when}. The key is kept in Windows Credential Manager."));
         }
     });
 }

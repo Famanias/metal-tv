@@ -68,10 +68,10 @@ fun whyWait(clip: Clip): String? {
     val details = clip.details
     return when {
         clip.noDetails == NoDetails.NeedsUpdate ->
-            "This clip comes from a newer Metal TV. Update Metal TV on this phone, or parts you hid may show."
+            "This clip comes from a newer version of Metal. Update Metal on this phone, or parts you hid may show."
         clip.noDetails == NoDetails.Missing -> null
         details == null || details.edit == null || details.editUnreadable ->
-            "Metal TV can't read what you hid in this clip, so it may show when you play it."
+            "Metal can't read what you hid in this clip, so it may show when you play it."
         details.outdatedExport -> "You hid or muted something after this export was made, so it may show when you play it."
         else -> null
     }

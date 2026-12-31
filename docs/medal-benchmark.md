@@ -1,4 +1,4 @@
-# Metal TV against Medal
+# Metal against Medal
 
 A repeatable test on one Windows gaming PC. It answers one question: with the same recording settings, what does each app cost while you play, and what do you get for it?
 
@@ -15,7 +15,7 @@ It extends test C8 in [test-before-release.md](test-before-release.md). Nothing 
 
 ### The games
 
-Chosen by the owner: **Marvel Rivals** and **VALORANT**. Metal TV knows both. Do parts 4 and 6 once for each game, and part 5 only in Marvel Rivals.
+Chosen by the owner: **Marvel Rivals** and **VALORANT**. Metal knows both. Do parts 4 and 6 once for each game, and part 5 only in Marvel Rivals.
 
 | | Marvel Rivals | VALORANT |
 |---|---|---|
@@ -43,7 +43,7 @@ A live match differs every time, so it can't show a difference of a few percent.
 
 Every measurement in a game is also done with **no recorder**. That baseline shows what the game does by itself.
 
-### Metal TV's own targets, from [spec.md](spec.md)
+### Metal's own targets, from [spec.md](spec.md)
 
 | Target | Limit | Where in the spec |
 |---|---|---|
@@ -51,23 +51,23 @@ Every measurement in a game is also done with **no recorder**. That baseline sho
 | Memory of `metal-ui.exe`, idle | 45 MB at most, 15 to 35 MB intended | Section 4, and Goals |
 | Memory of `metal-daemon.exe`, idle | 25 MB at most | Section 4 |
 
-The spec calls the first program `metal-tv.exe`; the one that ships is `metal-ui.exe`. It also names a 2-minute replay, but the default in `config.rs` is 60 seconds, and this test follows `config.rs`. These limits are for Metal TV only. Medal's numbers go beside them for comparison.
+The spec calls the first program `metal-tv.exe`; the one that ships is `metal-ui.exe`. It also names a 2-minute replay, but the default in `config.rs` is 60 seconds, and this test follows `config.rs`. These limits are for Metal only. Medal's numbers go beside them for comparison.
 
 ## 2. Prepare, once
 
-1. **Install** the newest [Metal TV release](https://github.com/Famanias/metal-tv/releases) and the newest [Medal](https://medal.tv). Sign in to Medal. Don't use a build from `target\debug`.
+1. **Install** the newest [Metal release](https://github.com/Famanias/metal-tv/releases) and the newest [Medal](https://medal.tv). Sign in to Medal. Don't use a build from `target\debug`.
 2. **Make folders:** `C:\Bench`, `C:\Bench\MetalTV`, `C:\Bench\Medal`. Copy [medal-benchmark.ps1](medal-benchmark.ps1) into `C:\Bench`.
 3. **Get PresentMon,** Intel's free frame counter. Download the console program (`PresentMon-<version>-x64.exe`) from its [releases page](https://github.com/GameTechDev/PresentMon/releases) and save it as `C:\Bench\PresentMon.exe`.
 4. **Turn off other recorders and overlays:** Xbox Game Bar background recording, NVIDIA or AMD instant replay, Steam recording, Discord's overlay, OBS. Close Discord, browsers and launchers you don't need.
 5. **Quiet the PC:** plug in a laptop, choose one Windows power mode and keep it, pause Windows Update and cloud syncing, and close Phone Link and RGB tools if you can.
 6. **Set each game** and don't touch it again: borderless or windowed full screen, your screen's own resolution, V-Sync off, and no frame limit, also not in menus or in the graphics driver. In Marvel Rivals, also turn **Frame Generation Mode** off. Write the settings down.
-7. **Administrator:** Marvel Rivals may run as administrator, and then F8 only reaches apps that do too. If Metal TV shows **Hotkeys Blocked**, click **Restart as Administrator**. Start Medal with right-click > **Run as administrator**. Do the same for both apps, in all blocks of that game.
+7. **Administrator:** Marvel Rivals may run as administrator, and then F8 only reaches apps that do too. If Metal shows **Hotkeys Blocked**, click **Restart as Administrator**. Start Medal with right-click > **Run as administrator**. Do the same for both apps, in all blocks of that game.
 
 ### Same settings in both apps
 
-Metal TV's defaults come from `crates/metal-core/src/config.rs`. Medal's names come from its help pages, read in December 2026: [settings](https://support.medal.tv/support/solutions/articles/48001271487-getting-to-know-medal-s-settings), [video quality](https://support.medal.tv/support/solutions/articles/48001159618-video-quality-settings-guide), [overlay](https://support.medal.tv/support/solutions/articles/48001271094-medal-overlay-faq). They don't say what Medal's defaults are, so set each one by hand. Medal may have renamed something since.
+Metal's defaults come from `crates/metal-core/src/config.rs`. Medal's names come from its help pages, read in December 2026: [settings](https://support.medal.tv/support/solutions/articles/48001271487-getting-to-know-medal-s-settings), [video quality](https://support.medal.tv/support/solutions/articles/48001159618-video-quality-settings-guide), [overlay](https://support.medal.tv/support/solutions/articles/48001271094-medal-overlay-faq). They don't say what Medal's defaults are, so set each one by hand. Medal may have renamed something since.
 
-| Setting | Metal TV | Medal: gear at the lower left |
+| Setting | Metal | Medal: gear at the lower left |
 |---|---|---|
 | Resolution | **1080p** | Recording > Quality > **Custom** > 1080p |
 | Frame rate | **60 fps** | 60 |
@@ -85,9 +85,9 @@ Metal TV's defaults come from `crates/metal-core/src/config.rs`. Medal's names c
 | Uploads | Google Drive not connected | Auto upload **Never**, Cloud Sync off |
 | Clips folder | Settings > Storage > Save Folder: `C:\Bench\MetalTV` | Cloud & Storage > PC Storage: `C:\Bench\Medal` |
 
-1. **Metal TV:** if Google Drive is connected, disconnect it in Settings, or the test clips get uploaded. Connect it again at the end. Then close Metal TV with the X and **Confirm**. In File Explorer, open `%APPDATA%\MetalTV` and rename `config.toml` to `config.mine.toml`. Metal TV now starts with its defaults. Open it, set the clips folder, and click **Save Settings**.
+1. **Metal:** if Google Drive is connected, disconnect it in Settings, or the test clips get uploaded. Connect it again at the end. Then close Metal with the X and **Confirm**. In File Explorer, open `%APPDATA%\MetalTV` and rename `config.toml` to `config.mine.toml`. Metal now starts with its defaults. Open it, set the clips folder, and click **Save Settings**.
 2. **Medal:** set everything in the table. Also look at **Custom Game Settings**: a preset for your game would override it.
-3. **If Medal won't take 14M,** pick the nearest value it offers and give Metal TV the same one. Metal TV has no switch for this: close it, and change `video_bitrate_kbps` in `%APPDATA%\MetalTV\config.toml`, such as `15000` for 15M. Write down which value you used.
+3. **If Medal won't take 14M,** pick the nearest value it offers and give Metal the same one. Metal has no switch for this: close it, and change `video_bitrate_kbps` in `%APPDATA%\MetalTV\config.toml`, such as `15000` for 15M. Write down which value you used.
 
 ### Check the measuring script
 
@@ -102,9 +102,9 @@ Every part of the script was tried on GitHub's Windows machine, with a test vide
 
 2. Go to the game and press **F11**. Wait for the beep. If F11 does something in your game, clear that key there.
 3. **Expect:** a list with `AvgFps`, `Low1Fps` and more, and a new line in `C:\Bench\results\runs.csv`. The frame rate is close to what the game itself shows.
-4. Open Metal TV, wait until its status says **Replay on**, and do it again with `-App MetalTV`.
+4. Open Metal, wait until its status says **Replay on**, and do it again with `-App MetalTV`.
    - **Expect:** `AppMemoryMB` is close to the total of `metal-ui.exe`, `metal-daemon.exe` and `ffmpeg.exe` in Task Manager. `AppGpuVideoPct` is above 0, which shows that the graphics card does the encoding.
-5. Quit Metal TV, open Medal, and do it with `-App Medal`. Compare with Task Manager in the same way.
+5. Quit Metal, open Medal, and do it with `-App Medal`. Compare with Task Manager in the same way.
 
 If something doesn't match or the script stops with an error, use [Measuring by hand](#measuring-by-hand).
 
@@ -125,10 +125,10 @@ No game is open in this part. Use a **normal** Terminal window here, not an admi
    bench -Mode Open -App MetalTV -Exe "$env:LOCALAPPDATA\MetalTV-App\current\metal-ui.exe" -Note "after restart"
    ```
 
-3. Close Metal TV completely (X, **Confirm**) and measure 5 more with `-Note "again"`, closing it each time.
+3. Close Metal completely (X, **Confirm**) and measure 5 more with `-Note "again"`, closing it each time.
 4. Do steps 2 and 3 for Medal, with `-App Medal`. To close it completely, right-click its tray icon > **Quit Medal**, and end what's left in Task Manager. If its first window is only a loading picture, write that down: the time is to that picture, not to a usable app.
-   - **Expect:** Metal TV is under 300 ms in the "again" openings. The script is accurate to a few hundredths of a second.
-5. Open Metal TV on its library, leave it alone for 5 minutes, and measure:
+   - **Expect:** Metal is under 300 ms in the "again" openings. The script is accurate to a few hundredths of a second.
+5. Open Metal on its library, leave it alone for 5 minutes, and measure:
 
    ```powershell
    bench -Mode Idle -App MetalTV -Note "window open"
@@ -136,7 +136,7 @@ No game is open in this part. Use a **normal** Terminal window here, not an admi
 
 6. Minimise it, wait 5 minutes, and measure with `-Note "minimised"`. Do both for Medal, too.
    - **Expect:** `MemoryEachMB` shows `metal-ui` at 45 or less and `metal-daemon` at 25 or less.
-7. Close Metal TV completely and look in Task Manager > **Details**.
+7. Close Metal completely and look in Task Manager > **Details**.
    - **Expect:** no `ffmpeg.exe` left from it.
 
 ## 4. Frame rate, CPU, GPU and memory
@@ -145,13 +145,13 @@ Nine blocks for each game, in this order. Finish one game before the other. Chan
 
 | Round | First | Second | Third |
 |---|---|---|---|
-| 1 | Baseline | Metal TV | Medal |
-| 2 | Metal TV | Medal | Baseline |
-| 3 | Medal | Baseline | Metal TV |
+| 1 | Baseline | Metal | Medal |
+| 2 | Metal | Medal | Baseline |
+| 3 | Medal | Baseline | Metal |
 
 Use the **administrator** Terminal. For each block:
 
-1. Close the game, Metal TV and Medal completely.
+1. Close the game, Metal and Medal completely.
 2. Open the app of this block, or none for Baseline. Minimise its window.
 3. Start the game. With an app, press F8 after 90 seconds and check that a clip appears in its folder. This proves it's recording, and its replay is full by now.
 4. **Warm-up:** play the scene once without measuring.
@@ -165,7 +165,7 @@ That gives 6 runs for each of Baseline, MetalTV and Medal in each game. Don't pr
 
 ## 5. Time to save a clip
 
-1. Open only Metal TV, start Marvel Rivals, and play in the practice range for 90 seconds.
+1. Open only Metal, start Marvel Rivals, and play in the practice range for 90 seconds.
 2. In the administrator Terminal, start this and go back to the game:
 
    ```powershell
@@ -202,7 +202,7 @@ Don't watch the clips on Medal's website for this: Medal may compress uploads. C
    ```
 
 2. Copy the template below to `docs/medal-benchmark-results-<date>.md` and fill it in. Keep `C:\Bench\results` too.
-3. Put your own settings back: close Metal TV, delete `config.toml` in `%APPDATA%\MetalTV`, and rename `config.mine.toml` to `config.toml`. Then restore Medal's settings and whatever you turned off.
+3. Put your own settings back: close Metal, delete `config.toml` in `%APPDATA%\MetalTV`, and rename `config.mine.toml` to `config.toml`. Then restore Medal's settings and whatever you turned off.
 
 **How to decide**
 
@@ -224,13 +224,13 @@ If the script doesn't work, use the same order, scenes and number of runs.
   ```
 
   The average frame rate is 1000 divided by the average of the `MsBetweenPresents` column. The 1% low is 1000 divided by the average of its largest 1%.
-- **CPU, GPU, memory:** Task Manager > **Processes**. Expand the app and read it at 20, 40 and 60 seconds. For Metal TV, add up `metal-ui`, `metal-daemon` and `ffmpeg`. In **Details**, right-click a column > **Select columns** to add **GPU** and **GPU engine**.
+- **CPU, GPU, memory:** Task Manager > **Processes**. Expand the app and read it at 20, 40 and 60 seconds. For Metal, add up `metal-ui`, `metal-daemon` and `ffmpeg`. In **Details**, right-click a column > **Select columns** to add **GPU** and **GPU engine**.
 - **Time to save, opening time:** film the screen and keyboard with a phone at 60 frames a second or more, and count the frames.
 
 ## Results template
 
 ```markdown
-# Metal TV against Medal: results of <date>
+# Metal against Medal: results of <date>
 
 ## Setup
 
@@ -245,7 +245,7 @@ If the script doesn't work, use the same order, scenes and number of runs.
 | Marvel Rivals: version, settings, scene | |
 | VALORANT: version, settings, replay and round | |
 | Apps run as administrator (yes / no) | |
-| Metal TV version | |
+| Metal version | |
 | Medal version, free or Premium | |
 | Bitrate used in both | |
 | Settings that couldn't be matched | |
@@ -253,7 +253,7 @@ If the script doesn't work, use the same order, scenes and number of runs.
 
 ## While playing: Marvel Rivals (median of 6 runs, lowest to highest in brackets)
 
-| | Baseline | Metal TV | Medal |
+| | Baseline | Metal | Medal |
 |---|---|---|---|
 | Average frame rate | | | |
 | 1% low | | | |
@@ -272,7 +272,7 @@ Runs thrown out, and why:
 
 ## While playing: VALORANT (median of 6 runs, lowest to highest in brackets)
 
-| | Baseline | Metal TV | Medal |
+| | Baseline | Metal | Medal |
 |---|---|---|---|
 | Average frame rate | | | |
 | 1% low | | | |
@@ -291,7 +291,7 @@ Runs thrown out, and why:
 
 ## Saving a clip (10 each)
 
-| | Metal TV | Medal |
+| | Metal | Medal |
 |---|---|---|
 | Median time | s | s |
 | Lowest to highest | | |
@@ -299,7 +299,7 @@ Runs thrown out, and why:
 
 ## Opening and idle
 
-| | Target | Metal TV | Met? | Medal |
+| | Target | Metal | Met? | Medal |
 |---|---|---|---|---|
 | Opens after a restart | - | ms | - | ms |
 | Opens again (median of 5) | under 300 ms | ms | | ms |
@@ -316,7 +316,7 @@ Medal's first window was (the app / a loading picture):
 
 ## Clip files
 
-| | Rivals fast: Metal TV | Medal | Rivals detail: Metal TV | Medal | VALORANT fast: Metal TV | Medal | VALORANT detail: Metal TV | Medal |
+| | Rivals fast: Metal | Medal | Rivals detail: Metal | Medal | VALORANT fast: Metal | Medal | VALORANT detail: Metal | Medal |
 |---|---|---|---|---|---|---|---|---|
 | Width x height | | | | | | | | |
 | Frames a second | | | | | | | | |
@@ -348,6 +348,6 @@ Medal's first window was (the app / a loading picture):
 | Time to save | | not tested |
 | Clip quality | | |
 
-Metal TV's own targets that were missed:
+Metal's own targets that were missed:
 What to look at next:
 ```

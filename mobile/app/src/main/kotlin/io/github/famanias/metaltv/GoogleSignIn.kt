@@ -48,7 +48,7 @@ suspend fun askGoogle(activity: ComponentActivity): String? {
     }
     // On Google's page the box for Drive can be left empty.
     return result.accessToken?.takeIf { DRIVE_FILE in result.grantedScopes }
-        ?: throw DriveError("Metal TV needs your permission to see its clips on Google Drive. Connect again and allow it.")
+        ?: throw DriveError("Metal needs your permission to see its clips on Google Drive. Connect again and allow it.")
 }
 
 private suspend fun ComponentActivity.show(page: IntentSenderRequest): ActivityResult {

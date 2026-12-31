@@ -143,7 +143,7 @@ class DriveApi(
         // The oldest, so the answer stays the same if there are two.
         val found = json("$files?q=$query&orderBy=createdTime&pageSize=1&fields=${encode("files(id)")}", FilePage.serializer())
         found.files.firstOrNull()?.let { return it.id }
-        val new = NewFileJson(name = "Metal TV", mimeType = FOLDER, appProperties = mapOf("metal" to "folder", "by" to "phone"))
+        val new = NewFileJson(name = "Metal", mimeType = FOLDER, appProperties = mapOf("metal" to "folder", "by" to "phone"))
         return change("POST", "$files?fields=id", JSON, googleJson.encodeToString(new).encodeToByteArray()).use {
             decode(it.inputStream.readBytes(), RemoteFile.serializer()).id
         }

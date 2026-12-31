@@ -157,7 +157,7 @@ private fun AboutSection() = Section("About") {
     ) {
         Image(painterResource(R.drawable.logo), null, Modifier.size(44.dp))
         Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text("Metal TV", style = Metal.Title)
+            Text("Metal", style = Metal.Title)
             Text("Version ${appVersion()}", style = Metal.Small)
         }
     }

@@ -188,7 +188,7 @@ pub struct ClipMetadata {
     /// Never opened. Versions before this one leave it out, so their clips don't count as new.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_new: bool,
-    /// Made by Metal TV. The storage limit only ever deletes these: a clips folder can hold
+    /// Made by Metal. The storage limit only ever deletes these: a clips folder can hold
     /// other videos, and those get a sidecar too once they've been listed.
     #[serde(default)]
     pub made_by_us: bool,

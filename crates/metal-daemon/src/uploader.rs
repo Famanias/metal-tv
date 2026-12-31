@@ -464,7 +464,7 @@ impl Queue {
             }
         }));
         if ended.is_err() {
-            let why = "Uploading ran into a problem. Restart Metal TV to go on.".to_string();
+            let why = "Uploading ran into a problem. Restart Metal to go on.".to_string();
             shared.change(|s| s.activity = DriveActivity::Stopped { why });
         }
     }

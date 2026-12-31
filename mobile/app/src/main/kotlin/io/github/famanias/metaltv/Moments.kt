@@ -77,7 +77,7 @@ private fun killIcon(label: String): MomentIcon {
     return if (kills > 1) MomentIcon.Multi(kills) else MomentIcon.Kill
 }
 
-/** What's in a clip, sorted by time. An older Metal TV on the PC only sends the bookmarks. */
+/** What's in a clip, sorted by time. An older version of Metal on the PC only sends the bookmarks. */
 val Clip.moments: List<Moment>
     get() = details?.run { moments.ifEmpty { bookmarks.map { Moment(it.atMs, "bookmark", label = it.label) } } }.orEmpty()
 

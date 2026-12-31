@@ -246,7 +246,7 @@ class ClipScreenTest {
             ascent.copy(details = ascent.details!!.copy(edit = null)) to "can't read what you hid",
             ascent.copy(details = ascent.details.copy(editUnreadable = true)) to "can't read what you hid",
             ascent.copy(details = ascent.details.copy(outdatedExport = true)) to "after this export was made",
-            ascent.copy(details = null, noDetails = NoDetails.NeedsUpdate) to "Update Metal TV",
+            ascent.copy(details = null, noDetails = NoDetails.NeedsUpdate) to "Update Metal",
         )) assertTrue(whyWait(clip)!!.contains(sentence))
         assertNull(whyWait(ascent))
         assertNull(whyWait(sampleClips.last()))

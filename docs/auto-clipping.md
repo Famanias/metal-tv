@@ -1,6 +1,6 @@
 # Automatic clips
 
-How Medal and Outplayed do it (looked up on 2026-12-29), and what Metal TV does.
+How Medal and Outplayed do it (looked up on 2026-12-29), and what Metal does.
 
 ## The others
 
@@ -11,9 +11,9 @@ How Medal and Outplayed do it (looked up on 2026-12-29), and what Metal TV does.
 | Choices | On or off for each game and event | Events for each game, with up to 180 s before and after each ([source](https://support.overwolf.com/en/support/solutions/articles/9000208995-how-to-use-outplayed)) |
 | While recording everything | A bookmark instead of a clip | A bookmark instead of a clip |
 
-Overwolf's events are for apps on its own platform, so Metal TV can't build on them. Reading a game's memory is out too: it's against our rules, and anti-cheat software may ban players for it. What's left are the interfaces that games offer to everyone.
+Overwolf's events are for apps on its own platform, so Metal can't build on them. Reading a game's memory is out too: it's against our rules, and anti-cheat software may ban players for it. What's left are the interfaces that games offer to everyone.
 
-## Metal TV
+## Metal
 
 | Game | Interface | What it says |
 |---|---|---|
@@ -21,7 +21,7 @@ Overwolf's events are for apps on its own platform, so Metal TV can't build on t
 | Dota 2 | The same, with [`-gamestateintegration`](https://support.overwolf.com/support/solutions/articles/9000212745-how-to-enable-game-state-integration-for-dota-2) as a launch option | Kills this match. Multi-kills are counted from the time between them |
 | League of Legends | [Live Client Data API](https://developer.riotgames.com/docs/lol): asked on this PC during a match | Kills, multi-kills, stolen dragons, Barons and Heralds |
 
-Two games that offer nothing like that are read from the picture Metal TV records anyway (`metal-core/sight.rs`). It needs neither the player's name nor a language:
+Two games that offer nothing like that are read from the picture Metal records anyway (`metal-core/sight.rs`). It needs neither the player's name nor a language:
 
 | Game | What it looks for | In a recording of a real match |
 |---|---|---|
@@ -40,7 +40,7 @@ Settings > Auto Clips has a switch for each game and a box for each multi-kill t
 
 A game that's turned off isn't asked, isn't looked at, and doesn't keep the file in its settings folder.
 
-The pictures in that list are read from the player's PC: Steam's covers in `appcache\librarycache`, and the icons Riot's installer keeps in `ProgramData\Riot Games\Metadata`. Metal TV ships and downloads none, because [Riot's rules](https://www.riotgames.com/en/legal) don't allow its logos and art in other apps. Neither folder is documented, so a game without a picture shows its initials.
+The pictures in that list are read from the player's PC: Steam's covers in `appcache\librarycache`, and the icons Riot's installer keeps in `ProgramData\Riot Games\Metadata`. Metal ships and downloads none, because [Riot's rules](https://www.riotgames.com/en/legal) don't allow its logos and art in other apps. Neither folder is documented, so a game without a picture shows its initials.
 
 ## Could come next
 

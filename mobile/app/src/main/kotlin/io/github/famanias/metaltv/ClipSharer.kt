@@ -148,7 +148,7 @@ class ClipSharer(
                         val opened = open(if (to in APPS) send.setPackage(appFor(to)) else Intent.createChooser(send, null))
                         if (opened) null else "Your video is ready. Choose where it goes again."
                     } catch (_: ActivityNotFoundException) {
-                        throw CannotMake("That app can't take videos from Metal TV.")
+                        throw CannotMake("That app can't take videos from Metal.")
                     }
                 }
                 ShareTo.Discord -> {
@@ -325,10 +325,10 @@ private fun sendIntent(context: Context, video: File, name: String): Intent {
     return Intent(Intent.ACTION_SEND).setType("video/mp4").putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
 }
 
-/** Into Movies/Metal TV. Before Android 10, only with the permission to write there. */
+/** Into Movies/Metal. Before Android 10, only with the permission to write there. */
 private fun saveToGallery(context: Context, video: File, name: String) {
     if (Build.VERSION.SDK_INT < 29) {
-        @Suppress("DEPRECATION") val folder = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES), "Metal TV")
+        @Suppress("DEPRECATION") val folder = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES), "Metal")
         folder.mkdirs()
         val to = generateSequence(0) { it + 1 }.map { File(folder, if (it == 0) name else "${name.removeSuffix(".mp4")} ($it).mp4") }.first { !it.exists() }
         video.copyTo(to)
@@ -338,7 +338,7 @@ private fun saveToGallery(context: Context, video: File, name: String) {
     val about = ContentValues().apply {
         put(MediaStore.Video.Media.DISPLAY_NAME, name)
         put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
-        put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/Metal TV")
+        put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/Metal")
         put(MediaStore.Video.Media.IS_PENDING, 1)
     }
     val gallery = context.contentResolver

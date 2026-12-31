@@ -933,7 +933,7 @@ class DriveStoreTest {
         val gone = video("gone", ByteArray(10))
         File(context.filesDir, "gone.mp4").delete()
         store.upload(gone)
-        store.waits("gone", UploadState.Failed("This video isn't on this phone anymore, or Metal TV can't open it."))
+        store.waits("gone", UploadState.Failed("This video isn't on this phone anymore, or Metal can't open it."))
         store.upload(video("p1", ByteArray(10)))
         wait("the other") { store.state.value.clips.any { it.id == "p1" } }
 

@@ -58,7 +58,7 @@ class ClipButton private constructor(private val context: Context, shown: Boolea
     /** Android keeps such a window clear of its own bars and the camera, also when they come and go. */
     private fun window(flags: Int) = LayoutParams(
         LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, LayoutParams.TYPE_APPLICATION_OVERLAY, flags, PixelFormat.TRANSLUCENT,
-    ).apply { title = "Metal TV" }
+    ).apply { title = "Metal" }
 
     private fun open() {
         rest()

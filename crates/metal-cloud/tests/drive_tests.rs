@@ -616,7 +616,7 @@ fn signing_in_ignores_everything_but_googles_answer() {
         &["/favicon.ico", "/?state=wrong&code=stolen", "/?code=stolen", "/?state=STATE&code=4%2Fgood&scope=x"],
     );
     result.unwrap();
-    assert!(page.contains("Connected") && page.contains("go back to Metal TV"), "{page}");
+    assert!(page.contains("Connected") && page.contains("go back to Metal"), "{page}");
     let saved = pretend.secrets.load(SecretKind::GoogleDrive).unwrap().unwrap();
     assert_eq!(saved.0, format!("{MARK}-refresh-1"));
     let state = pretend.state();

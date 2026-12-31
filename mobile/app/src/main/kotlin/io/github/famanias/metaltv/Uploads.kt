@@ -374,7 +374,7 @@ internal class Uploads(
     }
 
     private companion object {
-        const val GONE = "This video isn't on this phone anymore, or Metal TV can't open it."
+        const val GONE = "This video isn't on this phone anymore, or Metal can't open it."
     }
 }
 

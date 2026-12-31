@@ -197,7 +197,7 @@ impl TestWindow {
             let hwnd = CreateWindowExW(
                 WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
                 w!("STATIC"),
-                w!("Metal TV test"),
+                w!("Metal test"),
                 WS_POPUP,
                 0,
                 0,

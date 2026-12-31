@@ -96,7 +96,7 @@ pub fn show_webcam_card(
             });
             if let (true, WebcamStatus::Problem(why)) = (daemon_online, &status.webcam) {
                 let why = why.trim_end_matches('.');
-                let text = format!("{why}. Clips are saved without it, and Metal TV keeps trying.");
+                let text = format!("{why}. Clips are saved without it, and Metal keeps trying.");
                 ui.label(RichText::new(text).size(12.0).color(STATUS_DANGER));
             }
         }

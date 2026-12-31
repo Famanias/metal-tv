@@ -95,7 +95,7 @@ fn wait_until_released(op: impl Fn() -> std::io::Result<()>) -> std::io::Result<
     op()
 }
 
-/// Bytes of Metal TV's own clips that the storage limit may not delete: favorites, and the
+/// Bytes of Metal's own clips that the storage limit may not delete: favorites, and the
 /// newest clip.
 pub fn protected_bytes(clips: &[ClipMetadata]) -> u64 {
     let ours = || clips.iter().filter(|c| c.made_by_us);
@@ -484,7 +484,7 @@ impl FsLibraryStore {
         Ok(())
     }
 
-    /// Deletes the oldest clips Metal TV made until they total at most `cap_bytes`. Other videos
+    /// Deletes the oldest clips Metal made until they total at most `cap_bytes`. Other videos
     /// in the folder are neither counted nor touched. Favorites and the newest clip count but are
     /// always kept; if they're over the limit by themselves, nothing is deleted at all.
     pub fn enforce_storage_cap(&self, cap_bytes: u64) -> Result<CapOutcome, StoreError> {

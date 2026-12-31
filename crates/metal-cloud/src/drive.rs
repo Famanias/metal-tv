@@ -1,5 +1,5 @@
 //! What uploading needs from the user's Google Drive. The app only ever asks for `drive.file`, so
-//! it sees the files Metal TV made and nothing else.
+//! it sees the files Metal made and nothing else.
 
 use crate::http::{self, encode_pairs, percent_encode, Reply, SendError, Url};
 use crate::secrets::{Secret, SecretKind, SecretStore};
@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use windows::Win32::Security::Cryptography::*;
 
 /// The folder on Drive that everything goes in.
-pub const FOLDER_NAME: &str = "Metal TV";
+pub const FOLDER_NAME: &str = "Metal";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DriveError {

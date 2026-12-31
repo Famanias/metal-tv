@@ -1,8 +1,8 @@
-# Metal TV gallery
+# Metal gallery
 
-An optional web page for your group's clips. One person runs it on a home server or a cheap VPS, everyone uploads from Metal TV, and each clip gets a link that plays in any browser.
+An optional web page for your group's clips. One person runs it on a home server or a cheap VPS, everyone uploads from Metal, and each clip gets a link that plays in any browser.
 
-Metal TV works without it. There are no accounts, no database and no tracking.
+Metal works without it. There are no accounts, no database and no tracking.
 
 - **Clip links** (`/c/...`) open for anyone who has the link. Links are random and can't be guessed.
 - **The clip list** (`/`) is private. It needs the viewer password or the upload token.
@@ -55,9 +55,9 @@ docker run -d --init --restart unless-stopped --name metal-gallery \
   metal-gallery
 ```
 
-## Connect Metal TV
+## Connect Metal
 
-In Metal TV's sharing settings, choose **HTTP endpoint** and enter:
+In Metal's sharing settings, choose **HTTP endpoint** and enter:
 
 - Address: `https://clips.example.com/upload`
 - Token: your upload token

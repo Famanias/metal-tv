@@ -149,7 +149,7 @@ pub struct Engine {
     /// Current foreground window if it is running elevated as Administrator.
     foreground_elevated: Option<String>,
     /// Most recent elevated known game seen in the foreground, kept while its PID stays alive so
-    /// Display/Idle warnings remain visible after the user Alt-Tabs to Metal TV.
+    /// Display/Idle warnings remain visible after the user Alt-Tabs to Metal.
     last_elevated_game: Option<(u32, String)>,
     // Replaced in tests, which have no games to capture.
     resolve: Resolve,
@@ -814,7 +814,7 @@ impl Engine {
         if self.status.elevated_target != next {
             match &next {
                 Some(app) => tracing::warn!(
-                    "{app} is running as Administrator; Windows UIPI blocks global hotkeys while it has focus unless Metal TV also runs as Administrator"
+                    "{app} is running as Administrator; Windows UIPI blocks global hotkeys while it has focus unless Metal also runs as Administrator"
                 ),
                 None => tracing::info!("No Administrator target blocking global hotkeys"),
             }
@@ -1031,7 +1031,7 @@ impl Engine {
     }
 
     fn check_open(&self) -> Result<(), String> {
-        if self.closing { Err("Metal TV is closing".into()) } else { Ok(()) }
+        if self.closing { Err("Metal is closing".into()) } else { Ok(()) }
     }
 
     /// Stops capturing for good. Returns the recording that still has to be saved: that can take

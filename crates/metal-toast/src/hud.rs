@@ -167,7 +167,7 @@ fn watch(pipe: &str, mut changed: impl FnMut(HudContent)) {
 
 /// Shows the HUD until the recorder on `pipe` goes away.
 pub fn run_hud(pipe: String, corner: ToastCorner) {
-    let Some(overlay) = Overlay::new(w!("Metal TV Status"), corner, 12) else {
+    let Some(overlay) = Overlay::new(w!("Metal Status"), corner, 12) else {
         return;
     };
     let font = load_system_font(true);

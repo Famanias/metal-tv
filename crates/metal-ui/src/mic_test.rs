@@ -29,7 +29,7 @@ use windows::Win32::System::Com::{
 
 /// Minimum dB level shown on the microphone test meter.
 pub const FLOOR_DB: f32 = -60.0;
-/// Input level above which Metal TV considers audible speech/signal detected.
+/// Input level above which Metal considers audible speech/signal detected.
 pub const HEARD_THRESHOLD_DB: f32 = -48.0;
 /// Input level above which the microphone is near clipping.
 pub const CLIP_THRESHOLD_DB: f32 = -1.5;

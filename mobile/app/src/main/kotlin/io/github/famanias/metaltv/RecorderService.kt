@@ -141,7 +141,7 @@ class RecorderService : Service() {
         notifications.createNotificationChannel(
             // Without a sound, but not among the silent ones: those are at the bottom and folded, without their buttons.
             NotificationChannel(CHANNEL, "Recorder", NotificationManager.IMPORTANCE_DEFAULT).apply {
-                description = "Shows while Metal TV records a game, and saves clips"
+                description = "Shows while Metal records a game, and saves clips"
                 setSound(null, null)
             },
         )

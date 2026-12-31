@@ -460,7 +460,7 @@ pub fn show_settings(
                         toggle_row(ui, "Start With Windows", &mut config.launch_on_startup);
                         hint(ui, "Opens in the tray, ready to save replays.");
                         toggle_row(ui, "Quit With the X", &mut config.close_quits);
-                        hint(ui, "Off, the X hides the window and Metal TV keeps running in the tray. Right-click its icon there to quit.");
+                        hint(ui, "Off, the X hides the window and Metal keeps running in the tray. Right-click its icon there to quit.");
                     });
                 }
                 SettingsSection::AutoClips => {
@@ -1009,7 +1009,7 @@ fn show_mic_test_row(
                 } else if mic_test.heard_signal {
                     ui.label(
                         RichText::new(format!(
-                            "Metal TV hears your mic ({secs:.1}s) — click Stop & Play to hear it."
+                            "Metal hears your mic ({secs:.1}s) — click Stop & Play to hear it."
                         ))
                         .size(12.0)
                         .color(STATUS_LIVE),
@@ -1034,7 +1034,7 @@ fn show_mic_test_row(
                 if mic_test.heard_signal {
                     ui.label(
                         RichText::new(
-                            "Metal TV heard your mic. Click Play Again to listen or Test Mic to re-record.",
+                            "Metal heard your mic. Click Play Again to listen or Test Mic to re-record.",
                         )
                         .size(12.0)
                         .color(STATUS_LIVE),

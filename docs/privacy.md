@@ -1,10 +1,10 @@
-# Metal TV privacy policy
+# Metal privacy policy
 
-This is the privacy policy of Metal TV for Android and Metal TV for Windows, made by Famanias. Last changed on 30 December 2026.
+This is the privacy policy of Metal for Android and Metal for Windows, made by Famanias. Both were called Metal TV before, and versions up to 0.5.0 still say so. Last changed on 31 December 2026.
 
 **In short:** your clips stay on your own devices, in your own Google Drive if you connect it, and in the places you share them to. We have no servers, no accounts, no ads and no tracking. Nothing that you record is sent to us.
 
-## Metal TV for Android
+## Metal for Android
 
 **Recording games on your phone**
 
@@ -15,17 +15,17 @@ You can record games on your phone, with or without Google Drive. Recording only
 - **Your installed games:** the app looks at which games are on your phone to list them with a Play button. This list isn't saved or sent anywhere.
 - **The Clip button:** it floats over other apps, if you allow it. It doesn't read what's in them. You can also record without it.
 
-Your recorded clips are saved in the app's private storage. While Google Drive is connected, they also upload to it by themselves, and Metal TV on your PC downloads them into its library. You can cancel an upload in the app.
+Your recorded clips are saved in the app's private storage. While Google Drive is connected, they also upload to it by themselves, and Metal on your PC downloads them into its library. You can cancel an upload in the app.
 
 **Your clips from your PC**
 
-You sign in with Google so the app can show the clips that Metal TV on your PC uploaded to your Google Drive and add new ones, and so you can edit their details or delete them. The app only asks for access to files that Metal TV made. It can't see anything else in your Drive.
+You sign in with Google so the app can show the clips that Metal on your PC uploaded to your Google Drive and add new ones, and so you can edit their details or delete them. The app only asks for access to files that Metal made. It can't see anything else in your Drive.
 
 **What it uses, and why**
 
 - **Your clips on Google Drive:** the videos, preview pictures and details such as title, game, map, tags, notes, favorites, bookmarks, kills and other moments, and edits. It uses these to show, play, download, share, organize and delete your clips.
-- **Videos you import:** the app only sees the ones you pick. It uploads them to your Google Drive with a preview picture and the title, game and tags you enter. Metal TV on your PC then downloads them into its library.
-- **What you change on the phone:** a new title, tags, albums, note, favorite, bookmark or edit (cuts, crop, volumes and hidden areas), and which clips you delete. Each change is saved as a small file in the **Metal TV** folder on your Google Drive. Metal TV on your PC makes the same change in its library and then deletes that file. The app only changes or deletes something on your Drive when you ask it to.
+- **Videos you import:** the app only sees the ones you pick. It uploads them to your Google Drive with a preview picture and the title, game and tags you enter. Metal on your PC then downloads them into its library.
+- **What you change on the phone:** a new title, tags, albums, note, favorite, bookmark or edit (cuts, crop, volumes and hidden areas), and which clips you delete. Each change is saved as a small file in the **Metal** folder on your Google Drive. Metal on your PC makes the same change in its library and then deletes that file. The app only changes or deletes something on your Drive when you ask it to.
 - **Your Google account's email address and ID:** to show which account is connected and to keep accounts apart.
 - **How full your Google Drive is:** to show it in Settings.
 
@@ -43,7 +43,7 @@ Only over encrypted connections, and only to:
 
 When you share a clip, the app makes a new video without the parts you hid, muted or cut off. **Copy link** uploads that video to your Google Drive and lets anyone who has the link watch it. Google may show your Google account's name with it. **Turn off link** deletes that video from Drive, and so does deleting the clip in the phone app.
 
-## Metal TV for Windows
+## Metal for Windows
 
 Recordings, clips, settings and everything the app works out about them stay on your PC. That includes your microphone, your webcam, the "Metal, clip that" voice command and automatic clips.
 
@@ -61,7 +61,7 @@ Data from your Google account is only used for what's described above. It isn't 
 
 ## Other companies
 
-Google, GitHub, Discord and any other service you use with Metal TV handle data under their own privacy policies. If you install the app from Google Play, Google may give us general numbers and crash reports, depending on your phone's settings. The app itself doesn't send any.
+Google, GitHub, Discord and any other service you use with Metal handle data under their own privacy policies. If you install the app from Google Play, Google may give us general numbers and crash reports, depending on your phone's settings. The app itself doesn't send any.
 
 ## How long data is kept, and how to delete it
 
@@ -69,13 +69,13 @@ We have none of your data, so there's nothing for us to keep or delete. You deci
 
 - **On your phone:** **Settings > Disconnect** removes the clips from Google Drive, downloads, account details and any changes that haven't been sent yet from the phone. Clips you recorded on the phone stay until you delete them in the app. Uninstalling the app removes everything.
 - **On your PC:** delete clips in the library. Uninstalling the app leaves your clips and settings, so delete those folders yourself if you don't want them.
-- **On Google Drive:** deleting a clip in the phone app moves it to your Drive's trash, which Google empties after 30 days. You can also delete the **Metal TV** folder yourself. Deleting a clip on your PC or disconnecting doesn't delete it from Drive.
-- **Access to your Google account:** remove Metal TV at [myaccount.google.com/connections](https://myaccount.google.com/connections). This signs out both your PC and your phone.
+- **On Google Drive:** deleting a clip in the phone app moves it to your Drive's trash, which Google empties after 30 days. You can also delete the **Metal** folder yourself, which is called **Metal TV** if an older version made it. Deleting a clip on your PC or disconnecting doesn't delete it from Drive.
+- **Access to your Google account:** remove Metal at [myaccount.google.com/connections](https://myaccount.google.com/connections). This signs out both your PC and your phone.
 - **What you shared:** delete it where you shared it. For a link from your phone, open **Share** on the clip and tap **Turn off link**.
 
 ## Changes
 
-A new version of this policy is published on this page with a new date. [Earlier versions](https://github.com/Famanias/metal-tv/commits/main/docs/privacy.md) stay visible. If Metal TV ever wants to use your Google data for something new, it will ask you first.
+A new version of this policy is published on this page with a new date. [Earlier versions](https://github.com/Famanias/metal-tv/commits/main/docs/privacy.md) stay visible. If Metal ever wants to use your Google data for something new, it will ask you first.
 
 ## Questions
 

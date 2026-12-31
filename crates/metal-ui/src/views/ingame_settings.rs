@@ -216,14 +216,14 @@ pub fn show_mic_card(
             hint(
                 ui,
                 "Your voice is recorded only while the key is held. Discord and your game still get \
-                 the key. Metal TV can't read Discord's setting, so enter the same key here.",
+                 the key. Metal can't read Discord's setting, so enter the same key here.",
             );
             if daemon_online && !status.daemon_elevated {
                 if let Some(app) = status.elevated_target.as_deref() {
                     ui.label(
                         RichText::new(format!(
                             "{app} is running as Administrator — Windows is blocking your \
-                             push-to-talk key while it has focus. Restart Metal TV as Administrator \
+                             push-to-talk key while it has focus. Restart Metal as Administrator \
                              under Hotkeys."
                         ))
                         .size(12.0)
@@ -233,7 +233,7 @@ pub fn show_mic_card(
             }
             hint(
                 ui,
-                "If a game runs as administrator, Windows may hide the key from Metal TV and your \
+                "If a game runs as administrator, Windows may hide the key from Metal and your \
                  voice would be missing. Record a short test in that game first.",
             );
         }

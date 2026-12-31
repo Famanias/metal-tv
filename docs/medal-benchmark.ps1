@@ -52,9 +52,9 @@ function Assert-Apps {
     $running = @(Get-Process | ForEach-Object ProcessName)
     $metal = @($running -match '^metal-(ui|daemon)$').Count
     $medal = @($running -match '^Medal').Count
-    if ($App -ne 'MetalTV' -and $metal) { throw 'Metal TV is running. Close it first.' }
+    if ($App -ne 'MetalTV' -and $metal) { throw 'Metal is running. Close it first.' }
     if ($App -ne 'Medal' -and $medal) { throw 'Medal is running. Quit it first, also in Task Manager.' }
-    if ($App -eq 'MetalTV' -and -not $metal) { throw 'Metal TV is not running.' }
+    if ($App -eq 'MetalTV' -and -not $metal) { throw 'Metal is not running.' }
     if ($App -eq 'Medal' -and -not $medal) { throw 'Medal is not running.' }
 }
 
@@ -180,7 +180,7 @@ switch ($Mode) {
         if ($App -eq 'Baseline') { throw 'Say which app: -App MetalTV or -App Medal' }
         if (-not $Exe -or -not (Test-Path $Exe)) { throw 'Say what to open: -Exe "C:\...\metal-ui.exe"' }
         $name = if ($App -eq 'MetalTV') { '^metal-ui$' } else { '^Medal' }
-        if (@(Get-Process | Where-Object ProcessName -match '^(metal-(ui|daemon)$|Medal)').Count) { throw 'Close Metal TV and Medal first.' }
+        if (@(Get-Process | Where-Object ProcessName -match '^(metal-(ui|daemon)$|Medal)').Count) { throw 'Close Metal and Medal first.' }
         $clock = [Diagnostics.Stopwatch]::StartNew()
         Start-Process $Exe
         do {

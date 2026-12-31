@@ -1,5 +1,5 @@
 //! Albums as folders: each one holds shortcuts to its clips, which stay where they are.
-//! What's in an album is decided in Metal TV. The folders only follow.
+//! What's in an album is decided in Metal. The folders only follow.
 
 use crate::views::details::{albums, same_tag};
 use metal_core::models::ClipMetadata;
@@ -17,8 +17,10 @@ use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
 
 /// The folder with the albums, inside the library.
 pub const ALBUMS_DIR: &str = "Albums";
-/// Tells Metal TV's shortcuts from the ones people put there themselves, which are left alone.
-const OURS: &str = "In a Metal TV album";
+/// Tells Metal's shortcuts from the ones people put there themselves, which are left alone.
+const OURS: &str = "In a Metal album";
+/// The same, on shortcuts made before the app's new name.
+const OURS_BEFORE: &str = "In a Metal TV album";
 
 /// Shortcuts by where they are, with the video each points to.
 type Links = BTreeMap<PathBuf, PathBuf>;
@@ -133,7 +135,7 @@ fn our_target(link: &Path) -> Option<PathBuf> {
         shell.cast::<IPersistFile>().ok()?.Load(&HSTRING::from(link), STGM_READ).ok()?;
         let (mut about, mut path) = ([0u16; 1024], [0u16; 1024]);
         shell.GetDescription(&mut about).ok()?;
-        if text(&about) != OURS {
+        if ![OURS, OURS_BEFORE].contains(&text(&about).as_str()) {
             return None;
         }
         // Without a path it's broken, so it doesn't match and is made again.
@@ -201,6 +203,14 @@ mod tests {
             shell.cast::<IPersistFile>().unwrap().Save(&file, true).unwrap();
         }
         std::fs::create_dir(dir.join("Empty")).unwrap();
+        // One from before the app's new name is ours too, and isn't wanted any more.
+        unsafe {
+            let shell: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_ALL).unwrap();
+            shell.SetPath(&HSTRING::from(b.file_path.as_path())).unwrap();
+            shell.SetDescription(&HSTRING::from(OURS_BEFORE)).unwrap();
+            let file = HSTRING::from(dir.join("Best/old.lnk").as_path());
+            shell.cast::<IPersistFile>().unwrap().Save(&file, true).unwrap();
+        }
 
         // Renamed, and taken out of one album.
         a.title = "Clutch".into();

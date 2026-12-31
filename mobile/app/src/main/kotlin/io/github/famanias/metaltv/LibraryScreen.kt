@@ -158,7 +158,7 @@ fun LibraryScreen(
             BackHandler { closeSearch() }
             SearchHeader(filters.query, typing, onType = { filter(filters.copy(query = it)) }, onClose = { closeSearch() })
         } else {
-            Header(null, start = { Image(painterResource(R.drawable.logo), "Metal TV", Modifier.size(32.dp).semantics { heading() }) }) {
+            Header(null, start = { Image(painterResource(R.drawable.logo), "Metal", Modifier.size(32.dp).semantics { heading() }) }) {
                 if (anyClips) IconTap(R.drawable.ic_search, "Search") {
                     typing = true
                     searching = true
@@ -406,9 +406,9 @@ private fun NoClips(state: StoreState, onConnect: () -> Unit, onRefresh: () -> U
         }
         state.problem != null -> Message("Your clips didn't load", state.problem) { MetalButton("Try Again", onTap = onRefresh) }
         // The wrong account looks just like this, so say which one it is.
-        else -> Message("No clips yet", "Record clips with Metal TV on your PC.") {
+        else -> Message("No clips yet", "Record clips with Metal on your PC.") {
             if (account is Account.Connected) Text(
-                "This phone is connected as ${account.email}. It has to be the same Google account as in Metal TV on your PC. " +
+                "This phone is connected as ${account.email}. It has to be the same Google account as in Metal on your PC. " +
                     "If it isn't, disconnect in the settings and connect the right one.",
                 style = Metal.Small, textAlign = TextAlign.Center,
             )

@@ -1,4 +1,4 @@
-# Metal TV: handoff
+# Metal: handoff
 
 State on 2026-12-22, after all v2 phases were merged into `main`. The plan and its trade-offs are in [v2-plan.md](v2-plan.md), releasing is in [release.md](release.md), and the web gallery and the phone app have their own ([gallery](../gallery/README.md), [mobile](../mobile/README.md)).
 
@@ -83,7 +83,7 @@ Never commit to `main`; it's merged only when the owner says so. The owner runs 
   - An export's details list every clip in it (`made_from`), with what was hidden and could be heard. `FsLibraryStore::private_since` compares that with what those clips hide and mute now, for the library's Copy, sharing an export, and exporting it again. The list follows a rename, and a deleted clip's edit file stays behind, also when the storage limit deletes it.
   - Exports from before that are linked by title in the library scan (`link_old_exports`). Not covered: those that were renamed, or whose original was, and other clips joined into them.
 - **Google Drive** (off until connected): the app signs in, the recorder uploads, and both use the crate `metal-cloud`.
-  - `signin.rs` opens Google's page in the browser and asks only for `drive.file`: the files Metal TV made. The app keeps the refresh token in Credential Manager and sends `DriveChanged`. Disconnecting deletes it, but doesn't revoke it at Google, because that would sign the phone out too.
+  - `signin.rs` opens Google's page in the browser and asks only for `drive.file`: the files Metal made. The app keeps the refresh token in Credential Manager and sends `DriveChanged`. Disconnecting deletes it, but doesn't revoke it at Google, because that would sign the phone out too.
   - Signing in needs `GOOGLE_PC_CLIENT_ID` and `GOOGLE_PC_CLIENT_SECRET` in the environment when building. Without them the card says that this copy can't connect.
   - The recorder's `uploader.rs` has one thread in Windows' background mode, which never holds the engine's lock while it uses the network, a file or the database. It uploads clips made after connecting; right-click sends `UploadClip` for any other. It waits for a full recording, a listed game or a full-screen program, and stops with 2 GB left on Drive.
   - Each clip is three files: the details and the preview picture first, then the unchanged video in pieces of 8 MB. File IDs are saved before uploading, so trying again never makes a second copy, and a clip is `done` once size and MD5 match. Changed details are sent again, also during a game.

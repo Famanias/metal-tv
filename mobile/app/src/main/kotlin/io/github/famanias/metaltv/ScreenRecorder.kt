@@ -60,7 +60,7 @@ class ScreenRecorder(
             surface = input
         } ?: run {
             display = projection.createVirtualDisplay(
-                "Metal TV", size.first, size.second, density, DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, input, null, null,
+                "Metal", size.first, size.second, density, DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, input, null, null,
             ) ?: throw IllegalStateException("No virtual display")
         }
     }
