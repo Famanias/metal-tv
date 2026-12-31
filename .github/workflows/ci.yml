@@ -36,7 +36,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/v2' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # Tests encode with x264, which only the GPL build has. That's fine here: it isn't shipped.
       # Windows Server leaves out Media Foundation, which the tests of its encoder need.

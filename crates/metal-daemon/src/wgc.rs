@@ -375,8 +375,6 @@ pub struct WgcCapture {
     timing: Option<CaptureTiming>,
 }
 
-pub type DesktopCapture = WgcCapture;
-
 // SAFETY: The process-wide MTA stays alive via `ensure_mta()`, `CreateFreeThreaded` and D3D11
 // interfaces are agile/free-threaded, and `WgcCapture` owns no thread-local COM state.
 unsafe impl Send for WgcCapture {}
@@ -425,10 +423,6 @@ impl WgcCapture {
 
     pub fn source_size(&self) -> SourceSize {
         self.source_size.clone()
-    }
-
-    pub fn is_using_wgc(&self) -> bool {
-        self.wgc.is_some()
     }
 
     fn screen_dims() -> (u32, u32) {

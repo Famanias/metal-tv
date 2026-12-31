@@ -1,6 +1,6 @@
 # Test before release
 
-A manual QA checklist for the owner, to go through before the first public release. Add a test here whenever something can only be checked by hand.
+A manual QA checklist for the owner, to go through before a release. Add a test here whenever something can only be checked by hand.
 
 **How to use it:** do the numbered steps, then compare with **Expect**. Tick the box if it matches. If it doesn't, note the test's number and what happened instead.
 

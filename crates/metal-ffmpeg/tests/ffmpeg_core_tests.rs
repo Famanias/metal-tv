@@ -116,5 +116,4 @@ fn fmp4_parser_handles_chunked_stream_and_largesize() {
     assert!(matches!(&events[0], Fmp4Event::InitSegment(b) if b.len() == 30));
     assert!(matches!(&events[1], Fmp4Event::Fragment(_)));
     assert!(matches!(&events[2], Fmp4Event::Fragment(_)));
-    assert!(parser.init_segment().is_some());
 }

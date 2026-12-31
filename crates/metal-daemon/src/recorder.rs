@@ -783,11 +783,6 @@ impl CaptureSession {
         })
     }
 
-    pub fn flush_clip(&self, dest: &Path) -> Result<u64, RingError> {
-        let replay = self.replay_handle().ok_or(RingError::EmptyBuffer)?;
-        replay.flush_clip(dest).map(|saved| saved.size_bytes)
-    }
-
     /// Marks this moment for the next clip.
     pub fn mark(&self, event: SessionEvent) {
         if let Some(ring) = self.ring() {

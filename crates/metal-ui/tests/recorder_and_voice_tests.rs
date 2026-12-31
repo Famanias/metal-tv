@@ -5,7 +5,7 @@ use metal_core::models::{
 };
 use metal_daemon::ipc_server::run_ipc_server;
 use metal_ui::ipc_client::{
-    replace_mismatched_recorder, replace_other_version, shut_down_recorder, BackgroundDaemonClient,
+    replace_mismatched_recorder, shut_down_recorder, BackgroundDaemonClient,
     DaemonIpcClient,
 };
 use metal_ui::theme::{apply_theme, ACCENT_AMBER, STATUS_DANGER, STATUS_LIVE};
@@ -59,7 +59,7 @@ fn recorder_from_another_version_is_replaced_once_it_stops_recording() {
         recorder(&pipe, env!("CARGO_PKG_VERSION"), &recording);
         Ok(())
     };
-    let replace = || replace_other_version(&client, start);
+    let replace = || replace_mismatched_recorder(&client, false, start);
     assert!(!replace(), "nothing running yet");
 
     recorder(&pipe, "0.0.1", &recording);

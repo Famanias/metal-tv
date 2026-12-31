@@ -631,13 +631,4 @@ impl LibraryStore for FsLibraryStore {
         let _one_at_a_time = lock_clips();
         Self::delete_files(&clip.file_path, remove)
     }
-
-    fn storage_usage_bytes(&self) -> Result<u64, StoreError> {
-        let clips = self.list_clips()?;
-        Ok(clips.iter().map(|c| c.size_bytes).sum())
-    }
-
-    fn root_dir(&self) -> &Path {
-        &self.root
-    }
 }

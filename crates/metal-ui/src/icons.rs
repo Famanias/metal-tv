@@ -34,9 +34,7 @@ pub enum VectorIcon {
     Pencil,
     ExternalLink,
     Refresh,
-    VideoCam,
     Webcam,
-    Sliders,
     Keyboard,
     HardDrive,
     Search,
@@ -191,11 +189,7 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: VectorIcon, color: 
                 path(&[(16.5, y), (21.0, y)]);
             }
         }
-        VectorIcon::VideoCam => {
-            boxed(2.5, 6.0, 15.5, 18.0, 2.0);
-            closed(&[(15.5, 11.0), (21.5, 7.5), (21.5, 16.5), (15.5, 13.0)]);
-        }
-        // A lens on a stand, unlike `VideoCam`, which stands for recording.
+        // A lens on a stand.
         VectorIcon::Webcam => {
             painter.circle_stroke(at(12.0, 9.5), 7.0 * unit, stroke);
             painter.circle_stroke(at(12.0, 9.5), 2.5 * unit, stroke);
@@ -272,12 +266,6 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: VectorIcon, color: 
             path(&[(11.0, 5.0), (4.0, 5.0), (4.0, 20.0), (19.0, 20.0), (19.0, 13.0)]);
             path(&[(11.0, 13.0), (20.5, 3.5)]);
             path(&[(14.5, 3.5), (20.5, 3.5), (20.5, 9.5)]);
-        }
-        VectorIcon::Sliders => {
-            for (y, knob) in [(6.0, 9.0), (12.0, 16.0), (18.0, 7.0)] {
-                path(&[(3.0, y), (21.0, y)]);
-                dot(knob, y, 2.8);
-            }
         }
         VectorIcon::Keyboard => {
             boxed(2.0, 5.5, 22.0, 18.5, 2.0);

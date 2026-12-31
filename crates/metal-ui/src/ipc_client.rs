@@ -63,15 +63,6 @@ pub fn shut_down_recorder(client: DaemonIpcClient, patience: Duration) {
     let _ = rx.recv_timeout(patience);
 }
 
-/// Swaps a recorder left running by another version of the app for the one that came with this
-/// app, using `start`. Returns false if it should be tried again later.
-pub fn replace_other_version(
-    client: &DaemonIpcClient,
-    start: impl Fn() -> Result<(), String>,
-) -> bool {
-    replace_mismatched_recorder(client, false, start)
-}
-
 /// Ensures the running recorder matches both this app's version and elevation level (replacing a
 /// standard-user recorder when the app is running as Administrator). Never interrupts a recording.
 pub fn replace_mismatched_recorder(

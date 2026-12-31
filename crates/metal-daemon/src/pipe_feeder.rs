@@ -21,7 +21,6 @@ fn to_wide_null(s: &str) -> Vec<u16> {
 /// Outbound Windows named pipe server feeding raw media bytes to FFmpeg.
 pub struct OutboundNamedPipe {
     handle: HANDLE,
-    pub name: String,
 }
 
 unsafe impl Send for OutboundNamedPipe {}
@@ -44,10 +43,7 @@ impl OutboundNamedPipe {
         if handle.is_invalid() {
             return Err(PipeError::Win32(windows::core::Error::from_win32()));
         }
-        Ok(Self {
-            handle,
-            name: name.to_string(),
-        })
+        Ok(Self { handle })
     }
 
     /// Blocks until FFmpeg opens the client end of the pipe.

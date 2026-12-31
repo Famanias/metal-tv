@@ -1,9 +1,5 @@
 package io.github.famanias.metaltv
 
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.layout.size
-import androidx.compose.runtime.Composable
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -13,12 +9,8 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.vector.PathParser
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.drawText
-import androidx.compose.ui.text.rememberTextMeasurer
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.serialization.Serializable
 
@@ -141,12 +133,3 @@ fun DrawScope.drawMoment(icon: MomentIcon, center: Offset, radius: Float, chosen
 
 private fun DrawScope.drawGlyph(glyph: Path, center: Offset, size: Float, color: Color) =
     translate(center.x - size / 2, center.y - size / 2) { scale(size / 24, Offset.Zero) { drawPath(glyph, color) } }
-
-/** The badge on its own, for lists. */
-@Composable
-fun MomentBadge(icon: MomentIcon, modifier: Modifier = Modifier, chosen: Boolean = false, size: Dp = 28.dp) {
-    val text = rememberTextMeasurer()
-    Canvas(modifier.size(size).semantics { contentDescription = icon.short }) {
-        drawMoment(icon, center, this.size.minDimension / 2, chosen, text)
-    }
-}

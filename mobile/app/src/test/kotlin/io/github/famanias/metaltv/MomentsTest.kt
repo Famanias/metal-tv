@@ -1,12 +1,15 @@
 package io.github.famanias.metaltv
 
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -42,7 +45,10 @@ class MomentsTest {
         compose.show {
             Column(Modifier.padding(16.dp), Arrangement.spacedBy(16.dp)) {
                 for (size in listOf(28.dp, 56.dp)) for (chosen in listOf(false, true)) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    for (icon in all) MomentBadge(icon, chosen = chosen, size = size)
+                    for (icon in all) {
+                        val text = rememberTextMeasurer()
+                        Canvas(Modifier.size(size)) { drawMoment(icon, center, this.size.minDimension / 2, chosen, text) }
+                    }
                 }
             }
         }

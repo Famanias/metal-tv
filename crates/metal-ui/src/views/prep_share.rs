@@ -57,7 +57,7 @@ impl SharePlatform {
         }
     }
 
-    /// Platform default target-size presets per spec §2.10:
+    /// Platform default target-size presets:
     /// Discord -> 20 MB (its default upload limit), TikTok/Facebook -> 100 MB, X -> 50 MB, YouTube -> Original.
     pub fn default_target(self) -> ExportTarget {
         match self {

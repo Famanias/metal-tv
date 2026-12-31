@@ -244,8 +244,8 @@ fn capture_and_check(encoder: EncoderKind) {
 
     let dir = tempdir().unwrap();
     let out_mp4 = dir.path().join("ring_clip.mp4");
-    let bytes = session.flush_clip(&out_mp4).unwrap();
-    assert!(bytes > 1024);
+    let saved = session.replay_handle().unwrap().flush_clip(&out_mp4).unwrap();
+    assert!(saved.size_bytes > 1024);
 
     session.stop();
 

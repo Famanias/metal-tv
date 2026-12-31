@@ -204,10 +204,6 @@ impl MeterState {
         self.finished = true;
     }
 
-    pub fn error(&self) -> Option<&str> {
-        self.error.as_deref()
-    }
-
     pub fn recorded_secs(&self) -> f32 {
         if self.sample_rate == 0 {
             return 0.0;
@@ -1027,10 +1023,6 @@ impl MicTester {
 
     pub fn phase(&self) -> MicTestPhase {
         self.active.as_ref().map_or(MicTestPhase::Idle, |w| w.phase)
-    }
-
-    pub fn is_busy(&self) -> bool {
-        self.active.is_some()
     }
 
     pub fn has_recording(&self) -> bool {
