@@ -202,7 +202,7 @@ pub fn show_status(ui: &mut Ui, recorder: Recorder, max_width: f32, menu_side: A
         let tip = match blocked.filter(|_| daemon_online && !status.daemon_elevated) {
             Some(app) => format!(
                 "Windows blocks hotkeys while {app} runs as Administrator. \
-                 Click to change source, or restart Metal TV as Administrator."
+                 Click to change source, or restart Metal as Administrator."
             ),
             None if !daemon_online => "Start the recorder, or choose what to capture".to_string(),
             None => "Choose what to capture".to_string(),

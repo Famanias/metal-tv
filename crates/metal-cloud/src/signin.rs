@@ -11,7 +11,7 @@ use std::time::Duration;
 use uuid::Uuid;
 use windows::Win32::Security::Cryptography::{BCryptHash, BCRYPT_SHA256_ALG_HANDLE};
 
-/// Only the files Metal TV made.
+/// Only the files Metal made.
 const SCOPE: &str = "https://www.googleapis.com/auth/drive.file";
 /// More than any browser sends us.
 const MAX_REQUEST: usize = 64 * 1024;
@@ -63,7 +63,7 @@ impl Google {
 /// Asks for tokens. `fields` is the encoded form, without the client.
 pub(crate) fn token_request(google: &Google, fields: &str) -> Result<Value, DriveError> {
     let Some((id, secret)) = google.client else {
-        return Err(DriveError::Failed("This copy of Metal TV can't connect to Google Drive.".into()));
+        return Err(DriveError::Failed("This copy of Metal can't connect to Google Drive.".into()));
     };
     let form = format!("{fields}&{}", encode_pairs(&[("client_id", id), ("client_secret", secret)]));
     let headers = [("Content-Type", "application/x-www-form-urlencoded".to_owned())];
@@ -73,7 +73,7 @@ pub(crate) fn token_request(google: &Google, fields: &str) -> Result<Value, Driv
         return Err(if why["error"] == "invalid_grant" {
             DriveError::SignedOut
         } else {
-            DriveError::Failed("Google doesn't accept this copy of Metal TV. Try a newer version.".into())
+            DriveError::Failed("Google doesn't accept this copy of Metal. Try a newer version.".into())
         });
     }
     match reply.status {
@@ -120,7 +120,7 @@ pub fn sign_in_at(
     keep_waiting: &dyn Fn() -> bool,
 ) -> Result<(), String> {
     let Some((id, _)) = google.client else {
-        return Err("This copy of Metal TV can't connect to Google Drive.".into());
+        return Err("This copy of Metal can't connect to Google Drive.".into());
     };
     let random = || format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
     let (state, verifier) = (random(), random());
@@ -152,8 +152,8 @@ pub fn sign_in_at(
         secrets.save(SecretKind::GoogleDrive, &refresh)
     });
     match &result {
-        Ok(()) => show(&mut browser, "200 OK", "Connected", "You can close this tab and go back to Metal TV."),
-        Err(why) => show(&mut browser, "200 OK", "Not connected", &format!("{why} Go back to Metal TV.")),
+        Ok(()) => show(&mut browser, "200 OK", "Connected", "You can close this tab and go back to Metal."),
+        Err(why) => show(&mut browser, "200 OK", "Not connected", &format!("{why} Go back to Metal.")),
     }
     result
 }
@@ -166,7 +166,7 @@ fn trade(google: &Google, fields: &str) -> Result<Secret, String> {
     })?;
     // On Google's page, the user can sign in without giving access.
     if !reply["scope"].as_str().unwrap_or_default().split(' ').any(|s| s == SCOPE) {
-        return Err("Metal TV didn't get access to Google Drive. Try again and tick the box for it.".into());
+        return Err("Metal didn't get access to Google Drive. Try again and tick the box for it.".into());
     }
     match reply["refresh_token"].as_str() {
         Some(token) if !token.is_empty() => Ok(Secret(token.into())),
@@ -221,7 +221,7 @@ fn wait_for_answer(
                     _ => return Ok((stream, Err("Google couldn't sign you in. Try again.".into()))),
                 }
             }
-            show(&mut stream, "404 Not Found", "Nothing here", "Go back to Metal TV.");
+            show(&mut stream, "404 Not Found", "Nothing here", "Go back to Metal.");
         }
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -231,7 +231,7 @@ fn wait_for_answer(
 /// Answers the browser with a small page. If that fails, the app still shows how it went.
 fn show(browser: &mut TcpStream, status: &str, title: &str, text: &str) {
     let page = format!(
-        "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"color-scheme\" content=\"light dark\"><title>Metal TV</title><body style=\"font:18px system-ui;max-width:32em;margin:15vh auto;padding:0 1em\"><h1>{title}</h1><p>{text}</p></body></html>"
+        "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"color-scheme\" content=\"light dark\"><title>Metal</title><body style=\"font:18px system-ui;max-width:32em;margin:15vh auto;padding:0 1em\"><h1>{title}</h1><p>{text}</p></body></html>"
     );
     let _ = browser.set_nonblocking(false);
     let _ = browser.set_write_timeout(Some(Duration::from_secs(2)));

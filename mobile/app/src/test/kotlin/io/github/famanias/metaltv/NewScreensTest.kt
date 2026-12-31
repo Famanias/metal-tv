@@ -114,7 +114,7 @@ class NewScreensTest {
         compose.onAllNodesWithText("Delete").onLast().performClick()
         assertTrue("delete ring,ascent and from the PC" in store.calls)
         compose.onNodeWithText("Final Ring Wipe").assertDoesNotExist()
-        compose.onNodeWithContentDescription("Metal TV").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Metal").assertIsDisplayed()
     }
 
     @Test fun makes_an_album() {

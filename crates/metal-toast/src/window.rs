@@ -140,7 +140,7 @@ impl Drop for Overlay {
 
 /// Shows the rendered toast for `duration_ms`.
 pub fn show_toast_window(pixmap: &Pixmap, corner: ToastCorner, duration_ms: u64) {
-    let Some(overlay) = Overlay::new(w!("Metal TV Toast"), corner, 24) else {
+    let Some(overlay) = Overlay::new(w!("Metal Toast"), corner, 24) else {
         return;
     };
     overlay.show(pixmap);

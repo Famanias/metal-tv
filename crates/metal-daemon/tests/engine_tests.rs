@@ -494,7 +494,7 @@ fn elevated_window_target_keeps_hotkey_warning_after_alt_tab_and_clears_when_clo
     engine.start_replay();
     assert_eq!(engine.status.elevated_target.as_deref(), Some("Marvel Rivals"));
 
-    // Alt-tabbing to Metal TV (standard user) keeps the warning visible while capturing the game.
+    // Alt-tabbing to Metal (standard user) keeps the warning visible while capturing the game.
     engine.foreground_changed_with_elevation("metal-ui.exe".into(), 100, false);
     assert_eq!(engine.status.elevated_target.as_deref(), Some("Marvel Rivals"));
 

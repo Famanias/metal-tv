@@ -34,9 +34,9 @@ data class ClipDetails(
     /** Drive ID of the preview. Null while there's none that is safe to show. */
     val picture: String?,
     val kind: Kind = Kind.Clip,
-    /** Bookmarks, kills and steals, sorted by time. An older Metal TV only sends [bookmarks]. */
+    /** Bookmarks, kills and steals, sorted by time. An older version of Metal only sends [bookmarks]. */
     @SerialName("events") val moments: List<Moment> = emptyList(),
-    /** As its players say it: `Mirage`. Empty if the game doesn't tell the PC, or an older Metal TV didn't ask. */
+    /** As its players say it: `Mirage`. Empty if the game doesn't tell the PC, or an older version of Metal didn't ask. */
     val map: String = "",
 ) {
     init {

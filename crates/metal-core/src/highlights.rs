@@ -632,7 +632,7 @@ impl LeagueReader {
 /// from making up kills.
 pub fn state_config(port: u16, token: &str) -> String {
     format!(
-        r#""Metal TV automatic clips. Turning them off in Metal TV removes this file."
+        r#""Metal automatic clips. Turning them off in Metal removes this file."
 {{
  "uri" "http://127.0.0.1:{port}/"
  "timeout" "1.1"

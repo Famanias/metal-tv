@@ -121,7 +121,7 @@ pub fn show_drive_card(
             });
         }
         if !drive.available {
-            hint(ui, "This copy of Metal TV can't connect to Google Drive.");
+            hint(ui, "This copy of Metal can't connect to Google Drive.");
         } else if drive.connected {
             hint(ui, "Right-click a clip in the library to upload an older one, an export or a full recording.");
         } else {

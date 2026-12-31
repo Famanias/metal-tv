@@ -32,7 +32,7 @@ fun StartScreen(account: Account, onRecord: (() -> Unit)? = null, onConnect: () 
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Image(painterResource(R.drawable.logo), null, Modifier.size(136.dp))
         Spacer(Modifier.height(24.dp))
-        Text("METAL TV", style = Metal.Heading.copy(fontSize = 34.sp))
+        Text("METAL", style = Metal.Heading.copy(fontSize = 34.sp))
         Spacer(Modifier.height(8.dp))
         Text("Your clips, on your phone.", style = Metal.Body.copy(color = Metal.TextSecondary))
     }
@@ -46,7 +46,7 @@ fun StartScreen(account: Account, onRecord: (() -> Unit)? = null, onConnect: () 
         )
         if (onRecord != null) MetalButton("Record a Game", Modifier.fillMaxWidth(), R.drawable.ic_record, onTap = onRecord)
         Text(
-            "Use the same Google account as in Metal TV on your PC. Metal TV only sees the files it made.",
+            "Use the same Google account as in Metal on your PC. Metal only sees the files it made.",
             style = Metal.Small, textAlign = TextAlign.Center,
         )
         PrivacyLink()

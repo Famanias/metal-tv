@@ -4,38 +4,38 @@ What to paste and choose in [Play Console](https://play.google.com/console) for 
 
 ## Store page
 
-**App name:** Metal TV
+**App name** (at most 30 characters)**:** Metal: Game Clips & Highlights
 
 **Short description** (at most 80 characters)
 
 ```
-Clip your mobile games, and watch, edit and share your Metal TV clips.
+Clip your mobile games, and watch, edit and share your Metal clips.
 ```
 
 **Full description**
 
 ```
-Metal TV saves the best moments of your games. Clip the games on your phone, and take the clips from your PC with you.
+Metal saves the best moments of your games. Clip the games on your phone, and take the clips from your PC with you.
 
 CLIP MOBILE GAMES
 Start the recorder and play. Tap the floating button to save the last 15, 30 or 60 seconds. You can hide the button and save clips from the notification instead.
 
 YOUR PC CLIPS ON YOUR PHONE
-Metal TV on your Windows PC can upload its clips to your own Google Drive. Connect the same account on your phone to watch them, jump to kills and bookmarks, and download them for when you're offline.
+Metal on your Windows PC can upload its clips to your own Google Drive. Connect the same account on your phone to watch them, jump to kills and bookmarks, and download them for when you're offline.
 
 EDIT
 Trim, cut and join clips, crop them to vertical, change the sound, and hide a name or a chat. Your original video stays as it was.
 
 AUTO MONTAGE
-Choose a game and a length, and Metal TV puts your best kills together. Then change what you like.
+Choose a game and a length, and Metal puts your best kills together. Then change what you like.
 
 SHARE
 Send clips to other apps, post them to your Discord channel, or copy a link. What you hid or muted is left out of the shared video.
 
 YOURS
-No ads, no tracking and no account with us. Clips stay on your devices and in your own Google Drive. Metal TV is free and open source.
+No ads, no tracking and no account with us. Clips stay on your devices and in your own Google Drive. Metal is free and open source.
 
-Metal TV for Windows is a separate, free download. You can record games on your phone without it. Some games don't let other apps record their sound.
+Metal for Windows is a separate, free download. You can record games on your phone without it. Some games don't let other apps record their sound.
 ```
 
 **Category:** Video Players & Editors. **Contact:** Google shows the email address you enter here on the store page, so use one that may be public. Google also shows the legal name and country of a personal developer account.
@@ -52,11 +52,11 @@ Metal TV for Windows is a separate, free download. You can record games on your 
 | Advertising ID | No |
 | News, government, financial features, health | No, none |
 
-**App access.** Recording, editing and importing work without signing in. For the rest, make a spare Google account for the reviewers, connect it in Metal TV on a PC and let a few clips upload. Turn off 2-step verification for it, and enter its address and password with:
+**App access.** Recording, editing and importing work without signing in. For the rest, make a spare Google account for the reviewers, connect it in Metal on a PC and let a few clips upload. Turn off 2-step verification for it, and enter its address and password with:
 
 ```
 Games can be recorded without signing in: tap "Record a Game" on the first screen.
-To see clips from a PC, tap "Connect Google Drive", choose the account above and allow access. The library then shows clips that Metal TV for Windows uploaded to this account's Google Drive.
+To see clips from a PC, tap "Connect Google Drive", choose the account above and allow access. The library then shows clips that Metal for Windows uploaded to this account's Google Drive.
 ```
 
 ## Data safety
@@ -73,7 +73,7 @@ Google wants a description and a [video](https://support.google.com/googleplay/a
 
 **Video 1, for media projection and microphone:**
 
-1. Open Metal TV, tap **+**, then **Record a game**. Turn on **Record microphone**.
+1. Open Metal, tap **+**, then **Record a game**. Turn on **Record microphone**.
 2. Tap **Play** beside a game and accept Android's question about recording the screen.
 3. Show the recorder's notification. Talk for a few seconds, then tap the floating button until it says that the clip was saved.
 4. Tap **Stop** in the notification, open the clip and play it with sound.

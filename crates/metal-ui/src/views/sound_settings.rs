@@ -1,4 +1,4 @@
-//! Which sounds Metal TV plays, and how loud.
+//! Which sounds Metal plays, and how loud.
 
 use super::settings::{card, SettingsAction};
 use crate::icons::{ghost_icon_button, VectorIcon};

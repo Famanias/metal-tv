@@ -64,9 +64,9 @@ val Volume.heard: Float get() = if (muted || gain < 0.005f) 0f else gain.coerceA
 fun clipsIn(clip: Clip, all: List<Clip>): List<Clip> {
     val parts = clip.details?.edit?.parts.orEmpty()
     if (parts.isEmpty()) return listOf(clip)
-    return parts.map { it.clip ?: throw CannotMake("This clip has a part from another clip that was deleted. Cut it again with Metal TV on your PC.") }.distinct().map { id ->
+    return parts.map { it.clip ?: throw CannotMake("This clip has a part from another clip that was deleted. Cut it again with Metal on your PC.") }.distinct().map { id ->
         if (id == clip.id) clip
-        else all.find { it.id == id } ?: throw CannotMake("This clip has a part from another clip that isn't on Google Drive. Upload that one from Metal TV on your PC too.")
+        else all.find { it.id == id } ?: throw CannotMake("This clip has a part from another clip that isn't on Google Drive. Upload that one from Metal on your PC too.")
     }
 }
 
@@ -146,7 +146,7 @@ fun soundsOf(tracks: List<Track>, volumes: List<Volume>, muted: Set<String> = em
     if (changed.isEmpty()) return if (tracks.isEmpty()) listOf(Sound(0)) else if (mix != null) listOf(Sound(mix.stream)) else alone.map { Sound(it.stream) }
     // A mix or an unknown track may have in it what was muted.
     if (tracks.isEmpty() || (alone.singleOrNull()?.kind == "mix" && changed.any { it != "mix" }))
-        throw CannotMake("You muted or changed a sound that isn't separate in the video on Google Drive. Export this clip with Metal TV on your PC.")
+        throw CannotMake("You muted or changed a sound that isn't separate in the video on Google Drive. Export this clip with Metal on your PC.")
     return alone.map { Sound(it.stream, gains[it.kind] ?: 1f) }.filter { it.gain > 0f }
 }
 

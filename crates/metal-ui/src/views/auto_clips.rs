@@ -274,18 +274,18 @@ pub fn summary(game: Game, picks: &GamePicks) -> String {
 fn note(game: Game) -> &'static str {
     match game {
         Game::Valorant => {
-            "Metal TV looks for your kills in the recorded picture, so don't cover the kill list with an overlay."
+            "Metal looks for your kills in the recorded picture, so don't cover the kill list with an overlay."
         }
         Game::Rivals => {
-            "Metal TV looks for your KOs in the recorded picture, so don't cover the KO banner with an overlay."
+            "Metal looks for your KOs in the recorded picture, so don't cover the KO banner with an overlay."
         }
         Game::League => "Works without any setup.",
         Game::Cs2 => {
-            "Restart the game once after turning this on. Metal TV adds a small file to its settings folder, so it \
+            "Restart the game once after turning this on. Metal adds a small file to its settings folder, so it \
              reports your kills to this PC. Turning it off removes the file."
         }
         Game::Dota2 => {
-            "Add -gamestateintegration to its launch options in Steam, then restart the game once. Metal TV adds a \
+            "Add -gamestateintegration to its launch options in Steam, then restart the game once. Metal adds a \
              small file to its settings folder, so it reports your kills to this PC. Turning it off removes the file."
         }
     }

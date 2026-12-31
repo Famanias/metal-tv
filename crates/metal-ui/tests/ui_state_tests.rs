@@ -70,7 +70,7 @@ fn clip_times_are_local_and_relative() {
 
 #[test]
 fn long_paths_keep_their_drive_and_file_name() {
-    let path = r"C:\Users\Someone\Videos\A Very Long Folder Name\Metal TV\clip_01.mp4";
+    let path = r"C:\Users\Someone\Videos\A Very Long Folder Name\Metal\clip_01.mp4";
     let short = elide_middle(path, 40);
     assert_eq!(short.chars().count(), 40);
     assert!(short.starts_with(r"C:\Users"));

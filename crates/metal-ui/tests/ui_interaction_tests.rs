@@ -994,7 +994,7 @@ fn audio_tracks_mic_test_records_plays_back_replays_and_auto_stops() {
     assert_eq!(app.mic_test.device_id(), None);
     assert!(app.settings_ui.mic_test.heard_signal);
     assert!(
-        find_text_center(&ctx, &mut app, "Metal TV hears your mic").is_some(),
+        find_text_center(&ctx, &mut app, "Metal hears your mic").is_some(),
         "Live hearing status should appear while recording"
     );
 

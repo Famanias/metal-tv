@@ -55,7 +55,7 @@ pub fn validate_https_url(url: &str) -> Result<&str, String> {
     Ok(trimmed)
 }
 
-/// Restores, shows, and focuses the main Metal TV window by title via Win32
+/// Restores, shows, and focuses the main Metal window by title via Win32
 /// (`FindWindowW` + `ShowWindow(SW_SHOW | SW_RESTORE)` + `SetForegroundWindow`),
 /// working even while `eframe`'s event loop is asleep in the system tray.
 pub fn restore_main_window(window_title: &str) -> bool {
@@ -245,7 +245,7 @@ pub fn open_url(url: &str) -> Result<(), String> {
 
 /// Lets the user pick a folder in Windows' own dialog. `Ok(None)` if they cancel.
 pub fn pick_folder_dialog(initial_dir: Option<&Path>) -> Result<Option<PathBuf>, String> {
-    let picked = open_dialog("Select Metal TV Clip Storage Folder", initial_dir, None)?;
+    let picked = open_dialog("Select Metal Clip Storage Folder", initial_dir, None)?;
     Ok(picked.into_iter().next())
 }
 

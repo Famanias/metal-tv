@@ -122,7 +122,7 @@ pub struct MetalApp {
     pub status: CaptureStatus,
     pub clips: Vec<ClipMetadata>,
     pub used_bytes: u64,
-    /// The part of `used_bytes` the storage limit applies to: clips Metal TV made.
+    /// The part of `used_bytes` the storage limit applies to: clips Metal made.
     pub capped_bytes: u64,
     /// The part of `capped_bytes` that may not be deleted.
     pub protected_bytes: u64,
@@ -1317,7 +1317,7 @@ impl MetalApp {
         } else if !self.daemon_online && self.settings_ui.refreshing_targets {
             self.settings_ui.refreshing_targets = false;
             self.settings_ui.feedback_message =
-                Some("Daemon offline — start Metal TV daemon to list windows & monitors".into());
+                Some("Daemon offline — start Metal daemon to list windows & monitors".into());
         }
 
         if let Some(picked) = self.videos_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
@@ -1393,7 +1393,7 @@ impl MetalApp {
     fn is_restarting(&mut self) -> bool {
         let restarting = self.elevation_rx.is_some();
         if restarting {
-            self.notice = Some("Wait until Metal TV has restarted.".into());
+            self.notice = Some("Wait until Metal has restarted.".into());
         }
         restarting
     }
@@ -1695,7 +1695,7 @@ impl MetalApp {
                         let folder = self.config.clips_dir.file_name().and_then(|s| s.to_str());
                         let totals = LibraryTotals {
                             clips: &self.clips,
-                            folder: folder.unwrap_or("Metal TV"),
+                            folder: folder.unwrap_or("Metal"),
                             used_bytes: self.used_bytes,
                             capped_bytes: self.capped_bytes,
                             protected_bytes: self.protected_bytes,

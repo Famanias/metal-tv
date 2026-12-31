@@ -70,7 +70,7 @@ pub fn find_voice_app<'a, S: AsRef<str>>(
     })
 }
 
-/// System and Metal TV executables excluded from the voice app picker.
+/// System and Metal executables excluded from the voice app picker.
 const EXCLUDED_EXES: &[&str] = &[
     "metal-ui.exe",
     "metal-daemon.exe",

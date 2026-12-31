@@ -41,7 +41,7 @@ Use clips you can miss for tests that delete or rename.
   - **Expect:** only the clips in that album are listed.
   3. In File Explorer, open the clips folder, then **Albums**, then the album.
   - **Expect:** a shortcut with the clip's name. Double-clicking it plays the clip.
-  4. Rename the clip in Metal TV, then take it out of the album on its page.
+  4. Rename the clip in Metal, then take it out of the album on its page.
   - **Expect:** the shortcut gets the new name, and then goes away. The clip itself stays.
 
 - [ ] **A4b. Import videos**
@@ -58,7 +58,7 @@ Use clips you can miss for tests that delete or rename.
   2. Right-click it, click **Delete**, then **Delete Clip**.
   - **Expect:** it's gone from the library.
   3. Open the Windows Recycle Bin, select all files with that clip's name, and restore them.
-  4. Quit Metal TV from the tray and open it again.
+  4. Quit Metal from the tray and open it again.
   - **Expect:** the clip is back, with its tag, note and edits.
 
 - [ ] **A7. Select several clips**
@@ -77,20 +77,20 @@ Use clips you can miss for tests that delete or rename.
 
 - [ ] **A9. Copy several**
   1. Select three clips, one of them with a hidden part or muted sound. Click **Copy**, or press Ctrl+C, and press Ctrl+V in a folder in File Explorer.
-  - **Expect:** two files appear, and Metal TV says that one wasn't copied and why.
+  - **Expect:** two files appear, and Metal says that one wasn't copied and why.
 
 - [ ] **A10. Drag clips out**
   1. Drag a clip out of the window into a Discord chat, then into a folder in File Explorer.
   - **Expect:** Discord attaches the video. The folder gets a copy, and the clip is still in the library.
   2. Select three clips and drag one of them into the folder.
   - **Expect:** all three are copied.
-  3. Put a File Explorer window on top of part of Metal TV and drag a clip onto it.
+  3. Put a File Explorer window on top of part of Metal and drag a clip onto it.
   - **Expect:** the clip is copied there, too.
-  4. Drag a clip out, back over Metal TV, and let go. Then drag one out and press Esc.
-  - **Expect:** nothing happens, no "Drop to import" appears, and the next click in Metal TV works as usual.
+  4. Drag a clip out, back over Metal, and let go. Then drag one out and press Esc.
+  - **Expect:** nothing happens, no "Drop to import" appears, and the next click in Metal works as usual.
   5. Drag a clip with a hidden part out of the window.
-  - **Expect:** it can't be dropped anywhere, and Metal TV says why.
-  6. Do step 1 again with Metal TV maximised, on to a second screen or the taskbar, and once while it runs as Administrator.
+  - **Expect:** it can't be dropped anywhere, and Metal says why.
+  6. Do step 1 again with Metal maximised, on to a second screen or the taskbar, and once while it runs as Administrator.
 
 - [ ] **A11. Drag onto an album**
   1. Drag a clip a little way.
@@ -99,7 +99,7 @@ Use clips you can miss for tests that delete or rename.
   - **Expect:** the clip is in that album. New album asks for a name.
 
 - [ ] **A12. New clips**
-  1. After updating Metal TV, open the library.
+  1. After updating Metal, open the library.
   - **Expect:** your old clips have no white dot.
   2. Press F8 in a game and look at the library.
   - **Expect:** the new clip has a white dot, which goes away once you've opened it.
@@ -114,7 +114,7 @@ Use clips you can miss for tests that delete or rename.
   1. In the library's grid, rest the mouse on a clip below the big picture for a second. Take one with a trim and a hidden part, too.
   - **Expect:** it plays in its card without sound and starts over at the end. Only the part you kept plays, and what's hidden stays covered.
   2. Move to another card, scroll, right-click a card, and click another program.
-  - **Expect:** the preview stops at once each time, and never plays while a menu is open or Metal TV isn't the window in use.
+  - **Expect:** the preview stops at once each time, and never plays while a menu is open or Metal isn't the window in use.
   3. Keep a preview playing while a game runs on another screen.
   - **Expect:** the game stays as smooth as before.
 
@@ -131,32 +131,32 @@ Use clips you can miss for tests that delete or rename.
 
 - [ ] **B2. Close with the X**
   1. With a fresh install, click the X at the top right.
-  - **Expect:** the window and its taskbar button go, the Metal TV icon stays in the tray, and a "Still running in the tray" notice shows. F8 still saves a clip.
+  - **Expect:** the window and its taskbar button go, the Metal icon stays in the tray, and a "Still running in the tray" notice shows. F8 still saves a clip.
   2. Click the tray icon, then the X again.
   - **Expect:** the click opens the window. The notice doesn't show a second time.
-  3. Right-click the tray icon and click **Quit Metal TV**. Open Task Manager.
+  3. Right-click the tray icon and click **Quit Metal**. Open Task Manager.
   - **Expect:** no question. The tray icon is gone, and `metal-ui.exe` and `metal-daemon.exe` aren't running.
   4. Open it again, start an export, and quit from the tray while it runs.
-  - **Expect:** "Quit Metal TV?" says the export isn't finished, with **Keep Running** and **Quit Anyway**.
+  - **Expect:** "Quit Metal?" says the export isn't finished, with **Keep Running** and **Quit Anyway**.
   5. Turn on Settings > **Capture** > **Quit With the X**, click **Save Settings**, and click the X.
   - **Expect:** it quits, as in step 3. Turn it off again afterwards.
 
 - [ ] **B3. Quit during a recording**
   1. Press F9, wait 30 seconds, and quit from the tray.
-  2. Open Metal TV again.
+  2. Open Metal again.
   - **Expect:** the recording is in the library and plays to the end.
 
 - [ ] **B4. Window size**
   1. Drag each edge and corner of the window (top, bottom, left, right, and all four corners) to resize it, then check Library, Clip screen, and Settings at the smallest and largest sizes.
   - **Expect:** the cursor changes to a resize arrow on every edge and corner, dragging resizes smoothly, and controls stay readable and clickable without clipping.
   2. Make the window smaller, minimise it, and click it in the taskbar.
-  3. Quit Metal TV from the tray and open it again.
+  3. Quit Metal from the tray and open it again.
   - **Expect:** it's the size you chose, both times. It never opens as a tiny window.
 
 - [ ] **B5. Start with Windows**
   1. Go to Settings > **Capture**, turn on **Start With Windows**, and click **Save Settings**.
   2. Sign out of Windows and in again.
-  - **Expect:** the Metal TV icon is in the tray, and clicking it opens the app.
+  - **Expect:** the Metal icon is in the tray, and clicking it opens the app.
 
 - [ ] **B6. Shortcuts page**
   1. Press **?**, close the page with Esc, and press F1. Then go to Settings > **Hotkeys** and click **All shortcuts**.
@@ -175,7 +175,7 @@ Set the capture target to **Auto-Detect Active Game Window** first (see B1).
   - **Expect:** "Screenshot Saved", with the picture in the **Screenshots** folder inside your save folder.
   3. Press F9, play for 30 seconds, press F10, play on for 10 seconds, and press F9 again.
   - **Expect:** "Bookmark Added" after F10, and "Recording Saved" at the end.
-  4. Open Metal TV.
+  4. Open Metal.
   - **Expect:** the clip and the recording are in the library under the game's name. The recording has one orange diamond on its timeline.
 
 - [ ] **C2. A bookmark without recording**
@@ -257,7 +257,7 @@ Set the capture target to **Auto-Detect Active Game Window** first (see B1).
   - **Expect:** the button is **Teach It Your Voice** again.
 
 - [ ] **C8. Frame rate**
-  1. Note the game's frame rate at the same spot three times: with Metal TV closed, with it open, and with **Show Status While Playing** on.
+  1. Note the game's frame rate at the same spot three times: with Metal closed, with it open, and with **Show Status While Playing** on.
   - **Expect:** hardly any difference. Write down the three numbers.
   2. To compare with Medal, follow [medal-benchmark.md](medal-benchmark.md). It also measures 1% lows, CPU, GPU, memory, saving time and clip quality.
   - **Expect:** a filled-in results page. That test needs an evening, so do it before a big release, not every time.
@@ -292,10 +292,10 @@ Set the capture target to **Auto-Detect Active Game Window** first (see B1).
   - **Expect:** if you picked that camera, it shows as "(Disconnected)". If it was the only one, the box says that no camera was found, and once **Record Webcam** is off you can't turn it on.
 
 - [ ] **C14. Webcam used by another app**
-  1. With Metal TV closed, open the Windows Camera app or a video call with your camera on. Then open Metal TV and start a game.
+  1. With Metal closed, open the Windows Camera app or a video call with your camera on. Then open Metal and start a game.
   - **Expect:** either both show you, or the **WEBCAM** box says why it isn't working. Clips are saved either way.
   2. Close the other app and wait a minute.
-  - **Expect:** the webcam works in Metal TV by itself.
+  - **Expect:** the webcam works in Metal by itself.
 
 - [ ] **C15. The camera's light goes out**
   1. Set the capture target to **Auto-Detect Active Game Window**, with **Record Webcam** on, and close the game.
@@ -315,7 +315,7 @@ Set the capture target to **Auto-Detect Active Game Window** first (see B1).
   4. Click **Turn All On** and save. In a game, press F8, F9, F9 and F7.
   - **Expect:** a sound for each: clip saved, recording started, recording stopped then saved, screenshot.
   5. Open the clip with **Game Audio** on **Only the Game**.
-  - **Expect:** Metal TV's sounds aren't in it.
+  - **Expect:** Metal's sounds aren't in it.
 
 ## D. Editing
 
@@ -352,7 +352,7 @@ Set the capture target to **Auto-Detect Active Game Window** first (see B1).
 - [ ] **D6. Everything is remembered**
   1. Open a clip. Under **Sound**, mute the microphone and turn the game down. Drag a trim handle, and type something at "Add a note".
   2. Straight away quit from the tray.
-  3. Open Metal TV and the same clip.
+  3. Open Metal and the same clip.
   - **Expect:** mute, volume, trim and note are as you left them.
 
 - [ ] **D7. GIF**
@@ -376,7 +376,7 @@ Set the capture target to **Auto-Detect Active Game Window** first (see B1).
   - **Expect:** a label such as "3K 0:53". Each click jumps to that moment. The number opens a list to pick from.
   3. Hold Ctrl and turn the mouse wheel over the timeline, then turn it without Ctrl.
   - **Expect:** it zooms in around the mouse and the icons come apart, then it scrolls.
-  4. Click **Add bookmark** above the timeline. In the list, click the pencil beside it and type a name. Quit Metal TV from the tray and open the recording again.
+  4. Click **Add bookmark** above the timeline. In the list, click the pencil beside it and type a name. Quit Metal from the tray and open the recording again.
   - **Expect:** the bookmark is still there, with its name. The bin beside it deletes it.
   5. Click **All moments** above the timeline and turn off **Kills**.
   - **Expect:** single kills are gone from the timeline and the list. They're back when you open the recording again.
@@ -398,7 +398,7 @@ Set the capture target to **Auto-Detect Active Game Window** first (see B1).
   - **Expect:** the window is maximized again, the clip is still open, and **Restore** gives the size from step 1.
   4. Do step 3 on a second screen, if you have one, also with another display scaling.
   - **Expect:** full screen opens on the screen the window is on.
-  5. Go into full screen, quit from the tray, and open Metal TV again.
+  5. Go into full screen, quit from the tray, and open Metal again.
   - **Expect:** a normal window, not full screen.
 
 - [ ] **D11. Save a picture**
@@ -453,7 +453,7 @@ How to make the installer is in [release.md](release.md).
 
 - [ ] **F1. Install**
   1. On a PC without developer tools, run `Setup.exe`.
-  - **Expect:** no administrator prompt, and Metal TV opens. Windows may warn about an unknown publisher as long as it isn't signed.
+  - **Expect:** no administrator prompt, and Metal opens. Windows may warn about an unknown publisher as long as it isn't signed.
   2. Save a clip, trim it and export it.
   - **Expect:** it all works, with the FFmpeg that came with the installer.
 
@@ -463,18 +463,18 @@ How to make the installer is in [release.md](release.md).
   2. Start a recording and look at that button. Then stop it, start an export, and look again.
   - **Expect:** it can't be clicked. It says "Stop the recording first", then "Wait for the export to finish".
   3. When both are done, click **Restart and Update**.
-  - **Expect:** Metal TV comes back with the new version number, and your clips and settings are still there.
+  - **Expect:** Metal comes back with the new version number, and your clips and settings are still there.
 
 - [ ] **F3. Uninstall**
-  1. Uninstall Metal TV in the Windows settings, and restart the PC.
-  - **Expect:** Metal TV doesn't start. Your clips are still in their folder.
+  1. Uninstall Metal in the Windows settings, and restart the PC.
+  - **Expect:** Metal doesn't start. Your clips are still in their folder.
   2. Install it again.
   - **Expect:** your settings are back.
 
 ## G. Other PCs
 
 - [ ] **G1. AMD graphics:** do C1, D1 and E1 on a PC with an AMD graphics card.
-  - **Expect:** the same results, and Metal TV doesn't slow the game down much.
+  - **Expect:** the same results, and Metal doesn't slow the game down much.
 - [ ] **G2. Intel graphics:** the same on a PC with only Intel graphics.
 
 ## H. Web gallery
@@ -495,16 +495,16 @@ Do I1 first; the others need it. Use a Google account you can sign in to on your
   1. Go to Settings > **Sharing** and read the **GOOGLE DRIVE** box.
   - **Expect:** it says new clips are uploaded in full quality, that only you can see them, and that the original still has the parts you've hidden.
   2. Click **Connect Google Drive**.
-  - **Expect:** Google's page opens in your browser, and Metal TV shows **Cancel**.
+  - **Expect:** Google's page opens in your browser, and Metal shows **Cancel**.
   3. Click **Cancel**.
   - **Expect:** **Connect Google Drive** is back.
   4. Click it again, choose your account, and allow access.
-  - **Expect:** the browser says to go back to Metal TV. The box shows your address and "Everything is uploaded."
+  - **Expect:** the browser says to go back to Metal. The box shows your address and "Everything is uploaded."
 
 - [ ] **I2. A new clip uploads by itself**
   1. With no game open, save a clip with F8, and go to Settings > **Sharing**.
   - **Expect:** "Uploading" with the clip's name and a percentage, then "Everything is uploaded."
-  2. Open drive.google.com and look in the **Metal TV** folder.
+  2. Open drive.google.com and look in the **Metal** folder.
   - **Expect:** the clip is there and plays.
   3. In the library, right-click the clip.
   - **Expect:** "On Google Drive" in grey, which can't be clicked.
@@ -526,7 +526,7 @@ Do I1 first; the others need it. Use a Google account you can sign in to on your
 - [ ] **I5. Losing the internet, and restarting**
   1. During a big upload, turn off the internet for a minute and turn it on again.
   - **Expect:** it goes on by itself where it was.
-  2. During the upload, quit from the tray, restart the PC, and open Metal TV.
+  2. During the upload, quit from the tray, restart the PC, and open Metal.
   - **Expect:** it goes on where it was. In the end the clip is on Drive once, not twice.
 
 - [ ] **I6. Changed details**
@@ -540,7 +540,7 @@ Do I1 first; the others need it. Use a Google account you can sign in to on your
   - **Expect:** it's gone from the library, and still on Drive.
 
 - [ ] **I8. The sign-in stops working**
-  1. At myaccount.google.com, under your connections to other apps, remove Metal TV. Then save a clip.
+  1. At myaccount.google.com, under your connections to other apps, remove Metal. Then save a clip.
   - **Expect:** a message at the bottom says uploads stopped and that you should connect again. The **GOOGLE DRIVE** box shows **Connect Again**.
   2. Click **Connect Again** and sign in.
   - **Expect:** the clip uploads. Clips that were on Drive already aren't uploaded again.
@@ -557,7 +557,7 @@ Do I1 first; the others need it. Use a Google account you can sign in to on your
 
 - [ ] **I11. Only the videos**
   1. In Settings > **Sharing**, in the **GOOGLE DRIVE** box, turn on **Upload Only the Videos**. Save a clip with F8 and wait until it's uploaded.
-  - **Expect:** in the **Metal TV** folder on Drive, the clip has only an `.mp4` file, with no `.jpg` or `.json` of the same name. Files that were there before stay.
+  - **Expect:** in the **Metal** folder on Drive, the clip has only an `.mp4` file, with no `.jpg` or `.json` of the same name. Files that were there before stay.
   2. Add a note to that clip and wait a minute.
   - **Expect:** nothing is added on Drive.
   3. Turn the switch off and wait a minute.
@@ -597,11 +597,11 @@ To be filled in per game as each one is built.
 
 ## K. Phone app
 
-You need an Android phone (Android 8 or newer) and the Google account that's connected in Metal TV on your PC. At least three clips should be on Google Drive: one with a bookmark, tags and a note, and one that you don't mind hiding something in. Do K1 first.
+You need an Android phone (Android 8 or newer) and the Google account that's connected in Metal on your PC. At least three clips should be on Google Drive: one with a bookmark, tags and a note, and one that you don't mind hiding something in. Do K1 first.
 
 - [ ] **K1. Install and connect**
   1. Open the APK file on your phone and tap **Install**. If Android asks, allow installing apps from there.
-  - **Expect:** **Metal TV** is on your phone, with the cog icon.
+  - **Expect:** **Metal** is on your phone, with the cog icon.
   2. Open it, tap **Connect Google Drive**, then go back without choosing an account.
   - **Expect:** the start screen again, without an error.
   3. Tap **Connect Google Drive** and choose the same account as on your PC. Google may warn that the app isn't verified: continue, and allow access.
@@ -724,9 +724,9 @@ You need an Android phone (Android 8 or newer) and the Google account that's con
   - **Expect:** `No process found`.
 
 - [ ] **K12. Phone clips on the PC**
-  1. Without internet, record a clip. Connect to Wi-Fi and open Metal TV on the phone.
+  1. Without internet, record a clip. Connect to Wi-Fi and open Metal on the phone.
   - **Expect:** the clip goes to Google Drive by itself, and is in the library once, not twice.
-  2. Look in Metal TV on your PC a few minutes later.
+  2. Look in Metal on your PC a few minutes later.
   - **Expect:** the clip is there, with the same name and game.
 
 ## L. Changing clips on the phone
@@ -734,10 +734,10 @@ You need an Android phone (Android 8 or newer) and the Google account that's con
 Use a clip on both the phone and the PC that you can miss, and a second one for the last test.
 
 - [ ] **L1. Changes made while the PC is off**
-  1. Close Metal TV on the PC, also from the icon by the clock.
+  1. Close Metal on the PC, also from the icon by the clock.
   2. On the phone, open the clip. Under the three dots, tap **Edit details**, change the title and tap **Save**. Then put it in a new album, and tap **Add Bookmark**.
   - **Expect:** the phone shows it all at once, and "Your changes wait for your PC."
-  3. Start Metal TV on the PC and wait two minutes.
+  3. Start Metal on the PC and wait two minutes.
   - **Expect:** the clip has the new title, the album and the bookmark. After pulling down the library on the phone, the line about waiting is gone.
 
 - [ ] **L2. Changes on both sides**
@@ -777,12 +777,12 @@ Use your slowest phone, and clips that are on both the phone and the PC.
 - [ ] **M4. Add a clip while editing**
   1. Record a clip on the phone. Edit another clip there, one that the PC has. Hide something in it for a few seconds, then tap **Add Clip** under **Cut** and pick the new one. Move it to the front, and tap **Save**.
   - **Expect:** a line says that what you hid is hidden all the time now. After saving, the clip plays with the added one in it.
-  2. Do this while Metal TV on the PC is closed. Start it, and look at the clip once the new one has arrived.
+  2. Do this while Metal on the PC is closed. Start it, and look at the clip once the new one has arrived.
   - **Expect:** it has the same parts in the same order. The two original videos haven't changed.
 
 ## N. Auto montage, map and About
 
-You need clips with kills on Google Drive, uploaded by this version of Metal TV, and a few with a tag.
+You need clips with kills on Google Drive, uploaded by this version of Metal, and a few with a tag.
 
 - [ ] **N1. Auto montage**
   1. On the phone, tap **+**, then **Auto montage**. Choose a game, an album and a period, and go through the lengths.

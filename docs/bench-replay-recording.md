@@ -8,9 +8,9 @@ Instant replay and full recording share one capture and one `ffmpeg.exe` (`Engin
 
 ## Before you start
 
-1. Install Metal TV, or build it with `cargo build --workspace --release`. The installed copy is used first. To test another one, add `-AppDir <folder with metal-daemon.exe>`.
+1. Install Metal, or build it with `cargo build --workspace --release`. The installed copy is used first. To test another one, add `-AppDir <folder with metal-daemon.exe>`.
 2. Download **PresentMon** from [its releases](https://github.com/GameTechDev/PresentMon/releases). Take the single file named like `PresentMon-2.6.1-x64.exe`, not the installer. It must be version 2.3.1 or newer.
-3. Quit Metal TV: right-click its tray icon and click **Quit Metal TV**.
+3. Quit Metal: right-click its tray icon and click **Quit Metal**.
 4. Start the game, in a place you can repeat: a built-in benchmark on a loop, a replay, or standing still in the same spot. If the game has a frame rate limit or V-Sync, turn it off, or a cost may not show in the frame rate.
 
 ## Run it
@@ -51,4 +51,4 @@ They go to a new folder in `%USERPROFILE%\metal-tv-benchmark`:
 - Compare the difference with the range in brackets. If the ranges overlap, run more rounds before concluding anything.
 - An empty value or `n/a` means it couldn't be measured, not zero.
 - The measuring itself uses a little CPU, equally in all four states.
-- It doesn't count frames that Metal TV had to repeat in its own videos.
+- It doesn't count frames that Metal had to repeat in its own videos.

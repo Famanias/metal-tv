@@ -1,4 +1,4 @@
-//! Pictures of the games that automatic clips know, from the games as they are on this PC. Metal TV
+//! Pictures of the games that automatic clips know, from the games as they are on this PC. Metal
 //! comes with none of them, and downloads none.
 
 use egui::{ColorImage, Context, TextureFilter, TextureHandle, TextureOptions};

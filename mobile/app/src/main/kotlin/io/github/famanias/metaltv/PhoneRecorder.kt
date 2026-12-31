@@ -157,7 +157,7 @@ class PhoneRecorder(private val context: Context, private val onSaved: () -> Uni
         if (wanted.isNotEmpty()) activity.ask(RequestMultiplePermissions(), wanted.toTypedArray())
 
         if (!options.button && !context.getSystemService(NotificationManager::class.java).areNotificationsEnabled()) {
-            return "Without the Clip button, clips are saved from the recorder's notification. Allow notifications for Metal TV, or turn on Show Clip button."
+            return "Without the Clip button, clips are saved from the recorder's notification. Allow notifications for Metal, or turn on Show Clip button."
         }
         if (options.button && !ClipButton.allowed(context)) {
             val answer = CompletableDeferred<Boolean>()
@@ -243,7 +243,7 @@ fun RecordRoute(onBack: () -> Unit) {
     asked?.let { answer ->
         Question(
             "Allow the Clip button?",
-            "It floats over your game, and saves a clip when you tap it. On the next page, find Metal TV and turn on \"Display over other apps\".",
+            "It floats over your game, and saves a clip when you tap it. On the next page, find Metal and turn on \"Display over other apps\".",
             "Continue", { answer.complete(true) },
             onClose = { answer.complete(false) }, // Does nothing after the answer above.
         )

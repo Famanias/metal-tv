@@ -1,7 +1,7 @@
 //! Starting the app when the user signs in to Windows.
 
 use crate::win_shell::{restore_main_window, set_cloaked};
-use metal_core::brand::APP_NAME;
+use metal_core::brand::{APP_NAME, OLD_APP_NAME};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::ffi::c_void;
 use std::path::Path;
@@ -144,7 +144,8 @@ pub fn start_hidden(cc: &eframe::CreationContext<'_>) {
 }
 
 fn write_run_value(key: PCWSTR, command: Option<&str>) -> Result<(), String> {
-    let name = HSTRING::from(APP_NAME);
+    // The old name, or people who had this on would get a second entry.
+    let name = HSTRING::from(OLD_APP_NAME);
     let result = unsafe {
         match command {
             Some(command) => {
@@ -213,7 +214,7 @@ mod tests {
             RegGetValueW(
                 HKEY_CURRENT_USER,
                 key,
-                &HSTRING::from(APP_NAME),
+                &HSTRING::from(OLD_APP_NAME),
                 RRF_RT_REG_SZ,
                 None,
                 Some(buf.as_mut_ptr().cast()),
@@ -223,7 +224,7 @@ mod tests {
             .ok()
             .map(|()| String::from_utf16_lossy(&buf[..size as usize / 2 - 1]))
         };
-        let command = startup_command(Path::new(r"C:\Program Files\Metal TV\metal-ui.exe"));
+        let command = startup_command(Path::new(r"C:\Program Files\Metal\metal-ui.exe"));
         write_run_value(key, Some(&command)).unwrap();
         let written = read();
         write_run_value(key, None).unwrap();
@@ -233,7 +234,7 @@ mod tests {
 
         assert_eq!(
             written.as_deref(),
-            Some(r#""C:\Program Files\Metal TV\metal-ui.exe" --tray"#)
+            Some(r#""C:\Program Files\Metal\metal-ui.exe" --tray"#)
         );
         assert_eq!(removed, None);
         assert_eq!(again, Ok(()), "removing it twice is fine");

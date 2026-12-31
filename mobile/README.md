@@ -1,8 +1,8 @@
-# Metal TV on your phone
+# Metal on your phone
 
-Watch, download, edit, share, organize and delete the clips that Metal TV on your PC uploads to your own Google Drive, and join them into new videos, by hand or as an automatic montage. It also clips games on the phone itself. Android 8 or newer.
+Watch, download, edit, share, organize and delete the clips that Metal on your PC uploads to your own Google Drive, and join them into new videos, by hand or as an automatic montage. It also clips games on the phone itself. Android 8 or newer.
 
-The app talks to Google Drive and nothing else, and there only sees the files that Metal TV made. There's no server of ours, no account of ours and no tracking.
+The app talks to Google Drive and nothing else, and there only sees the files that Metal made. There's no server of ours, no account of ours and no tracking.
 
 ## How it fits together
 

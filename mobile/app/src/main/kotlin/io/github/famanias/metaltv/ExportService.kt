@@ -118,7 +118,7 @@ class ExportService : Service() {
             val now = running.values.firstOrNull()
             val percent = now?.work?.let(::percent)
             val cancel = PendingIntent.getService(context, 0, Intent(context, ExportService::class.java).setAction(CANCEL), PendingIntent.FLAG_IMMUTABLE)
-            return about(context, MAKING, now?.title ?: "Metal TV").setOngoing(true).setOnlyAlertOnce(true)
+            return about(context, MAKING, now?.title ?: "Metal").setOngoing(true).setOnlyAlertOnce(true)
                 .setContentText(now?.work?.what.orEmpty() + percent?.let { " • $it%" }.orEmpty())
                 .setProgress(100, percent ?: 0, percent == null)
                 .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)

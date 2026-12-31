@@ -2,7 +2,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 
 pub const HELP: &str = "\
-Metal TV gallery: a small self-hosted clip gallery.
+Metal gallery: a small self-hosted clip gallery.
 
 Settings are environment variables:
   METAL_GALLERY_TOKEN          Upload token, 16+ characters. Required.

@@ -1,9 +1,9 @@
 use chrono::{Duration, Utc};
 use metal_core::bitrate::{compute_target_bitrate_kbps, estimate_size_mb};
 use metal_core::brand::{
-    APPDATA_DIR_NAME, APP_NAME, DAEMON_MUTEX_NAME, IPC_PIPE_NAME, SAVE_DIR_NAME,
+    APPDATA_DIR_NAME, APP_NAME, DAEMON_MUTEX_NAME, IPC_PIPE_NAME, OLD_APP_NAME, SAVE_DIR_NAME,
 };
-use metal_core::config::AppConfig;
+use metal_core::config::{clips_dir_in, AppConfig};
 use metal_core::games::GameDetector;
 use metal_core::ipc::{decode_ndjson, encode_ndjson, IpcRequest, IpcResponse};
 use metal_core::library::{CapOutcome, FsLibraryStore};
@@ -15,11 +15,19 @@ use tempfile::tempdir;
 
 #[test]
 fn brand_constants_are_non_empty() {
-    assert_eq!(APP_NAME, "Metal TV");
-    assert_eq!(SAVE_DIR_NAME, "Metal TV");
+    assert_eq!(APP_NAME, "Metal");
+    assert_eq!(SAVE_DIR_NAME, "Metal");
     assert!(IPC_PIPE_NAME.starts_with(r"\\.\pipe\"));
     assert!(!DAEMON_MUTEX_NAME.is_empty());
     assert!(!APPDATA_DIR_NAME.is_empty());
+}
+
+#[test]
+fn a_clips_folder_from_before_the_new_name_is_still_used() {
+    let videos = tempdir().unwrap();
+    assert_eq!(clips_dir_in(videos.path()), videos.path().join(SAVE_DIR_NAME));
+    std::fs::create_dir(videos.path().join(OLD_APP_NAME)).unwrap();
+    assert_eq!(clips_dir_in(videos.path()), videos.path().join(OLD_APP_NAME));
 }
 
 #[test]

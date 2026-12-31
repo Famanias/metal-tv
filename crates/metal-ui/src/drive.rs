@@ -222,7 +222,7 @@ impl DriveLink {
                 }
                 _ => "Added to your Google Drive uploads.".into(),
             },
-            _ => "The recorder can't be reached, so this clip isn't uploaded. Restart Metal TV and try \
+            _ => "The recorder can't be reached, so this clip isn't uploaded. Restart Metal and try \
                   again."
                 .into(),
         })

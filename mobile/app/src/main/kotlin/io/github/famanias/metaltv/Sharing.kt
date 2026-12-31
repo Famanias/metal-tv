@@ -11,13 +11,13 @@ import java.io.IOException
 
 /** Why a clip can't be shared from the phone. [why] is for the user. */
 enum class NotShareable(val why: String) {
-    NoDetails("Google Drive has no details for this clip, so something in it may have to stay hidden. Share it from Metal TV on your PC."),
-    Unreadable("The details of this clip can't be read, so something in it may have to stay hidden. Share it from Metal TV on your PC."),
-    NeedsUpdate("This clip comes from a newer Metal TV. Update Metal TV on this phone to share it."),
-    Outdated("You hid or muted something after this export was made. Export it again with Metal TV on your PC."),
-    Hidden("Parts of this clip are hidden, and the file on Google Drive is the original. Share it from Metal TV on your PC, so what you hid stays hidden."),
-    Sound("You muted or changed some of the sound, and the file on Google Drive is the original. Share it from Metal TV on your PC."),
-    Cut("You cut this clip into parts, and the file on Google Drive is the original. Share it from Metal TV on your PC."),
+    NoDetails("Google Drive has no details for this clip, so something in it may have to stay hidden. Share it from Metal on your PC."),
+    Unreadable("The details of this clip can't be read, so something in it may have to stay hidden. Share it from Metal on your PC."),
+    NeedsUpdate("This clip comes from a newer version of Metal. Update Metal on this phone to share it."),
+    Outdated("You hid or muted something after this export was made. Export it again with Metal on your PC."),
+    Hidden("Parts of this clip are hidden, and the file on Google Drive is the original. Share it from Metal on your PC, so what you hid stays hidden."),
+    Sound("You muted or changed some of the sound, and the file on Google Drive is the original. Share it from Metal on your PC."),
+    Cut("You cut this clip into parts, and the file on Google Drive is the original. Share it from Metal on your PC."),
 }
 
 /**

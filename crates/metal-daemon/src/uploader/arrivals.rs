@@ -171,7 +171,7 @@ impl Queue {
         let details: ClipDetails = serde_json::from_slice(&details)
             .ok()
             .filter(|d: &ClipDetails| d.id == id && d.version <= DETAILS_VERSION)
-            .ok_or_else(|| Trouble::Video("its details can't be read, or are from a newer Metal TV".into()))?;
+            .ok_or_else(|| Trouble::Video("its details can't be read, or are from a newer version of Metal".into()))?;
 
         let library = self.watch.clips_dir.clone();
         std::fs::create_dir_all(&library).map_err(|e| DriveError::Later(format!("The clips folder can't be used: {e}.")))?;

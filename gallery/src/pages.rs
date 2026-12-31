@@ -25,7 +25,7 @@ fn page(title: &str, head: &str, body: &str) -> String {
 <link rel="stylesheet" href="/style.css">
 {head}</head>
 <body>
-<header><a href="/">Metal TV clips</a></header>
+<header><a href="/">Metal clips</a></header>
 <main>
 {body}</main>
 </body>
@@ -60,7 +60,7 @@ fn age(created: u64) -> String {
 pub fn index(clips: &[Clip], total: usize, number: usize, last: usize) -> String {
     let mut body = format!("<h1>Clips <small>{total}</small></h1>\n");
     if total == 0 {
-        body += "<p class=\"note\">No clips yet. Share one from Metal TV and it shows up here.</p>\n";
+        body += "<p class=\"note\">No clips yet. Share one from Metal and it shows up here.</p>\n";
     }
     body += "<ul class=\"grid\">\n";
     for c in clips {
@@ -93,7 +93,7 @@ pub fn clip(c: &Clip, base: &str, owner: bool) -> String {
     let (name, base, id) = (escape(&c.name), escape(base), &c.id);
     let (w, h) = if c.width > 0 { (c.width, c.height) } else { (1280, 720) };
     let mut head = format!(
-        r#"<meta property="og:site_name" content="Metal TV">
+        r#"<meta property="og:site_name" content="Metal">
 <meta property="og:type" content="video.other">
 <meta property="og:title" content="{name}">
 <meta property="og:url" content="{base}/c/{id}">

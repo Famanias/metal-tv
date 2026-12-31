@@ -1,5 +1,5 @@
 use crate::edit::write_whole;
-use crate::brand::{APPDATA_DIR_NAME, SAVE_DIR_NAME};
+use crate::brand::{APPDATA_DIR_NAME, OLD_APP_NAME, SAVE_DIR_NAME};
 use crate::highlights::AutoClipConfig;
 use crate::webcam::WebcamSpot;
 use crate::models::{CaptureSource, EncoderKind, ResolutionPreset};
@@ -265,11 +265,17 @@ pub fn default_config_path() -> PathBuf {
 pub fn default_clips_dir() -> PathBuf {
     if let Some(user_dirs) = directories::UserDirs::new() {
         if let Some(video_dir) = user_dirs.video_dir() {
-            return video_dir.join(SAVE_DIR_NAME);
+            return clips_dir_in(video_dir);
         }
-        return user_dirs.home_dir().join("Videos").join(SAVE_DIR_NAME);
+        return clips_dir_in(&user_dirs.home_dir().join("Videos"));
     }
     PathBuf::from(SAVE_DIR_NAME)
+}
+
+/// The folder from before the app's new name if it's there, so nobody's library looks empty.
+pub fn clips_dir_in(videos: &Path) -> PathBuf {
+    let old = videos.join(OLD_APP_NAME);
+    if old.is_dir() { old } else { videos.join(SAVE_DIR_NAME) }
 }
 
 impl AppConfig {

@@ -154,7 +154,7 @@ function Get-EngineKind([string]$type) {
     'other'
 }
 
-# Use of the graphics card, added up per kind of engine: everything, and Metal TV's part.
+# Use of the graphics card, added up per kind of engine: everything, and Metal's part.
 function Measure-GpuEngines($rows, [int[]]$metalPids) {
     $use = @{}
     foreach ($kind in '3d', 'copy', 'encode', 'other') { $use["all_$kind"] = 0.0; $use["metal_$kind"] = 0.0 }
@@ -377,12 +377,12 @@ function Invoke-Run($state, [int]$round) {
 function Write-Summary($rows, [string]$path) {
     $metrics = [ordered]@{
         fps_average = 'Game FPS, average'; fps_1pct_low = 'Game FPS, slowest 1%'
-        cpu_pc_pct = 'CPU, whole PC (%)'; cpu_game_pct = 'CPU, game (%)'; cpu_metal_pct = 'CPU, Metal TV (%)'
-        gpu_all_3d_pct = 'GPU 3D, whole PC (%)'; gpu_metal_3d_pct = 'GPU 3D, Metal TV (%)'
-        gpu_all_copy_pct = 'GPU copy, whole PC (%)'; gpu_metal_copy_pct = 'GPU copy, Metal TV (%)'
-        gpu_all_encode_pct = 'GPU video encode, whole PC (%)'; gpu_metal_encode_pct = 'GPU video encode, Metal TV (%)'
-        ram_pc_mb = 'RAM, whole PC (MB)'; ram_metal_mb = 'RAM, Metal TV (MB)'
-        pc_vram_mb = 'VRAM, whole PC (MB)'; metal_vram_mb = 'VRAM, Metal TV (MB)'
+        cpu_pc_pct = 'CPU, whole PC (%)'; cpu_game_pct = 'CPU, game (%)'; cpu_metal_pct = 'CPU, Metal (%)'
+        gpu_all_3d_pct = 'GPU 3D, whole PC (%)'; gpu_metal_3d_pct = 'GPU 3D, Metal (%)'
+        gpu_all_copy_pct = 'GPU copy, whole PC (%)'; gpu_metal_copy_pct = 'GPU copy, Metal (%)'
+        gpu_all_encode_pct = 'GPU video encode, whole PC (%)'; gpu_metal_encode_pct = 'GPU video encode, Metal (%)'
+        ram_pc_mb = 'RAM, whole PC (MB)'; ram_metal_mb = 'RAM, Metal (MB)'
+        pc_vram_mb = 'VRAM, whole PC (MB)'; metal_vram_mb = 'VRAM, Metal (MB)'
         encoders_running = 'Encoders running'
     }
     $lines = @('# Instant replay and recording: results', '')
@@ -417,7 +417,7 @@ function Write-Summary($rows, [string]$path) {
 # --- Checks before starting -----------------------------------------------------------------------
 
 if (Get-Process metal-daemon, metal-ui -ErrorAction SilentlyContinue) {
-    throw 'Metal TV is running. Right-click its tray icon and quit it, then try again'
+    throw 'Metal is running. Right-click its tray icon and quit it, then try again'
 }
 $folders = if ($AppDir) { @($AppDir) } else {
     (Join-Path $env:LOCALAPPDATA 'MetalTV-App\current'), (Join-Path (Split-Path $PSScriptRoot) 'target\release')
@@ -469,11 +469,11 @@ if (-not $Game -and $target.ProcessName -match '^(powershell|pwsh|WindowsTermina
 $Notes = @(
     "Game: $GameExe. $Rounds rounds, $MeasureSeconds seconds measured after $Settle seconds of settling."
     'CPU is the share of all processor cores together. GPU engines of one kind are added up, so cards with several can pass 100%.'
-    'Metal TV is metal-daemon.exe and its ffmpeg.exe processes. The app window is closed.'
-    "Metal TV's RAM is private bytes, so it differs from Task Manager's working set."
+    'Metal is metal-daemon.exe and its ffmpeg.exe processes. The app window is closed.'
+    "Metal's RAM is private bytes, so it differs from Task Manager's working set."
     'In "neither", the recorder runs without capturing.'
 )
-if ($Settle -lt $buffer) { $Notes += "The replay buffer holds $buffer seconds and was not full yet, so Metal TV's RAM was still rising." }
+if ($Settle -lt $buffer) { $Notes += "The replay buffer holds $buffer seconds and was not full yet, so Metal's RAM was still rising." }
 if (-not $HasGpuCounters) { $Notes += 'Windows had no usage numbers for this graphics card.' }
 if ($NoFps) { $Notes += 'The frame rate was not measured (-NoFps).' }
 

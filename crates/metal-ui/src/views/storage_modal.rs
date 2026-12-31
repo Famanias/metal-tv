@@ -56,7 +56,7 @@ pub fn show_storage_modal(
         match cap_gb {
             Some(gb) => hint(
                 ui,
-                &format!("When Metal TV's own clips pass {gb} GB, the oldest are permanently deleted. Favorites and other videos in this folder are never touched."),
+                &format!("When Metal's own clips pass {gb} GB, the oldest are permanently deleted. Favorites and other videos in this folder are never touched."),
             ),
             None => hint(ui, "Clips are kept until you delete them."),
         }

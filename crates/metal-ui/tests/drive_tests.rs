@@ -159,7 +159,7 @@ fn the_card_says_what_is_going_on() {
     let mut s = setup();
     s.open_card();
     for (state, shown, hidden) in [
-        ("none", &["This copy of Metal TV can't connect"][..], &["Connect Google Drive"][..]),
+        ("none", &["This copy of Metal can't connect"][..], &["Connect Google Drive"][..]),
         (
             "off",
             &["Connect Google Drive", "Every new clip is uploaded in full quality", "Only you can see it", "parts you've hidden"],

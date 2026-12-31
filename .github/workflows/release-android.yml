@@ -62,13 +62,13 @@ jobs:
           (umask 077; printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$ANDROID_KEYSTORE")
           ./gradlew :app:assembleRelease :app:bundleRelease
           mkdir release
-          cp app/build/outputs/apk/release/app-release.apk "release/MetalTV-Android-$VERSION.apk"
-          cp app/build/outputs/bundle/release/app-release.aab "release/MetalTV-Android-$VERSION.aab"
+          cp app/build/outputs/apk/release/app-release.apk "release/Metal-Android-$VERSION.apk"
+          cp app/build/outputs/bundle/release/app-release.aab "release/Metal-Android-$VERSION.aab"
 
       - name: Check the signature
         run: |
           tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
-          "$tools/apksigner" verify --print-certs "release/MetalTV-Android-$VERSION.apk" | tee -a "$GITHUB_STEP_SUMMARY"
+          "$tools/apksigner" verify --print-certs "release/Metal-Android-$VERSION.apk" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -82,9 +82,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: >
-          gh release create "$GITHUB_REF_NAME" "release/MetalTV-Android-$VERSION.apk"
+          gh release create "$GITHUB_REF_NAME" "release/Metal-Android-$VERSION.apk"
           --repo "$GITHUB_REPOSITORY" --verify-tag --draft --prerelease --latest=false
-          --title "Metal TV for Android $VERSION" --notes-file release-notes.md
+          --title "Metal for Android $VERSION" --notes-file release-notes.md
 
   # Only the testers on the internal testing list get it. Going further is done by hand in Play Console.
   google-play:
