@@ -4,8 +4,8 @@
 
 <p align="center">
   <a href="https://github.com/Famanias/metal-tv/releases/latest"><img src="https://img.shields.io/github/v/release/Famanias/metal-tv?style=flat&label=release&color=F59E0B" alt="Latest release" /></a>
-  <a href="https://github.com/Famanias/metal-tv/releases"><img src="https://img.shields.io/github/downloads/Famanias/metal-tv/total?style=flat&color=F59E0B" alt="Total downloads" /></a>
-  <a href="https://github.com/Famanias/metal-tv/actions/workflows/ci.yml"><img src="https://github.com/Famanias/metal-tv/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI status" /></a>
+  <!-- <a href="https://github.com/Famanias/metal-tv/releases"><img src="https://img.shields.io/github/downloads/Famanias/metal-tv/total?style=flat&color=F59E0B" alt="Total downloads" /></a> -->
+  <!-- <a href="https://github.com/Famanias/metal-tv/actions/workflows/ci.yml"><img src="https://github.com/Famanias/metal-tv/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI status" /></a> -->
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-F59E0B?style=flat" alt="License: MIT" /></a>
 </p>
 
