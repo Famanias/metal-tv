@@ -588,6 +588,8 @@ fn export(work: &ExportJob, mut on_progress: impl FnMut(f32) -> bool) -> Result<
         // Notes stay with the clip: this copy is made to be given away.
         note: String::new(),
         events: events_in(&request.segments, clip),
+        // The other clips in it may be from somewhere else.
+        map: if request.segments.iter().all(|s| s.source == clip.file_path) { clip.map.clone() } else { String::new() },
         made_by_us: true,
         made_from: every_clip_in(&made),
         ..clip.clone()

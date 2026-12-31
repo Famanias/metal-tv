@@ -22,7 +22,7 @@ use crate::discord::NewClips;
 use metal_core::config::{voice_app_label, AppConfig, GameAudio};
 use metal_core::games::GameDetector;
 use crate::game_events::Sighting;
-use metal_core::highlights::{Game, GameEvent, Highlight, Highlighter};
+use metal_core::highlights::{Game, GameEvent, Highlight, Highlighter, Maps};
 use metal_core::ipc::IpcResponse;
 use metal_core::library::FsLibraryStore;
 use metal_core::models::{
@@ -136,6 +136,8 @@ pub struct Engine {
     highlighter: Highlighter,
     /// For the thread that looks for kills in the picture.
     pub sighting: Arc<Mutex<Option<Sighting>>>,
+    /// Filled in by `GameEvents`.
+    pub maps: Arc<Mutex<Maps>>,
     /// Automatic clips of a replay that has ended since.
     unsaved_highlights: Vec<SaveJob>,
     /// The recorder is closing, so nothing new is started.
@@ -162,6 +164,8 @@ pub struct SaveJob {
     source: SaveSource,
     dest: PathBuf,
     game: String,
+    /// Empty if the game doesn't say.
+    map: String,
     config: AppConfig,
     ffmpeg: FfmpegPaths,
     cloud_state: Option<PathBuf>,
@@ -283,6 +287,7 @@ impl SaveJob {
                 .unwrap_or("Clip")
                 .to_string(),
             game: self.game,
+            map: self.map,
             created_at: Utc::now(),
             duration_secs,
             width: 1920,
@@ -422,6 +427,7 @@ impl Engine {
             saving: false,
             highlighter: Highlighter::default(),
             sighting: Arc::default(),
+            maps: Arc::default(),
             unsaved_highlights: Vec::new(),
             closing: false,
             given: VecDeque::new(),
@@ -616,11 +622,14 @@ impl Engine {
         };
         let ffmpeg = self.ffmpeg.clone().ok_or("ffmpeg.exe not found")?;
         let game = game_override.unwrap_or_else(|| self.game_for(&replay.source));
+        let now = Instant::now();
+        let from = now.checked_sub(Duration::from_secs(self.config.buffer_seconds.into())).unwrap_or(now);
         let job = SaveJob {
             source: SaveSource::Replay(
                 replay.capture.session.replay_handle().ok_or_else(|| self.why_no_replay())?,
             ),
             dest: self.clip_path(&game),
+            map: self.map_between(&game, from, now),
             game,
             config: self.config.clone(),
             ffmpeg,
@@ -655,6 +664,14 @@ impl Engine {
         if replay && !recording {
             self.highlighter.add(Instant::now(), event, &self.config.auto_clip);
         }
+    }
+
+    /// Where `game` was played then. Only Counter-Strike 2 says so.
+    fn map_between(&self, game: &str, from: Instant, to: Instant) -> String {
+        if self.detector.lookup_exe(Game::Cs2.exe()) != Some(game) {
+            return String::new();
+        }
+        self.maps.lock().unwrap().between(from, to).unwrap_or_default().to_string()
     }
 
     /// Says which picture to look for kills in, if the captured game doesn't report them.
@@ -703,6 +720,7 @@ impl Engine {
         let job = SaveJob {
             source: SaveSource::Replay(replay),
             dest: self.new_path(&dir, &format!("{game} {}", clip.label), "mp4"),
+            map: self.map_between(&game, clip.from, clip.to),
             game,
             config: self.config.clone(),
             ffmpeg,
@@ -1105,6 +1123,7 @@ impl Engine {
                 elapsed: rec.started.elapsed(),
             },
             dest: rec.dest,
+            map: self.map_between(&rec.game, rec.started, Instant::now()),
             game: rec.game,
             config: self.config.clone(),
             ffmpeg,

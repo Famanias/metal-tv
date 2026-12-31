@@ -402,10 +402,13 @@ class DriveStoreTest {
         drive.clip("a")
         val store = signedIn()
         var online = false
-        drive.instead = { x -> if (!online) x.send(503, "{}"); !online }
+        val refused = java.util.concurrent.atomic.AtomicInteger()
+        drive.instead = { x -> if (!online) { x.send(503, "{}"); refused.incrementAndGet() }; !online }
         store.setFavorite(store.state.value.clips, true)
         store.setFavorite(store.state.value.clips, true)
         assertTrue(store.clip("a").favorite)
+        // Or this one would still be trying beside the next one.
+        wait("the first try") { refused.get() > 0 }
 
         // The app is closed and opened again.
         val later = open()

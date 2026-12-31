@@ -51,9 +51,9 @@ private val AUTO_TITLE = Regex("""(.+?)_\d{4}-\d{2}-\d{2}.*""")
 /** What the PC replaces in a file name. */
 private val NOT_IN_FILES = Regex("""[<>:"/\\|?*]""")
 
-/** `VALORANT • Today 15:34`. The game is left out if it's in the heading already. */
+/** `Counter-Strike 2 • Mirage • Today 15:34`. The game is left out if it's in the heading already. */
 fun Clip.subline(now: ZonedDateTime = ZonedDateTime.now()): String =
-    listOf(if (headingHasGame) "" else game, formatWhen(createdAt, now)).filter { it.isNotEmpty() }.joinToString(" • ")
+    listOf(if (headingHasGame) "" else game, details?.map.orEmpty(), formatWhen(createdAt, now)).filter { it.isNotEmpty() }.joinToString(" • ")
 
 fun formatDuration(seconds: Double): String {
     val total = Math.round(seconds.coerceAtLeast(0.0))

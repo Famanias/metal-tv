@@ -823,6 +823,7 @@ fn a_multi_kill_is_saved_by_itself_while_the_clip_hotkey_still_works() {
     *world.open.lock().unwrap() = Some(window("Counter-Strike 2"));
     engine.start_replay();
     tick_until(&mut engine, 20, |e| e.status.buffer_fragments >= 6);
+    engine.maps.lock().unwrap().set(std::time::Instant::now(), Some("Mirage".into()));
     engine.game_event(&kill(1));
     engine.game_event(&kill(2));
     assert!(engine.take_highlights().is_empty(), "the fight may go on");
@@ -835,7 +836,7 @@ fn a_multi_kill_is_saved_by_itself_while_the_clip_hotkey_still_works() {
     assert!(!engine.is_saving());
     let clip = jobs.pop().unwrap().run().unwrap();
     assert!(clip.title.starts_with("Counter-Strike 2 Double Kill_"), "{}", clip.title);
-    assert_eq!(clip.game, "Counter-Strike 2");
+    assert_eq!((clip.game.as_str(), clip.map.as_str()), ("Counter-Strike 2", "Mirage"));
     assert!((4.0..=8.0).contains(&clip.duration_secs), "{} s long", clip.duration_secs);
     let labels: Vec<&str> = clip.events.iter().map(|e| e.label.as_str()).collect();
     assert_eq!(labels, ["Kill", "Double Kill"]);
@@ -849,6 +850,13 @@ fn a_multi_kill_is_saved_by_itself_while_the_clip_hotkey_still_works() {
     let recording = engine.end_recording().unwrap().run().unwrap();
     assert_eq!(recording.events.len(), 1);
     assert_eq!(recording.events[0].label, "Triple Kill");
+    assert_eq!(recording.map, "Mirage");
+
+    // Another game doesn't say where it's played, whatever Counter-Strike 2 said before.
+    *world.open.lock().unwrap() = Some(window("Some Other Game"));
+    engine.start_replay();
+    tick_until(&mut engine, 20, |e| e.status.buffer_fragments >= 2);
+    assert_eq!(engine.begin_save(None).unwrap().run().unwrap().map, "");
 }
 
 #[test]

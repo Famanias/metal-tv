@@ -184,7 +184,7 @@ pub fn filter_clips<'a>(
             // Every word has to be somewhere, so "valorant clutch" finds a game and a tag.
             words.is_empty() || {
                 let tags = c.tags.join("\n");
-                let text = format!("{}\n{}\n{tags}\n{}", c.title, c.game, c.note).to_lowercase();
+                let text = format!("{}\n{}\n{}\n{tags}\n{}", c.title, c.game, c.map, c.note).to_lowercase();
                 words.iter().all(|w| text.contains(w))
             }
         })

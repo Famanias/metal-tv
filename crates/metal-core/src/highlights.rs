@@ -21,6 +21,9 @@ const RIVALS_STREAK: Duration = Duration::from_secs(11);
 /// The picture doesn't say when a round starts, but the time to buy weapons keeps rounds further
 /// apart than this.
 const VALORANT_ROUND: Duration = Duration::from_secs(35);
+const MAX_MAP_CHARS: usize = 40;
+/// Far more than one long recording has.
+const MOST_MAPS: usize = 100;
 /// Shown before the first kill even when the replay is too short for the time that was chosen.
 const LEAST_BEFORE: Duration = Duration::from_secs(2);
 
@@ -513,6 +516,61 @@ impl StateReader {
         };
         self.seen = Some((of, total));
         new
+    }
+}
+
+/// The map in a state that Counter-Strike 2 sent, or `None` while no match is open. The other games
+/// that send one have nothing worth saying there.
+pub fn map_in(state: &Value) -> Option<String> {
+    let app = state.pointer("/provider/appid").and_then(Value::as_i64);
+    let name = state.pointer("/map/name").and_then(Value::as_str).filter(|_| app == Some(730))?;
+    // A map from the workshop has its folder in front.
+    let name = name.rsplit(['/', '\\']).next().unwrap_or_default();
+    match name {
+        "de_dust2" => return Some("Dust II".into()),
+        "de_cbble" => return Some("Cobblestone".into()),
+        _ => {}
+    }
+    let name = ["de_", "cs_", "ar_"].iter().find_map(|kind| name.strip_prefix(kind)).unwrap_or(name);
+    let words: Vec<String> = name
+        .split('_')
+        .filter(|word| !word.is_empty())
+        .map(|word| {
+            let mut letters = word.chars().filter(|c| !c.is_control());
+            letters.next().map(|first| first.to_uppercase().chain(letters).collect()).unwrap_or_default()
+        })
+        .collect();
+    let name: String = words.join(" ").chars().take(MAX_MAP_CHARS).collect();
+    (!name.is_empty()).then_some(name)
+}
+
+/// Which map was played when, for clips that are saved later.
+#[derive(Debug, Default)]
+pub struct Maps {
+    /// From when on, oldest first. `None` is between matches.
+    changes: Vec<(Instant, Option<String>)>,
+}
+
+impl Maps {
+    pub fn set(&mut self, now: Instant, map: Option<String>) {
+        if self.changes.last().map_or(&None, |(_, last)| last) == &map {
+            return;
+        }
+        if self.changes.len() >= MOST_MAPS {
+            self.changes.remove(0);
+        }
+        self.changes.push((now, map));
+    }
+
+    /// The last map that was played between the two.
+    pub fn between(&self, from: Instant, to: Instant) -> Option<&str> {
+        let ends = self.changes.iter().skip(1).map(|(at, _)| Some(*at)).chain([None]);
+        self.changes
+            .iter()
+            .zip(ends)
+            .filter(|((start, _), end)| *start <= to && end.is_none_or(|end| end > from))
+            .filter_map(|((_, map), _)| map.as_deref())
+            .last()
     }
 }
 

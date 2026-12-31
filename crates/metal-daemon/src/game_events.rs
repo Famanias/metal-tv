@@ -8,7 +8,7 @@ use crate::voice_app::running_processes;
 use metal_cloud::http::{ask_local_game, Url};
 use metal_core::edit::write_whole;
 use metal_core::highlights::{
-    state_config, state_config_paths, steam_libraries, token_in, AutoClipConfig, Game, GameEvent, LeagueReader, SightReader,
+    state_config, state_config_paths, steam_libraries, token_in, map_in, AutoClipConfig, Game, GameEvent, LeagueReader, Maps, SightReader,
     StateReader,
 };
 use metal_core::sight::LOOK_EVERY;
@@ -33,14 +33,16 @@ type Report = Arc<dyn Fn(GameEvent) + Send + Sync>;
 /// Runs while automatic clips are on for a game that reports its kills.
 pub struct GameEvents {
     report: Report,
+    maps: Arc<Mutex<Maps>>,
     /// The games listened to, and what stops the threads that do it.
     running: Mutex<(Vec<Game>, Arc<AtomicBool>)>,
     error: Arc<Mutex<Option<String>>>,
 }
 
 impl GameEvents {
-    pub fn new(report: impl Fn(GameEvent) + Send + Sync + 'static) -> Self {
-        Self { report: Arc::new(report), running: Mutex::default(), error: Arc::default() }
+    /// `maps` is told which map is played, for as long as the game says so.
+    pub fn new(maps: Arc<Mutex<Maps>>, report: impl Fn(GameEvent) + Send + Sync + 'static) -> Self {
+        Self { report: Arc::new(report), maps, running: Mutex::default(), error: Arc::default() }
     }
 
     pub fn error(&self) -> Option<String> {
@@ -56,6 +58,8 @@ impl GameEvents {
         }
         running.1.store(true, Ordering::Relaxed);
         *self.error.lock().unwrap() = None;
+        // The game says it again, if it's still listened to.
+        self.maps.lock().unwrap().set(Instant::now(), None);
         let stop = Arc::new(AtomicBool::new(false));
         *running = (wanted.clone(), Arc::clone(&stop));
         let (posting, off): (Vec<Game>, Vec<Game>) = Game::POSTING.into_iter().partition(|g| wanted.contains(g));
@@ -69,11 +73,11 @@ impl GameEvents {
         if posting.is_empty() {
             return;
         }
-        let (report, error) = (Arc::clone(&self.report), Arc::clone(&self.error));
+        let (report, maps, error) = (Arc::clone(&self.report), Arc::clone(&self.maps), Arc::clone(&self.error));
         std::thread::spawn(move || {
             let result = install_configs(&steam_folders(), &posting, PORT).and_then(|token| {
                 let listener = listen(&stop).map_err(|e| format!("Port {PORT} can't be used: {e}"))?;
-                serve(&listener, &token, &stop, &*report).map_err(|e| e.to_string())
+                serve(&listener, &token, &stop, &maps, &*report).map_err(|e| e.to_string())
             });
             if let Err(e) = result {
                 let names = posting.iter().map(|g| g.name()).collect::<Vec<_>>().join(" and ");
@@ -149,6 +153,7 @@ pub fn serve(
     listener: &TcpListener,
     token: &str,
     stop: &AtomicBool,
+    maps: &Mutex<Maps>,
     report: &dyn Fn(GameEvent),
 ) -> std::io::Result<()> {
     listener.set_nonblocking(true)?;
@@ -167,6 +172,9 @@ pub fn serve(
             continue;
         }
         let app = state.pointer("/provider/appid").and_then(Value::as_i64);
+        if app == Some(730) {
+            maps.lock().unwrap().set(Instant::now(), map_in(&state));
+        }
         if let Some((_, reader)) = readers.iter_mut().find(|(id, _)| Some(*id) == app) {
             if let Some(event) = reader.read(Instant::now(), &state) {
                 report(event);

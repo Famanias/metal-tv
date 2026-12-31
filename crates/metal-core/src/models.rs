@@ -161,6 +161,9 @@ pub struct ClipMetadata {
     pub id: String,
     pub title: String,
     pub game: String,
+    /// Where it was played, as its players say it: `Mirage`. Empty if the game doesn't say.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub map: String,
     pub created_at: DateTime<Utc>,
     pub duration_secs: f64,
     pub width: u32,

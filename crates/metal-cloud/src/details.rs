@@ -22,6 +22,9 @@ pub struct ClipDetails {
     pub kind: Option<ClipKind>,
     pub title: String,
     pub game: String,
+    /// As in the library. Empty if the game doesn't say, and then left out.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub map: String,
     pub created_at: DateTime<Utc>,
     pub duration_secs: f64,
     /// Of the clip on the PC. The one on Drive can differ a little.
@@ -82,6 +85,7 @@ impl ClipDetails {
             kind: Some(FsLibraryStore::kind_of(clip)),
             title: clip.title.clone(),
             game: clip.game.clone(),
+            map: clip.map.clone(),
             created_at: clip.created_at,
             duration_secs: clip.duration_secs,
             size_bytes: clip.size_bytes,

@@ -5,10 +5,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import java.time.LocalDate
 
-// Between the screens and what's behind them. Where the logic isn't built yet, a screen only keeps
-// what's chosen on it, and its Feature isn't ready.
+// Between the screens and what's behind them.
 
 @Composable
 fun DetailsRoute(store: ClipStore, state: StoreState, clip: Clip, onBack: () -> Unit) =
@@ -33,12 +34,6 @@ fun AlbumRoute(store: ClipStore, state: StoreState, place: Place.Album, onBack: 
 }
 
 @Composable
-fun RecordRoute(onBack: () -> Unit) {
-    var state by remember { mutableStateOf(RecorderState()) }
-    RecordScreen(state, { null }, { state = state.copy(options = it) }, {}, {}, {}, onBack)
-}
-
-@Composable
 fun JoinRoute(store: ClipStore, state: StoreState, clips: List<Clip>, onEdit: (List<Clip>) -> Unit, onClose: () -> Unit) {
     var made by remember { mutableIntStateOf(clips.size) }
     var adding by remember { mutableStateOf(false) }
@@ -54,19 +49,29 @@ fun JoinRoute(store: ClipStore, state: StoreState, clips: List<Clip>, onEdit: (L
 }
 
 @Composable
-fun MontageRoute(store: ClipStore, state: StoreState, onBack: () -> Unit) {
-    var shown by remember { mutableStateOf(MontageState(gamesOf(state.clips), albumsOf(state.clips))) }
+fun MontageRoute(store: ClipStore, state: StoreState, onEdit: (List<Cut>) -> Unit, onBack: () -> Unit) {
+    var game by rememberSaveable { mutableStateOf<String?>(null) }
+    var album by rememberSaveable { mutableStateOf<String?>(null) }
+    var period by rememberSaveable { mutableStateOf(Period.Month) }
+    var seconds by rememberSaveable { mutableIntStateOf(60) }
+    val games = remember(state.clips) { gamesOf(state.clips) }
+    val albums = remember(state.clips) { albumsOf(state.clips) }
+    val chosen = Filters(game = game, album = album).known(games, albums)
+    val montage = remember(state.clips, chosen, period, seconds, LocalDate.now()) { montageOf(state.clips, chosen.game, chosen.album, period, seconds) }
     MontageScreen(
-        shown, store::picture, { shown = shown.copy(game = it) }, { shown = shown.copy(album = it) }, { shown = shown.copy(period = it) },
-        { shown = shown.copy(seconds = it) }, {}, onBack,
+        MontageState(games, albums, chosen.game, chosen.album, period, seconds, montage.clips.map { it.pick }),
+        store::picture, { game = it }, { album = it }, { period = it }, { seconds = it }, { onEdit(montage.cuts) }, onBack,
     )
 }
 
 @Composable
 fun StatsRoute(store: ClipStore, state: StoreState, onOpen: (Clip) -> Unit, onBack: () -> Unit) {
-    var shown by remember { mutableStateOf(StatsState(gamesOf(state.clips))) }
+    var chosen by rememberSaveable { mutableStateOf<String?>(null) }
+    var by by rememberSaveable { mutableStateOf(StatsBy.Week) }
+    val game = Filters(game = chosen).known(remember(state.clips) { gamesOf(state.clips) }, emptyList()).game
     StatsScreen(
-        shown, filterClips(state.clips, Filters(game = shown.game)), store::picture,
-        { shown = shown.copy(game = it) }, { shown = shown.copy(by = it) }, onOpen, onBack,
+        remember(state.clips, game, by, LocalDate.now()) { statsOf(state.clips, game, by) },
+        remember(state.clips, game) { filterClips(state.clips, Filters(game = game)) },
+        store::picture, { chosen = it }, { by = it }, onOpen, onBack,
     )
 }

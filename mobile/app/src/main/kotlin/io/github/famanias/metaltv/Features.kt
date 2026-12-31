@@ -10,11 +10,11 @@ enum class Feature(private val ready: Boolean) {
     Import(true),
     /** Making a new video of a clip and sending it anywhere. Without it, Share sends the file as it is. */
     Export(true),
-    Record(false),
+    Record(true),
     Edit(true),
     Join(true),
-    Montage(false),
-    Stats(false);
+    Montage(true),
+    Stats(true);
 
     companion object {
         val here: Set<Feature> = entries.filterTo(mutableSetOf()) { it.ready || BuildConfig.DEBUG }

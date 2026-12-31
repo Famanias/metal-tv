@@ -1,7 +1,7 @@
 package io.github.famanias.metaltv
 
 /** [seconds] is 15, 30 or 60, [height] 720 or 1080, and [fps] 30 or 60. */
-data class RecordOptions(val seconds: Int = 30, val height: Int = 720, val fps: Int = 30, val microphone: Boolean = false)
+data class RecordOptions(val seconds: Int = 30, val height: Int = 720, val fps: Int = 30, val microphone: Boolean = false, val button: Boolean = true)
 
 /** An installed game. [id] is its package. */
 data class Game(val id: String, val name: String)

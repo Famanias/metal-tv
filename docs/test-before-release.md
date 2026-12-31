@@ -691,6 +691,44 @@ You need an Android phone (Android 8 or newer) and the Google account that's con
   4. Import another one with Wi-Fi off.
   - **Expect:** it waits for Wi-Fi, and goes on by itself once it's back.
 
+- [ ] **K10. Clip a game**
+
+  Install a game first, such as Mobile Legends: Bang Bang.
+  1. Tap **+**, then **Record a game**. Tap **Play** beside the game, and allow what Android asks for: sound, notifications, and showing over other apps. If it asks what to share, choose the whole screen.
+  - **Expect:** the game opens by itself, with a small round button at the side.
+  2. Play for at least a minute, then tap the button once.
+  - **Expect:** the ring turns for a moment, then **Clip saved • 30 s** shows at the top. The game goes on.
+  3. Drag the button to the other side, near the top.
+  - **Expect:** it stays where you let go, at the nearer side, and dragging saves nothing.
+  4. Open the notification and tap **Stop**.
+  - **Expect:** the button is gone, and so is the notification.
+  5. Open the clip in the library.
+  - **Expect:** it has the last 30 seconds before the tap, with the game's name, and sound that fits the picture. Without sound, try another game: some don't allow it.
+  6. With **Record microphone** on, record again and talk.
+  - **Expect:** you hear the game and yourself. If the game's voice chat is on, your voice may be missing.
+  7. Record again. Drag the button onto the **X** that shows at the bottom.
+  - **Expect:** the button is gone and the recording goes on. **Save Clip** in the notification saves a clip and then says so, and **Show Button** brings the button back.
+  8. Stop, turn **Show Clip button** off, and record again.
+  - **Expect:** no button, and the notification still saves clips. Turn it on again afterwards.
+  9. Record again and lock the phone, then unlock it.
+  - **Expect:** either it still records, or a notification says that it stopped. It never pretends to record.
+
+- [ ] **K11. The recorder's memory**
+
+  Needs a PC with `adb`, and USB debugging on the phone. The test app is called `io.github.famanias.metaltv.test`.
+  1. Start recording at 30 s, 720p and 30 fps. After 2 minutes in a game, run `adb shell dumpsys meminfo io.github.famanias.metaltv.test:recorder`.
+  - **Expect:** `TOTAL PSS` is under 100,000 (KB).
+  2. Run it again after 30 minutes in the game.
+  - **Expect:** about the same number.
+  3. Stop the recorder and run it again.
+  - **Expect:** `No process found`.
+
+- [ ] **K12. Phone clips on the PC**
+  1. Without internet, record a clip. Connect to Wi-Fi and open Metal TV on the phone.
+  - **Expect:** the clip goes to Google Drive by itself, and is in the library once, not twice.
+  2. Look in Metal TV on your PC a few minutes later.
+  - **Expect:** the clip is there, with the same name and game.
+
 ## L. Changing clips on the phone
 
 Use a clip on both the phone and the PC that you can miss, and a second one for the last test.
@@ -741,3 +779,27 @@ Use your slowest phone, and clips that are on both the phone and the PC.
   - **Expect:** a line says that what you hid is hidden all the time now. After saving, the clip plays with the added one in it.
   2. Do this while Metal TV on the PC is closed. Start it, and look at the clip once the new one has arrived.
   - **Expect:** it has the same parts in the same order. The two original videos haven't changed.
+
+## N. Auto montage and stats
+
+You need clips with kills on Google Drive, uploaded by this version of Metal TV, and a few with a tag.
+
+- [ ] **N1. Auto montage**
+  1. On the phone, tap **+**, then **Auto montage**. Choose a game, an album and a period, and go through the lengths.
+  - **Expect:** the picked clips change with it. The biggest multi-kills come first, and nothing is in it twice.
+  2. Tap **Make Montage**.
+  - **Expect:** the clips download if they have to, and the editor opens with short parts around the kills. It's about as long as you chose, or shorter if there aren't enough clips.
+  3. Hide a part of one of these clips on the PC first, and cut a kill out of another. Make the montage again after a minute.
+  - **Expect:** the hidden part is covered, and the kill that you cut out isn't in it.
+  4. Change something, go through it to the end and save it to the phone.
+  - **Expect:** the video is as in the preview.
+
+- [ ] **N2. Stats**
+  1. Tap the stats icon in the library, and choose a game. On the PC, choose the same game and **Clips**.
+  - **Expect:** for the weeks shown, the phone counts the same clips as the PC, if all of them are on Google Drive.
+  2. Tap **Timeline**, open a clip and go back.
+  - **Expect:** all clips by day, also sessions and exports. You're back at the same place with the same game.
+
+- [ ] **N3. Map in Counter-Strike 2**
+  1. Turn on automatic clips for Counter-Strike 2 and restart the game. Save a clip in a match, and one in the main menu a few minutes later.
+  - **Expect:** the first has the map beside the game's name in the clip's details, on the PC and on the phone, and searching for the map finds it. The second has none.

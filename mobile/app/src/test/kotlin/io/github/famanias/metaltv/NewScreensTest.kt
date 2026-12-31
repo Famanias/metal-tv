@@ -265,6 +265,9 @@ class NewScreensTest {
         shot("09")
         tap("60 s"); tap("1080p"); tap("60 fps"); tap("Record microphone")
         assertEquals(RecordOptions(60, 1080, 60, true), state.options)
+        tap("Show Clip button")
+        assertEquals(RecordOptions(60, 1080, 60, true, button = false), state.options)
+        compose.onNodeWithText("Save clips from the recorder's notification.").assertIsDisplayed()
         compose.onAllNodesWithText("Play").onLast().performClick()
         tap("Start Recorder")
         state = state.copy(recording = Recording.On(state.games[0], 3), games = emptyList())
@@ -304,6 +307,8 @@ class NewScreensTest {
         val activity = compose.activity
         draw("10-button", ClipButtonView(activity))
         draw("10-saving", ClipButtonView(activity).apply { saving = true })
+        draw("10-hide", HideButtonView(activity))
+        draw("10-hide-near", HideButtonView(activity).apply { near = true })
         draw("10-saved", ClipMessageView(activity).apply { say("Clip saved • 30 s", true) })
         draw("10-problem", ClipMessageView(activity).apply { say("There isn't enough room on this phone.", false) })
     }
@@ -409,6 +414,37 @@ class NewScreensTest {
         assertEquals(listOf("Week", "make"), calls)
         state = state.copy(picks = emptyList())
         compose.onNodeWithText("Make Montage").assertIsNotEnabled()
+    }
+
+    @Test fun a_montage_opens_in_the_editor() {
+        app()
+        tapIcon("New")
+        tap("Auto montage")
+        tap("This month"); tap("Any time")
+        tap("All Games"); compose.onAllNodesWithText("VALORANT").onLast().performClick()
+        compose.onNodeWithText("2 clips").assertExists()
+        shot("16-app")
+        tap("Make Montage")
+        compose.onNodeWithText("Edit clip").assertIsDisplayed()
+        tapIcon("Back")
+        // What was chosen is still there.
+        compose.onNodeWithText("Any time").assertIsDisplayed()
+        compose.onNodeWithText("2 clips").assertExists()
+    }
+
+    @Test fun stats_and_timeline_follow_the_chosen_game() {
+        app()
+        tapIcon("Stats")
+        shot("17-app")
+        compose.onNodeWithText("Final Ring Wipe").assertDoesNotExist()
+        tap("Timeline")
+        tap("All Games"); compose.onAllNodesWithText("Apex Legends").onLast().performClick()
+        compose.onNodeWithText("Ascent 1v4 Clutch").assertDoesNotExist()
+        tap("Final Ring Wipe")
+        tapIcon("Back")
+        // Back at the same tab, with the same game.
+        compose.onNodeWithText("Final Ring Wipe").assertIsDisplayed()
+        compose.onNodeWithText("Ascent 1v4 Clutch").assertDoesNotExist()
     }
 
     @Test fun shows_stats() {

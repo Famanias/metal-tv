@@ -80,7 +80,7 @@ fn search_covers_title_game_and_tags_and_combines_with_favorites() {
     };
     let clips = [
         clip("1", "VALORANT", "Ace on Ascent", &["Clutch"], false),
-        clip("2", "Counter-Strike 2", "Mirage", &["clutch", "ÉPIQUE"], true),
+        ClipMetadata { map: "Dust II".into(), ..clip("2", "Counter-Strike 2", "Mirage", &["clutch", "ÉPIQUE"], true) },
         clip("3", "VALORANT", "Warmup", &[], true),
     ];
     let found = |query: &str, favorites_only| -> Vec<String> {
@@ -95,6 +95,7 @@ fn search_covers_title_game_and_tags_and_combines_with_favorites() {
     assert_eq!(found("clutch", false), ["1", "2"], "tags, whatever their case");
     assert_eq!(found("#clutch valorant", false), ["1"], "a tag and a game");
     assert_eq!(found("épique", false), ["2"]);
+    assert_eq!(found("dust", false), ["2"], "the map");
     assert_eq!(found("", true), ["2", "3"]);
     assert_eq!(found("clutch", true), ["2"]);
     assert!(found("clutch dota", false).is_empty());

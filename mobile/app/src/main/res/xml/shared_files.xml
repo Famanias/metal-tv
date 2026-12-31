@@ -3,4 +3,6 @@
     <!-- Only the downloaded videos and those made for sharing. There's no tag for the folder without backup, but it's beside `files`. -->
     <files-path name="videos" path="../no_backup/drive/videos" />
     <files-path name="shared" path="../no_backup/drive/shared" />
+    <!-- And the clips recorded on this phone. -->
+    <files-path name="clips" path="../no_backup/phone" />
 </paths>

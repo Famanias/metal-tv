@@ -251,7 +251,8 @@ fn main() {
     )));
 
     let game_tx = ev_tx.clone();
-    let game_events = GameEvents::new(move |event| {
+    let maps = Arc::clone(&state.lock().unwrap().maps);
+    let game_events = GameEvents::new(maps, move |event| {
         let _ = game_tx.send(DaemonEvent::Game(event));
     });
     game_events.configure(&config.auto_clip);
