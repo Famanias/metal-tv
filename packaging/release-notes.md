@@ -10,7 +10,8 @@ Download **`MetalTV-App-win-Setup.exe`** to install it for your Windows account.
 - **Moments on the timeline.** Kills, multikills, steals and bookmarks have their own icons on the timeline, in the Moments list and in full screen. Click one to jump there. Right-click it to make a clip around it.
 - **Bookmarks in the app.** Click **Add bookmark** above the timeline or press **B**, then name it in the list.
 - **Easier long recordings.** Choose which kinds of Moments to show, and zoom the timeline with Ctrl and the mouse wheel. Icons that would overlap become one with a number.
-- **Works with the Metal TV phone app**, which is still being tested. If Google Drive is connected on both, your PC takes over what you do on the phone:
+- **The map in Counter-Strike 2.** Clips say which map they were played on, and you can search for it. This works while automatic clips are on for that game.
+- **Works with the new Metal TV app for Android.** If Google Drive is connected on both, your PC takes over what you do on the phone:
   - titles, notes, favorites, albums, tags and bookmarks
   - edits: cuts, crop, volumes and hidden areas. What you hid or muted on the PC stays that way.
   - videos you import or join on the phone, which are added to your library
@@ -18,7 +19,7 @@ Download **`MetalTV-App-win-Setup.exe`** to install it for your Windows account.
 
   This happens within a few minutes, and never during a game.
 
-> This is a test version. Try the phone features with clips you can miss first.
+> Changing clips from the phone is new. Try it first with clips you can miss.
 
 ### Automatic clips
 - They work in Counter-Strike 2, Dota 2, League of Legends, Valorant and Marvel Rivals, while a replay is running. They're off until you turn on **Save My Best Kills by Themselves** in Settings > Auto Clips.
