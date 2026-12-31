@@ -12,7 +12,7 @@ val testKeystore = providers.gradleProperty("metaltv.testKeystore").orNull
 val releaseKeystore = providers.environmentVariable("ANDROID_KEYSTORE").orNull
 
 // The only place to change the version. Android and Google Play compare the number made from it.
-val appVersion = "0.1.0"
+val appVersion = "0.5.0"
 val versionNumber = appVersion.split(".").map(String::toInt).let { (major, minor, patch) ->
     require(minor < 100 && patch < 100) { "The version $appVersion has a part over 99" }
     major * 10_000 + minor * 100 + patch
