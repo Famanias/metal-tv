@@ -4,7 +4,7 @@ What to paste and choose in [Play Console](https://play.google.com/console) for 
 
 ## Store page
 
-**App name:** Metal
+**App name** (at most 30 characters)**:** Metal: Clipping Software
 
 **Short description** (at most 80 characters)
 
