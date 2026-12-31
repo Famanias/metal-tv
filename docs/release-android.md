@@ -54,7 +54,7 @@ There's nothing to download or to put in the app. Google accepts a name and fing
 This can wait: without it, the workflow makes only the GitHub release.
 
 1. Make a [Play Console](https://play.google.com/console/signup) developer account. Google asks for a one-time fee and checks who you are.
-2. Create the app there: "Metal: Clipping Software", an app, free. On the phone it's just called Metal.
+2. Create the app there: "Metal: Game Clips & Highlights", an app, free. On the phone it's just called Metal.
 3. **Before the first open test or production release**, give Google the key from above, so that the app from Google Play and the APK from GitHub can update each other. In the app's Play app signing settings, choose **Change key**, then the option to provide a copy of your own key, and follow the steps there. If Google makes its own key instead, the two can't update each other, and sign-in needs a second Android client in Google Cloud with the fingerprint of Google's key.
 4. Under Testing > Internal testing, add your testers and upload the first version by hand. Google doesn't accept the first one from a workflow. The file is `google-play` under **Artifacts**, on the page of the workflow's run.
 5. Fill in what Play Console asks for: the store page, screenshots, content rating, data safety and the other forms. The texts and answers are in [google-play.md](google-play.md). It also wants the address of the privacy policy: `https://github.com/Famanias/metal-tv/blob/main/docs/privacy.md`. Put the same address in Google Cloud Console, under **Branding**. The name of your developer account can be anything, because the policy names the app.
