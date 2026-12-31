@@ -46,7 +46,6 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import java.time.LocalDate
 
 /** The size of the design's pictures. */
 private const val DESIGN = "w411dp-h731dp-xxhdpi"
@@ -85,16 +84,11 @@ class NewScreensTest {
         tap("Record a game")
         compose.onNodeWithText("Start Recorder").assertIsDisplayed()
         tapIcon("Back")
-        tapIcon("Stats")
-        tap("Timeline")
-        shot("18")
-        tap("Final Ring Wipe")
-        compose.onNodeWithText("Share").assertExists()
     }
 
     @Test fun a_release_without_the_features_shows_none_of_them() {
         app(emptySet())
-        for (icon in listOf("New", "Stats")) compose.onNodeWithContentDescription(icon).assertDoesNotExist()
+        compose.onNodeWithContentDescription("New").assertDoesNotExist()
         compose.onNodeWithText("Ascent 1v4 Clutch").performTouchInput { longClick() }
         // Holding a card only opens it, as before.
         compose.onNodeWithText("1 selected").assertDoesNotExist()
@@ -120,7 +114,7 @@ class NewScreensTest {
         compose.onAllNodesWithText("Delete").onLast().performClick()
         assertTrue("delete ring,ascent and from the PC" in store.calls)
         compose.onNodeWithText("Final Ring Wipe").assertDoesNotExist()
-        compose.onNodeWithText("METAL TV").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Metal TV").assertIsDisplayed()
     }
 
     @Test fun makes_an_album() {
@@ -430,36 +424,5 @@ class NewScreensTest {
         // What was chosen is still there.
         compose.onNodeWithText("Any time").assertIsDisplayed()
         compose.onNodeWithText("2 clips").assertExists()
-    }
-
-    @Test fun stats_and_timeline_follow_the_chosen_game() {
-        app()
-        tapIcon("Stats")
-        shot("17-app")
-        compose.onNodeWithText("Final Ring Wipe").assertDoesNotExist()
-        tap("Timeline")
-        tap("All Games"); compose.onAllNodesWithText("Apex Legends").onLast().performClick()
-        compose.onNodeWithText("Ascent 1v4 Clutch").assertDoesNotExist()
-        tap("Final Ring Wipe")
-        tapIcon("Back")
-        // Back at the same tab, with the same game.
-        compose.onNodeWithText("Final Ring Wipe").assertIsDisplayed()
-        compose.onNodeWithText("Ascent 1v4 Clutch").assertDoesNotExist()
-    }
-
-    @Test fun shows_stats() {
-        val from = LocalDate.of(2026, 11, 23)
-        val state = StatsState(
-            listOf("VALORANT"), clips = 24, multiKills = 11, bars = listOf(2, 4, 3, 6, 4, 5).mapIndexed { i, n -> StatsBar(from.plusWeeks(i.toLong()), n) },
-            byGame = listOf("VALORANT" to 11, "Marvel Rivals" to 8, "League of Legends" to 1),
-        )
-        compose.show { StatsScreen(state, emptyList(), store::picture, {}, { calls += "$it" }, {}, {}) }
-        shot("17")
-        tap("Month")
-        tap("Timeline")
-        compose.onNodeWithText("No clips yet.").assertIsDisplayed()
-        assertEquals(listOf("Month"), calls)
-        assertEquals("Dec 28", sayDay(LocalDate.of(2026, 12, 28), LocalDate.of(2026, 12, 30)))
-        assertEquals("Dec 28, 2025", sayDay(LocalDate.of(2025, 12, 28), LocalDate.of(2026, 12, 30)))
     }
 }

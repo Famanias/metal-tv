@@ -13,8 +13,7 @@ enum class Feature(private val ready: Boolean) {
     Record(true),
     Edit(true),
     Join(true),
-    Montage(true),
-    Stats(true);
+    Montage(true);
 
     companion object {
         val here: Set<Feature> = entries.filterTo(mutableSetOf()) { it.ready || BuildConfig.DEBUG }

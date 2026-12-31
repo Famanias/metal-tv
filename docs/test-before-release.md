@@ -780,7 +780,7 @@ Use your slowest phone, and clips that are on both the phone and the PC.
   2. Do this while Metal TV on the PC is closed. Start it, and look at the clip once the new one has arrived.
   - **Expect:** it has the same parts in the same order. The two original videos haven't changed.
 
-## N. Auto montage and stats
+## N. Auto montage, map and About
 
 You need clips with kills on Google Drive, uploaded by this version of Metal TV, and a few with a tag.
 
@@ -794,11 +794,9 @@ You need clips with kills on Google Drive, uploaded by this version of Metal TV,
   4. Change something, go through it to the end and save it to the phone.
   - **Expect:** the video is as in the preview.
 
-- [ ] **N2. Stats**
-  1. Tap the stats icon in the library, and choose a game. On the PC, choose the same game and **Clips**.
-  - **Expect:** for the weeks shown, the phone counts the same clips as the PC, if all of them are on Google Drive.
-  2. Tap **Timeline**, open a clip and go back.
-  - **Expect:** all clips by day, also sessions and exports. You're back at the same place with the same game.
+- [ ] **N2. About**
+  1. Open **Settings** on the phone, scroll to **About**, and tap **Source code** and **Privacy policy**.
+  - **Expect:** the version is the one you installed, and both pages open in the browser.
 
 - [ ] **N3. Map in Counter-Strike 2**
   1. Turn on automatic clips for Counter-Strike 2 and restart the game. Save a clip in a match, and one in the main menu a few minutes later.

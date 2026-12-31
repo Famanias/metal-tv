@@ -1,5 +1,6 @@
 package io.github.famanias.metaltv
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -33,8 +34,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 
 @Composable
@@ -48,36 +50,28 @@ fun SettingsScreen(store: ClipStore, state: StoreState, onConnect: () -> Unit, o
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
         Header("Settings", onBack)
         Column(
-            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = Metal.Margin),
-            Arrangement.SpaceBetween,
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = Metal.Margin, vertical = 28.dp),
+            Arrangement.spacedBy(28.dp),
         ) {
-            Column(Modifier.padding(vertical = 28.dp), Arrangement.spacedBy(28.dp)) {
-                Section("Google Drive") {
-                    AccountRow(state.account, onConnect) { disconnecting = true }
-                    state.space?.let { SpaceRow(it) }
-                }
-                Section("Downloads and uploads") {
-                    SettingRow(
-                        "On this phone",
-                        if (downloads.isEmpty()) Modifier
-                        else Modifier.clickable(onClickLabel = "Remove all downloads", role = Role.Button) { removing = true },
-                    ) {
-                        Text(if (downloads.isEmpty()) "No clips" else "$count • $size", style = Metal.Small)
-                    }
-                    HorizontalDivider(Modifier.padding(horizontal = Inside), color = Metal.Border)
-                    SettingRow(
-                        "Use only Wi-Fi",
-                        Modifier.toggleable(state.wifiOnly, role = Role.Switch, onValueChange = store::setWifiOnly),
-                    ) { Switch(state.wifiOnly) }
-                }
+            Section("Google Drive") {
+                AccountRow(state.account, onConnect) { disconnecting = true }
+                state.space?.let { SpaceRow(it) }
             }
-            Column(Modifier.fillMaxWidth().padding(bottom = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(
-                    "PC games are recorded and edited with Metal TV on your PC.\nVersion ${appVersion()}",
-                    style = Metal.Small, textAlign = TextAlign.Center,
-                )
-                PrivacyLink()
+            Section("Downloads and uploads") {
+                SettingRow(
+                    "On this phone",
+                    if (downloads.isEmpty()) Modifier
+                    else Modifier.clickable(onClickLabel = "Remove all downloads", role = Role.Button) { removing = true },
+                ) {
+                    Text(if (downloads.isEmpty()) "No clips" else "$count • $size", style = Metal.Small)
+                }
+                HorizontalDivider(Modifier.padding(horizontal = Inside), color = Metal.Border)
+                SettingRow(
+                    "Use only Wi-Fi",
+                    Modifier.toggleable(state.wifiOnly, role = Role.Switch, onValueChange = store::setWifiOnly),
+                ) { Switch(state.wifiOnly) }
             }
+            AboutSection()
         }
     }
 
@@ -154,6 +148,35 @@ private fun SettingRow(title: String, modifier: Modifier, end: @Composable () ->
     Text(title, Modifier.weight(1f), style = Metal.Title)
     end()
 }
+
+@Composable
+private fun AboutSection() = Section("About") {
+    Row(
+        Modifier.padding(start = Inside, top = 18.dp, end = Inside, bottom = 14.dp).semantics(mergeDescendants = true) {},
+        Arrangement.spacedBy(14.dp), Alignment.CenterVertically,
+    ) {
+        Image(painterResource(R.drawable.logo), null, Modifier.size(44.dp))
+        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text("Metal TV", style = Metal.Title)
+            Text("Version ${appVersion()}", style = Metal.Small)
+        }
+    }
+    Text(
+        "Clip your games on your phone, and watch, edit and share the clips from your PC. " +
+            "Your clips stay on your devices and in your own Google Drive, unless you share them. There are no ads and no tracking.",
+        Modifier.padding(start = Inside, end = Inside, bottom = 18.dp), style = Metal.Small,
+    )
+    Line(Inside)
+    PageRow("Source code", SOURCE_CODE)
+    Line(Inside)
+    PageRow("Privacy policy", PRIVACY_POLICY)
+}
+
+@Composable
+private fun PageRow(title: String, address: String) =
+    SettingRow(title, Modifier.clickable(onClickLabel = "Open in the browser", role = Role.Button, onClick = openPage(address))) {
+        MetalIcon(R.drawable.ic_link, null, Metal.TextSecondary, 20.dp)
+    }
 
 /** `15 GB`, not `15.0 GB`. */
 private fun shortBytes(bytes: Long) = formatBytes(bytes).replace(".0 GB", " GB")

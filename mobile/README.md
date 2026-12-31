@@ -17,7 +17,7 @@ The app talks to Google Drive and nothing else, and there only sees the files th
 - Screens only show state and call back. `Routes.kt` connects them to what's behind them, and `Places.kt` says which one is open.
 - `RecorderService.kt` records games, in a process of its own that ends with the recording. `ScreenRecorder.kt` and `SoundRecorder.kt` put compressed picture and sound in the one fixed block of `ReplayBuffer.kt`, and `PhoneClips.kt` writes a part of it into a file without compressing it again. Nothing in that process may use Compose or keep pictures, so that it stays small. `PhoneRecorder.kt` is the app's side of it.
 - `PhoneClipStore.kt` puts this phone's own clips in the library beside those on Drive, and sends them there.
-- `Montage.kt` picks the clips and parts for an automatic montage and finds the multi-kills in clips, and `Stats.kt` counts them. A montage is only a list of `Cut`s, and the editor does the rest.
+- `Montage.kt` picks the clips and parts for an automatic montage. A montage is only a list of `Cut`s, and the editor does the rest.
 - `Features.kt` has what's still being built. Only debug builds can reach a feature that isn't `ready`.
 - Hidden parts are covered while you watch, and a clip with something hidden, muted or cut can't be shared from here, because the file on Drive is the original.
 

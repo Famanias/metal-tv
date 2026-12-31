@@ -1,7 +1,5 @@
 package io.github.famanias.metaltv
 
-import java.time.LocalDate
-
 enum class Period(val label: String) { Week("This week"), Month("This month"), Year("This year"), Always("Any time") }
 
 /** A clip picked for a montage, and the best thing in it. */
@@ -20,21 +18,4 @@ data class MontageState(
     val making: Boolean = false,
     /** A whole sentence for the user. */
     val problem: String? = null,
-)
-
-enum class StatsBy(val label: String) { Week("Week"), Month("Month") }
-
-/** The week or month that starts on [from]. */
-data class StatsBar(val from: LocalDate, val clips: Int)
-
-data class StatsState(
-    val games: List<String> = emptyList(),
-    val game: String? = null,
-    val by: StatsBy = StatsBy.Week,
-    val clips: Int = 0,
-    val multiKills: Int = 0,
-    /** Oldest first. The last one is now. */
-    val bars: List<StatsBar> = emptyList(),
-    /** Most clips first. */
-    val byGame: List<Pair<String, Int>> = emptyList(),
 )
