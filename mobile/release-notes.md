@@ -1,10 +1,10 @@
-## Metal TV for Android 0.5.0
+## Metal for Android 0.5.1
 
-Your Metal TV clips on your phone: watch, edit and share them, and clip the games you play on the phone itself.
+Your Metal clips on your phone: watch, edit and share them, and clip the games you play on the phone itself. The app was called Metal TV before.
 
-Download **`MetalTV-Android-0.5.0.apk`** on your phone and open it. Android may ask you to allow installing apps from your browser. You need Android 8 or newer.
+Download **`Metal-Android-0.5.1.apk`** on your phone and open it. Android may ask you to allow installing apps from your browser. You need Android 8 or newer.
 
-To see the clips from your PC, connect Google Drive in Metal TV on your PC (Settings > Sharing), then connect the same account on your phone. What you change on the phone needs **Metal TV 0.5.0 or newer** on the PC. You can record games without connecting anything.
+To see the clips from your PC, connect Google Drive in Metal on your PC (Settings > Sharing), then connect the same account on your phone. What you change on the phone needs **version 0.5.0 or newer** on the PC. You can record games without connecting anything.
 
 ### What it does
 - **Clip mobile games.** While the recorder runs, tap the floating button to save the last 15, 30 or 60 seconds. You can hide the button and save from the notification instead.

@@ -71,7 +71,7 @@ Do this only when the app has left "Draft" in Play Console. Until then Google re
 ## Make a release
 
 1. Set the new `appVersion` in `mobile/app/build.gradle.kts`, write what changed in `mobile/release-notes.md` (also the version in its first line and in the file name), and merge that.
-2. On `main`, push a matching tag: `git tag android-v0.5.0`, then `git push origin android-v0.5.0`.
+2. On `main`, push a matching tag: `git tag android-v0.5.1`, then `git push origin android-v0.5.1`.
 3. The workflow runs the tests, signs the app and makes a draft release. It stops if the version, the notes or the key don't fit.
 4. Download the APK from the draft to your phone and go through section K of [test-before-release.md](test-before-release.md).
 5. Publish the draft. Leave **Set as a pre-release** on and **Set as the latest release** off.
