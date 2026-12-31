@@ -1,5 +1,5 @@
 use chrono::{Duration, Utc};
-use metal_core::bitrate::{compute_target_bitrate_kbps, estimate_size_mb};
+use metal_core::bitrate::estimate_size_mb;
 use metal_core::brand::{
     APPDATA_DIR_NAME, APP_NAME, DAEMON_MUTEX_NAME, IPC_PIPE_NAME, OLD_APP_NAME, SAVE_DIR_NAME,
 };
@@ -96,11 +96,10 @@ fn game_detector_loads_embedded_and_custom() {
 }
 
 #[test]
-fn bitrate_math_stays_within_target_budget() {
-    let kbps = compute_target_bitrate_kbps(30.0, 10.0, 128).unwrap();
-    let est = estimate_size_mb(30.0, kbps, 128);
-    assert!(est <= 10.1, "estimated {est} MB exceeded 10 MB target");
-    assert!(compute_target_bitrate_kbps(0.0, 10.0, 128).is_none());
+fn size_estimate_follows_bitrate_and_length() {
+    let est = estimate_size_mb(30.0, 2612, 128);
+    assert!((9.9..=10.1).contains(&est), "estimated {est} MB instead of 10");
+    assert_eq!(estimate_size_mb(0.0, 2612, 128), 0.0);
 }
 
 #[test]
@@ -171,7 +170,7 @@ fn library_store_scan_rename_delete_and_cap() {
     let listed = store.list_clips().unwrap();
     assert_eq!(listed.len(), 2);
     assert_eq!(listed[0].id, "id-2");
-    assert_eq!(store.storage_usage_bytes().unwrap(), 4096);
+    assert_eq!(listed.iter().map(|c| c.size_bytes).sum::<u64>(), 4096);
 
     let renamed = store.rename_clip(&listed[0], "Clean Ace").unwrap();
     assert_eq!(renamed.title, "Clean Ace");
@@ -338,7 +337,7 @@ fn hotkeys_are_read_strictly_and_never_shared() {
 }
 
 #[test]
-fn screenshots_are_never_listed_counted_or_deleted() {
+fn screenshots_are_never_listed_or_deleted() {
     use metal_core::library::FsLibraryStore;
     use metal_core::traits::LibraryStore;
     let dir = tempfile::tempdir().unwrap();
@@ -348,7 +347,6 @@ fn screenshots_are_never_listed_counted_or_deleted() {
     std::fs::write(&png, vec![0u8; 5000]).unwrap();
     let store = FsLibraryStore::new(dir.path().to_path_buf());
     assert!(store.list_clips().unwrap().is_empty());
-    assert_eq!(store.storage_usage_bytes().unwrap(), 0);
     store.enforce_storage_cap(0).unwrap();
     assert!(png.exists());
 }

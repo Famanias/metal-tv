@@ -524,16 +524,6 @@ impl ExportTarget {
             Self::CustomMb(mb) => Some(f64::from(mb.max(1))),
         }
     }
-
-    pub fn label(self) -> String {
-        match self {
-            Self::Original => "Original Quality".to_string(),
-            Self::Discord10Mb => "Discord (10 MB)".to_string(),
-            Self::Discord20Mb => "Discord (20 MB)".to_string(),
-            Self::Discord50Mb => "Discord (50 MB)".to_string(),
-            Self::CustomMb(mb) => format!("Custom ({mb} MB)"),
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

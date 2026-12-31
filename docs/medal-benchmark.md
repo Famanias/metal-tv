@@ -43,15 +43,15 @@ A live match differs every time, so it can't show a difference of a few percent.
 
 Every measurement in a game is also done with **no recorder**. That baseline shows what the game does by itself.
 
-### Metal's own targets, from [spec.md](spec.md)
+### Metal's own targets, from its first plan
 
-| Target | Limit | Where in the spec |
-|---|---|---|
-| Window opens | under 300 ms | Goals |
-| Memory of `metal-ui.exe`, idle | 45 MB at most, 15 to 35 MB intended | Section 4, and Goals |
-| Memory of `metal-daemon.exe`, idle | 25 MB at most | Section 4 |
+| Target | Limit |
+|---|---|
+| Window opens | under 300 ms |
+| Memory of `metal-ui.exe`, idle | 45 MB at most, 15 to 35 MB intended |
+| Memory of `metal-daemon.exe`, idle | 25 MB at most |
 
-The spec calls the first program `metal-tv.exe`; the one that ships is `metal-ui.exe`. It also names a 2-minute replay, but the default in `config.rs` is 60 seconds, and this test follows `config.rs`. These limits are for Metal only. Medal's numbers go beside them for comparison.
+These limits are for Metal only. Medal's numbers go beside them for comparison.
 
 ## 2. Prepare, once
 

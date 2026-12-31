@@ -129,12 +129,6 @@ impl FragmentRingBuffer {
         self.fragments.back().map(|(at, ..)| *at)
     }
 
-    pub fn total_bytes(&self) -> usize {
-        let init = self.init_segment.as_ref().map_or(0, Vec::len);
-        let frags: usize = self.fragments.iter().map(|(_, b, _)| b.len()).sum();
-        init + frags
-    }
-
     /// Atomically writes `init_segment` + all buffered fragments to `dest` via a `.tmp` file.
     pub fn flush_to_file(&self, dest: &Path) -> Result<u64, RingError> {
         let init = self.init_segment.as_ref().ok_or(RingError::NoInitSegment)?;

@@ -61,6 +61,4 @@ pub trait LibraryStore {
         clip: &ClipMetadata,
         remove: &dyn Fn(&Path) -> std::io::Result<()>,
     ) -> Result<(), StoreError>;
-    fn storage_usage_bytes(&self) -> Result<u64, StoreError>;
-    fn root_dir(&self) -> &Path;
 }

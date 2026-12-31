@@ -21,14 +21,6 @@ impl Fmp4Parser {
         Self::default()
     }
 
-    pub fn init_segment(&self) -> Option<&[u8]> {
-        if self.init_complete {
-            Some(&self.init_segment)
-        } else {
-            None
-        }
-    }
-
     /// Feeds raw bytes from an FFmpeg fMP4 stream and returns any completed init segment or fragments.
     pub fn push(&mut self, bytes: &[u8]) -> Vec<Fmp4Event> {
         self.buf.extend_from_slice(bytes);

@@ -36,9 +36,6 @@ class Places(first: List<Place> = emptyList()) {
     fun go(to: Place) { if (to != top) open = open + to }
     fun back() { open = open.dropLast(1) }
 
-    /** Goes on to a screen that Back doesn't come back from to this one. */
-    fun swap(to: Place) { open = open.dropLast(1) + to }
-
     /** Closes the screens of clips that aren't there anymore. */
     fun close(clip: String) {
         open = open.filterNot { it == Place.Watch(clip) || it == Place.Details(clip) || it == Place.Edit(clip) }

@@ -9,7 +9,7 @@ use windows::Win32::Foundation::{
     CloseHandle, GetLastError, GlobalFree, BOOL, ERROR_CANCELLED, HANDLE, HGLOBAL, HWND, RPC_E_CHANGED_MODE,
 };
 use windows::Win32::Graphics::Dwm::{
-    DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_CLOAK, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+    DwmSetWindowAttribute, DWMWA_CLOAK,
 };
 use windows::Win32::Security::{
     GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TokenElevation,
@@ -87,27 +87,6 @@ pub fn set_cloaked(hwnd: HWND, cloaked: bool) {
             DWMWA_CLOAK,
             std::ptr::addr_of!(value).cast(),
             std::mem::size_of_val(&value) as u32,
-        );
-    }
-}
-
-/// Applies Windows 11 DWM rounded corners and `#262A33` border color to an opaque frameless window.
-pub fn apply_win11_dwm_frame(hwnd: HWND) {
-    unsafe {
-        let pref = DWMWCP_ROUND;
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_WINDOW_CORNER_PREFERENCE,
-            std::ptr::addr_of!(pref).cast(),
-            std::mem::size_of_val(&pref) as u32,
-        );
-        // COLORREF is 0x00BBGGRR -> #262A33 = 0x00332A26
-        let border_color: u32 = 0x0033_2A26;
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_BORDER_COLOR,
-            std::ptr::addr_of!(border_color).cast(),
-            std::mem::size_of_val(&border_color) as u32,
         );
     }
 }

@@ -677,18 +677,6 @@ pub fn resolve_capture_source(source: &CaptureSource, detector: &GameDetector) -
     }
 }
 
-/// The active known game with a window on screen, if any.
-pub fn find_running_game(detector: &GameDetector) -> Option<ResolvedSource> {
-    match resolve_auto_candidates(
-        &enumerate_window_candidates(detector),
-        foreground_window_hwnd(),
-        detector,
-    ) {
-        Resolution::Ready(source) => Some(source),
-        Resolution::Waiting(_) => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

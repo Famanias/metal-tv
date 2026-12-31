@@ -397,10 +397,6 @@ impl Highlighter {
             label: best.label(game),
         })
     }
-
-    pub fn clear(&mut self) {
-        *self = Self::default();
-    }
 }
 
 /// Time before and after a moment, cut to what a short replay can hold.
